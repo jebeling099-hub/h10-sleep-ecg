@@ -158,7 +158,7 @@ struct ArrhythmiaDetector {
                 }
             }
             beatsSinceAfibEval += 1
-            if beatsSinceAfibEval >= 5 {
+            if beatsSinceAfibEval >= 10 {
                 beatsSinceAfibEval = 0
                 evaluateAFib(currentTime: beat.t, currentHR: currentHR, hasECG: hasECG)
             }
@@ -475,76 +475,100 @@ struct ArrhythmiaDetector {
     private mutating func evaluateAFib(currentTime: Timestamp, currentHR: Double?, hasECG: Bool) {
         guard afibRRs.count >= 30, let first = afibRRs.first else { return }
         let span = currentTime - first.t
-        let minSpan = min(config.afibWindowSeconds * 0.75, 90.0)
+        let minSpan = min(config.afibWindowSeconds * 0.85, 100.0)
         guard span >= minSpan else { return }
 
         // Require >= 80% clean beats in the AFib window
         let cleanFrac = cleanBeatFraction(in: afibBeatFlags)
         guard cleanFrac >= 0.80 else {
-            consecutiveAfibWindows = 0
             return
         }
 
-        var rrs: [Double] = []
-        rrs.reserveCapacity(afibRRs.count)
-        afibRRs.forEach { rrs.append($0.rrMs) }
+        // Split into two strictly disjoint halves: [currentTime - W ... currentTime - W/2) and [currentTime - W/2 ... currentTime]
+        let midTime = currentTime - config.afibWindowSeconds * 0.5
+        var half1: [Double] = []
+        var half2: [Double] = []
+        var allRRs: [Double] = []
+        allRRs.reserveCapacity(afibRRs.count)
+        afibRRs.forEach { entry in
+            allRRs.append(entry.rrMs)
+            if entry.t < midTime {
+                half1.append(entry.rrMs)
+            } else {
+                half2.append(entry.rrMs)
+            }
+        }
+        guard half1.count >= 15, half2.count >= 15 else { return }
 
-        guard let rmssd = HRVCalculator.rmssd(rrs) else { return }
-        let meanRR = rrs.reduce(0.0, +) / Double(rrs.count)
+        let meanRR = allRRs.reduce(0.0, +) / Double(allRRs.count)
         guard meanRR > 1.0 else { return }
 
         let s = min(1.0, max(0.0, config.detectionStrictness))
+        let pConsThresh = lerp(0.65, 0.50, s)
+
+        // HR-adaptive PR-segment check: skip when HR > 110 bpm (meanRR < 545 ms) to avoid T-wave overlap
+        let pConsistency: Double
+        if !hasECG || meanRR < 545.0 {
+            pConsistency = 0.0
+        } else if meanRR < 650.0 {
+            // 92-110 bpm: use only rear ~60% of PR segment (-150...-50 ms) to exclude T-wave tail
+            pConsistency = computePWaveConsistency(rearFractionOnly: true)
+        } else {
+            pConsistency = computePWaveConsistency(rearFractionOnly: false)
+        }
+
+        let half1Matches = halfMatchesAFib(half1, strictness: s)
+        let half2Matches = halfMatchesAFib(half2, strictness: s)
+        let confirmedAFib = half1Matches && half2Matches && (pConsistency <= pConsThresh)
+
+        if confirmedAFib {
+            if !afibActive {
+                afibActive = true
+                afibStart = first.t
+                afibEmittedForEpisode = false
+                ongoingConditions.insert(.afibSuspected)
+            }
+            if !afibEmittedForEpisode {
+                let hrVal = currentHR ?? (60_000.0 / meanRR)
+                let detail = String(
+                    format: "Unregelmäßige RR-Intervalle über %.0f s (mittlere HF %.0f bpm)",
+                    span, hrVal
+                )
+                queueEvent(
+                    type: .afibSuspected,
+                    start: afibStart,
+                    end: currentTime,
+                    heartRate: hrVal,
+                    detail: detail,
+                    hasECG: hasECG
+                )
+                afibEmittedForEpisode = true
+            }
+        } else if afibActive && !half2Matches {
+            afibActive = false
+            afibEmittedForEpisode = false
+            ongoingConditions.remove(.afibSuspected)
+        }
+    }
+
+    private func halfMatchesAFib(_ rrs: [Double], strictness s: Double) -> Bool {
+        guard rrs.count >= 15, let rmssd = HRVCalculator.rmssd(rrs) else { return false }
+        let meanRR = rrs.reduce(0.0, +) / Double(rrs.count)
+        guard meanRR > 1.0 else { return false }
+
         let nRMSSD = rmssd / meanRR
         let shannon = computeShannonEntropy(rrs)
         let tpr = computeTurningPointRatio(rrs)
         let autocorr1 = computeLag1Autocorrelation(rrs, mean: meanRR)
-        let pConsistency = hasECG ? computePWaveConsistency() : 0.0
 
         let nRmssdThresh = lerp(0.10, 0.14, s)
         let shannonThresh = lerp(0.58, 0.68, s)
         let autocorrThresh = lerp(0.30, 0.15, s)
-        let pConsThresh = lerp(0.65, 0.50, s)
 
-        let windowMatchesAFib = (nRMSSD > nRmssdThresh)
+        return (nRMSSD > nRmssdThresh)
             && (shannon > shannonThresh)
             && (tpr >= 0.48 && tpr <= 0.88)
             && (autocorr1 < autocorrThresh)
-            && (pConsistency <= pConsThresh)
-
-        if windowMatchesAFib {
-            consecutiveAfibWindows += 1
-            if consecutiveAfibWindows >= 2 {
-                if !afibActive {
-                    afibActive = true
-                    afibStart = first.t
-                    afibEmittedForEpisode = false
-                    ongoingConditions.insert(.afibSuspected)
-                }
-                if !afibEmittedForEpisode {
-                    let hrVal = currentHR ?? (60_000.0 / meanRR)
-                    let detail = String(
-                        format: "Unregelmäßige RR-Intervalle über %.0f s (mittlere HF %.0f bpm)",
-                        span, hrVal
-                    )
-                    queueEvent(
-                        type: .afibSuspected,
-                        start: afibStart,
-                        end: currentTime,
-                        heartRate: hrVal,
-                        detail: detail,
-                        hasECG: hasECG
-                    )
-                    afibEmittedForEpisode = true
-                }
-            }
-        } else {
-            consecutiveAfibWindows = 0
-            if afibActive && (nRMSSD < nRmssdThresh * 0.80 || shannon < shannonThresh * 0.85 || autocorr1 > autocorrThresh + 0.15) {
-                afibActive = false
-                afibEmittedForEpisode = false
-                ongoingConditions.remove(.afibSuspected)
-            }
-        }
     }
 
     private func computeShannonEntropy(_ rrs: [Double]) -> Double {
@@ -606,19 +630,22 @@ struct ArrhythmiaDetector {
         return num / den
     }
 
-    /// Mean correlation of PR segments (-220...-50 ms before R) against their window average template.
+    /// Mean correlation of PR segments (-220...-50 ms before R, or rear ~60% at 92-110 bpm)
+    /// against their window average template.
     /// Returns 0 if no clear P-wave deflection (> 30 µV peak-to-peak) is present in the average template.
-    private func computePWaveConsistency() -> Double {
+    private func computePWaveConsistency(rearFractionOnly: Bool) -> Double {
         guard afibPRSegments.count >= 15 else { return 0 }
-        let segLen = afibPRSegments[0].pr.count
+        let fullLen = afibPRSegments[0].pr.count
+        let startIdx = rearFractionOnly ? Int(Double(fullLen) * 0.40) : 0
+        let segLen = fullLen - startIdx
         guard segLen >= 5 else { return 0 }
 
         var meanTemplate = Array(repeating: 0.0, count: segLen)
         var validCount = 0
         afibPRSegments.forEach { entry in
-            if entry.pr.count == segLen {
+            if entry.pr.count == fullLen {
                 for i in 0..<segLen {
-                    meanTemplate[i] += entry.pr[i]
+                    meanTemplate[i] += entry.pr[startIdx + i]
                 }
                 validCount += 1
             }
@@ -628,7 +655,6 @@ struct ArrhythmiaDetector {
             meanTemplate[i] /= Double(validCount)
         }
 
-        // Check that the average PR template actually contains a distinct P-wave (> 30 µV p-p)
         var minT = meanTemplate[0]
         var maxT = meanTemplate[0]
         for v in meanTemplate {
@@ -647,12 +673,14 @@ struct ArrhythmiaDetector {
 
         var corrSum = 0.0
         afibPRSegments.forEach { entry in
-            guard entry.pr.count == segLen else { return }
-            let sMean = entry.pr.reduce(0.0, +) / Double(segLen)
+            guard entry.pr.count == fullLen else { return }
+            var sMean = 0.0
+            for i in 0..<segLen { sMean += entry.pr[startIdx + i] }
+            sMean /= Double(segLen)
             var num = 0.0
             var sVar = 0.0
             for i in 0..<segLen {
-                let ds = entry.pr[i] - sMean
+                let ds = entry.pr[startIdx + i] - sMean
                 let dt = meanTemplate[i] - tMean
                 num += ds * dt
                 sVar += ds * ds

@@ -351,6 +351,252 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertFalse(analyzer.ongoingConditions.contains(.tachycardia))
     }
 
+    // MARK: - Phase 2d Hardening Tests
+
+    func testVESCoupletEmitsVesCoupletEvent() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        for _ in 0..<15 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.80
+        }
+        // Two consecutive premature wide VES followed by compensatory pause
+        let ves1 = (t - 0.80) + 0.55
+        let ves2 = ves1 + 0.55
+        specs.append(SyntheticBeatSpec(time: ves1, kind: .ves))
+        specs.append(SyntheticBeatSpec(time: ves2, kind: .ves))
+        t = ves2 + 1.05
+        for _ in 0..<12 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.80
+        }
+
+        let samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 1.0,
+            sampleRate: 130.0,
+            startTime: startTime
+        )
+
+        let analyzer = RealtimeAnalyzer()
+        let output = analyzer.process(ecg: samples)
+
+        XCTAssertGreaterThanOrEqual(output.beats.filter { $0.cls == .ves }.count, 2, "Expected both couplet beats classified as VES")
+        XCTAssertTrue(output.events.contains { $0.type == .vesCouplet }, "Expected .vesCouplet event")
+    }
+
+    func testBigeminyKeepsBaselineAnchoredAndEmitsBigeminy() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        for _ in 0..<15 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.80
+        }
+        // 4 cycles of N - VES (0.56 s coupling + 1.04 s pause)
+        var lastT = t - 0.80
+        for _ in 0..<4 {
+            let vesT = lastT + 0.56
+            specs.append(SyntheticBeatSpec(time: vesT, kind: .ves))
+            let normT = vesT + 1.04
+            specs.append(SyntheticBeatSpec(time: normT, kind: .normal))
+            lastT = normT
+        }
+        t = lastT + 0.80
+        for _ in 0..<12 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.80
+        }
+
+        let samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 1.0,
+            sampleRate: 130.0,
+            startTime: startTime
+        )
+
+        let analyzer = RealtimeAnalyzer()
+        let output = analyzer.process(ecg: samples)
+
+        XCTAssertTrue(output.events.contains { $0.type == .bigeminy }, "Expected .bigeminy event across 4 N-VES cycles")
+    }
+
+    func testFastSinusWithTWaveInPreQRSWindowDoesNotSuppressTrueVES() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        // 125 bpm (RR = 0.48 s -> preceding T-wave at +0.24 s falls at -0.24 s..-0.10 s)
+        for _ in 0..<16 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.48
+        }
+        let vesT = (t - 0.48) + 0.36
+        specs.append(SyntheticBeatSpec(time: vesT, kind: .ves))
+        t = vesT + 0.62
+        for _ in 0..<14 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.48
+        }
+
+        let samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 1.0,
+            sampleRate: 130.0,
+            startTime: startTime
+        )
+
+        let analyzer = RealtimeAnalyzer()
+        let output = analyzer.process(ecg: samples)
+
+        XCTAssertGreaterThanOrEqual(output.beats.filter { $0.cls == .ves }.count, 1, "25 Hz HPF must not falsely suppress VES at 125 bpm")
+    }
+
+    func testSubSamplePhaseJitterProducesZeroFalseVES() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        // Alternating +0.5 sample (0.00385 s at 130 Hz) sub-sample phase shift
+        for i in 0..<40 {
+            let jitter = (i % 2 == 0) ? 0.0 : 0.00385
+            specs.append(SyntheticBeatSpec(time: t + jitter, kind: .normal))
+            t += 0.80
+        }
+
+        let samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 2.0,
+            sampleRate: 130.0,
+            startTime: startTime
+        )
+
+        let analyzer = RealtimeAnalyzer()
+        let output = analyzer.process(ecg: samples)
+
+        XCTAssertTrue(output.beats.filter { $0.cls == .ves }.isEmpty, "Sub-sample 130 Hz jitter must not cause false VES")
+    }
+
+    func testRapidAFibNotMaskedByPRCheck() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var rng = SeededRNG(seed: 135)
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        // ~135 bpm rapid AFib (RR in 0.33...0.56 s, mean ~0.445 s < 0.545 s)
+        while t < 160.0 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .afib))
+            t += rng.nextDouble(in: 0.33...0.56)
+        }
+
+        let samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 6.0,
+            sampleRate: 130.0,
+            startTime: startTime
+        )
+
+        let analyzer = RealtimeAnalyzer()
+        analyzer.isActivityActive = true // suppress tachycardia while testing rapid AFib
+        let output = analyzer.process(ecg: samples)
+
+        XCTAssertTrue(output.events.contains { $0.type == .afibSuspected }, "Rapid AFib (>110 bpm) must not be masked by PR check")
+    }
+
+    func testSingleIrregularBurstInNormalRhythmProducesNoAFib() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var rng = SeededRNG(seed: 99)
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        // 60 s regular -> 20 s irregular burst -> 60 s regular
+        while t < 60.0 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.80
+        }
+        while t < 80.0 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .afib))
+            t += rng.nextDouble(in: 0.45...1.15)
+        }
+        while t < 145.0 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.80
+        }
+
+        let samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 6.0,
+            sampleRate: 130.0,
+            startTime: startTime
+        )
+
+        let analyzer = RealtimeAnalyzer()
+        let output = analyzer.process(ecg: samples)
+
+        XCTAssertTrue(output.events.filter { $0.type == .afibSuspected }.isEmpty, "Disjoint 60 s halves must reject a single 20 s irregular burst")
+    }
+
+    func testInterpolatedVESAtLowRestingHRDetected() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        // 55 bpm resting HR (RR = 1.09 s >= 0.95 s)
+        for _ in 0..<15 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 1.09
+        }
+        // Interpolated VES at +0.52 s, next normal beat at +0.57 s (sum = 1.09 s = 1.0 * med)
+        let vesT = (t - 1.09) + 0.52
+        specs.append(SyntheticBeatSpec(time: vesT, kind: .ves))
+        t = vesT + 0.57
+        for _ in 0..<12 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 1.09
+        }
+
+        let samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 1.0,
+            sampleRate: 130.0,
+            startTime: startTime
+        )
+
+        let analyzer = RealtimeAnalyzer()
+        let output = analyzer.process(ecg: samples)
+
+        XCTAssertGreaterThanOrEqual(output.beats.filter { $0.cls == .ves }.count, 1, "Interpolated VES at 55 bpm should be detected")
+    }
+
+    func testTemplateFreezesDuringHighACCMovement() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        for _ in 0..<40 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.80
+        }
+
+        let samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 2.0,
+            sampleRate: 130.0,
+            startTime: startTime
+        )
+
+        // Feed moderate-high ACC movement (~120 mg) during beats 15..28, then still again
+        var acc: [ACCSample] = []
+        let accFs = 25.0
+        let totalAcc = Int((t + 2.0) * accFs)
+        for i in 0..<totalAcc {
+            let relT = Double(i) / accFs
+            let motion = (relT >= 12.0 && relT <= 24.0) ? (120.0 * sin(2.0 * Double.pi * 2.0 * relT)) : 0.0
+            acc.append(ACCSample(t: startTime + relT, x: 0, y: 0, z: Int32(round(1000.0 + motion))))
+        }
+
+        let analyzer = RealtimeAnalyzer()
+        analyzer.process(acc: acc)
+        let output = analyzer.process(ecg: samples)
+
+        XCTAssertTrue(output.beats.filter { $0.cls == .ves }.isEmpty, "Template frozen during ACC movement must not drift into false VES")
+    }
+
     // MARK: - Pause Detection
 
     func testPauseDetection() {

@@ -38,6 +38,10 @@ public final class RealtimeAnalyzer {
     private var ecgBuffer: RingBuffer<ECGSample>
     private var beatHistory = Deque<Beat>()
 
+    // Dedicated 25 Hz Butterworth high-pass filter + 2 s indexed ring buffer for true EMG measurement
+    private var emgHP: BiquadFilter
+    private var emgBuffer: RingBuffer<(index: Int64, value: Double)>
+
     // Pending R-peaks waiting a few samples so ±100 ms QRS window is fully available
     private var pendingPeaks = Deque<DetectedRPeak>()
 
@@ -69,6 +73,8 @@ public final class RealtimeAnalyzer {
         self.recentNormalAmplitudes = RingBuffer<Double>(capacity: 15)
 
         let fs = max(1.0, config.ecgSampleRate)
+        self.emgHP = BiquadFilter.butterworthHighpass(cutoffHz: min(25.0, fs * 0.4), sampleRate: fs)
+        self.emgBuffer = RingBuffer<(index: Int64, value: Double)>(capacity: max(130, Int(ceil(2.0 * fs))))
         self.prStartOffset = -Int(round(0.220 * fs))
         self.prEndOffset = -Int(round(0.050 * fs))
         self.preQrsStartOffset = -Int(round(0.150 * fs))
@@ -93,6 +99,8 @@ public final class RealtimeAnalyzer {
             epochAggregator.recordEcgSample(at: sample.t, isArtifact: sampleIsArtifact)
 
             let peaks = rPeakDetector.process(sample)
+            let emgVal = emgHP.process(Double(sample.uV))
+            emgBuffer.append((index: rPeakDetector.currentSampleIndex, value: emgVal))
             for peak in peaks {
                 pendingPeaks.append(peak)
             }
@@ -110,7 +118,7 @@ public final class RealtimeAnalyzer {
                     startOffset: prStartOffset,
                     endOffset: prEndOffset
                 )
-                let preQrsSeg = rPeakDetector.extractSegment(
+                let preQrsEmgSeg = extractEmgSegment(
                     centerIndex: nextPeak.sampleIndex,
                     startOffset: preQrsStartOffset,
                     endOffset: preQrsEndOffset
@@ -124,7 +132,7 @@ public final class RealtimeAnalyzer {
                     peak: nextPeak,
                     waveform: wave,
                     prSegment: prSeg,
-                    preQrsSegment: preQrsSeg,
+                    preQrsEmgSegment: preQrsEmgSeg,
                     isArtifact: isArt,
                     signalQuality: artifactDetector.signalQuality,
                     movementMG: respActivity.currentMovementMG,
@@ -230,6 +238,8 @@ public final class RealtimeAnalyzer {
         respActivity.reset()
         epochAggregator.reset()
         ecgBuffer.removeAll()
+        emgHP.reset()
+        emgBuffer.removeAll()
         beatHistory.removeAll()
         pendingPeaks.removeAll()
         recentNormalRRs.removeAll()
@@ -305,6 +315,24 @@ public final class RealtimeAnalyzer {
             }
         }
         return true
+    }
+
+    private func extractEmgSegment(centerIndex: Int64, startOffset: Int, endOffset: Int) -> [Double]? {
+        guard !emgBuffer.isEmpty, startOffset <= endOffset else { return nil }
+        let oldestIdx = emgBuffer[0].index
+        let newestIdx = emgBuffer[emgBuffer.count - 1].index
+        let startIdx = centerIndex + Int64(startOffset)
+        let endIdx = centerIndex + Int64(endOffset)
+        guard startIdx >= oldestIdx && endIdx <= newestIdx else { return nil }
+
+        let total = endOffset - startOffset + 1
+        var out: [Double] = []
+        out.reserveCapacity(total)
+        let offset = Int(startIdx - oldestIdx)
+        for i in 0..<total {
+            out.append(emgBuffer[offset + i].value)
+        }
+        return out
     }
 
     private func medianNormalAmplitude() -> Double? {
