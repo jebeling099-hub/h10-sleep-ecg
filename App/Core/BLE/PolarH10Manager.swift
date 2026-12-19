@@ -35,6 +35,7 @@ final class PolarH10Manager: NSObject {
     private var isConnected: Bool = false
     private var userInitiatedDisconnect: Bool = false
     private var wantsConnection: Bool = false
+    private var ecgStreamingEnabled: Bool = true
 
     // Active streaming/scanning tasks
     private var scanTask: Task<Void, Never>?
@@ -149,6 +150,39 @@ final class PolarH10Manager: NSObject {
             self.setConnected(false)
             self.resetClockOffsets()
             self.callbacks.onConnectionStateChange(.idle)
+        }
+    }
+
+    /// Enables or disables 130 Hz ECG (+ 25 Hz ACC) PMD streaming on the H10.
+    /// When disabled, the PMD streams are cancelled so only the low-power 1 Hz HR/RR service runs.
+    func setECGStreamingEnabled(_ enabled: Bool) {
+        bleQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.setECGStreamingEnabledFlag(enabled)
+
+            if !enabled {
+                self.pmdSetupTask?.cancel()
+                self.pmdSetupTask = nil
+                self.ecgTask?.cancel()
+                self.ecgTask = nil
+                self.accTask?.cancel()
+                self.accTask = nil
+                self.setECGHasReceivedData(false)
+                self.resetClockOffsets()
+                if self.getConnected() {
+                    self.callbacks.onECGStatus("Stromsparmodus aktiv (1 Hz HR/RR)")
+                } else {
+                    self.callbacks.onECGStatus(nil)
+                }
+            } else {
+                if self.getConnected(),
+                   let deviceId = self.getCurrentDeviceId(),
+                   self.api.isFeatureReady(deviceId, feature: .feature_polar_online_streaming),
+                   self.pmdSetupTask == nil,
+                   self.ecgTask == nil {
+                    self.startECGAndACCStreams(deviceId: deviceId)
+                }
+            }
         }
     }
 
@@ -312,11 +346,18 @@ final class PolarH10Manager: NSObject {
 
     private func startECGAndACCStreams(deviceId: String) {
         pmdSetupTask?.cancel()
+        pmdSetupTask = nil
         ecgTask?.cancel()
         ecgTask = nil
         accTask?.cancel()
         accTask = nil
         setECGHasReceivedData(false)
+
+        guard getECGStreamingEnabled() else {
+            callbacks.onECGStatus("Stromsparmodus aktiv (1 Hz HR/RR)")
+            return
+        }
+
         callbacks.onECGStatus("EKG-Stream wird gestartet…")
 
         pmdSetupTask = Task { [weak self] in
@@ -324,7 +365,7 @@ final class PolarH10Manager: NSObject {
 
             // Let GATT discovery and device time sync settle before sending PMD control-point commands.
             try? await Task.sleep(nanoseconds: 500_000_000)
-            if Task.isCancelled { return }
+            if Task.isCancelled || !self.getECGStreamingEnabled() { return }
 
             // Polar H10 shares one PMD control point for ECG and ACC: start ECG first,
             // wait until it is running, and only then request & start ACC.
@@ -332,23 +373,23 @@ final class PolarH10Manager: NSObject {
             var lastErrorText: String?
 
             for attempt in 1...maxAttempts {
-                if Task.isCancelled || !self.getConnected() { return }
+                if Task.isCancelled || !self.getConnected() || !self.getECGStreamingEnabled() { return }
                 if attempt > 1 {
                     self.callbacks.onECGStatus("EKG-Stream wird neu gestartet (\(attempt)/\(maxAttempts))…")
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    if Task.isCancelled || !self.getConnected() { return }
+                    if Task.isCancelled || !self.getConnected() || !self.getECGStreamingEnabled() { return }
                 }
 
                 do {
                     let available = try await self.api.requestStreamSettings(deviceId, feature: .ecg)
                     let chosen = available.maxSettings()
-                    if Task.isCancelled || !self.getConnected() { return }
+                    if Task.isCancelled || !self.getConnected() || !self.getECGStreamingEnabled() { return }
 
                     self.startECGStreamTask(deviceId: deviceId, settings: chosen)
 
                     // Wait up to 2.5 s for the first ECG packet before starting ACC
                     for _ in 0..<25 {
-                        if Task.isCancelled || !self.getConnected() { return }
+                        if Task.isCancelled || !self.getConnected() || !self.getECGStreamingEnabled() { return }
                         if self.getECGHasReceivedData() { break }
                         try? await Task.sleep(nanoseconds: 100_000_000)
                     }
@@ -362,11 +403,11 @@ final class PolarH10Manager: NSObject {
                 }
             }
 
-            if !self.getECGHasReceivedData(), let err = lastErrorText, !Task.isCancelled {
+            if !self.getECGHasReceivedData(), let err = lastErrorText, !Task.isCancelled, self.getECGStreamingEnabled() {
                 self.callbacks.onECGStatus("EKG-Fehler: \(err)")
             }
 
-            if Task.isCancelled || !self.getConnected() { return }
+            if Task.isCancelled || !self.getConnected() || !self.getECGStreamingEnabled() { return }
             await self.startACCStreamSequentially(deviceId: deviceId)
         }
     }
@@ -675,6 +716,18 @@ final class PolarH10Manager: NSObject {
         stateLock.lock()
         defer { stateLock.unlock() }
         return wantsConnection && !userInitiatedDisconnect
+    }
+
+    private func setECGStreamingEnabledFlag(_ enabled: Bool) {
+        stateLock.lock()
+        ecgStreamingEnabled = enabled
+        stateLock.unlock()
+    }
+
+    private func getECGStreamingEnabled() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return ecgStreamingEnabled
     }
 }
 

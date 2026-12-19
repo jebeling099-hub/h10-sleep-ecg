@@ -44,6 +44,10 @@ final class AnalysisPipeline {
         ecgBuffer.window(seconds: seconds)
     }
 
+    func clearECGBuffer() {
+        ecgBuffer.clear()
+    }
+
     func clearLiveBuffers() {
         ecgBuffer.clear()
         queue.async { [weak self] in

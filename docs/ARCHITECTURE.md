@@ -156,6 +156,9 @@ private(set) var ecgStatusMessage: String?
 var userAge: Int                                    // 15...90, default 35 -> für HRV-Skala & HF-Zonen
 var estimatedMaxHR: Double { get }                  // HeartRateZone.estimatedMaxHR(age: userAge)
 
+// Stromsparmodus (130 Hz EKG an/aus; wenn aus, wird der BLE-EKG-Stream am H10 gestoppt, HR/RR 1 Hz läuft weiter)
+var isECGStreamEnabled: Bool                        // persisted in UserDefaults, default true
+
 // Aktivitäts-Modus (kann nicht gleichzeitig mit Schlaf aktiv sein)
 private(set) var activeActivity: ActivitySessionRecord?
 private(set) var activeActivityDuration: TimeInterval
@@ -166,7 +169,7 @@ private(set) var activeActivityZone: HeartRateZone?
 private(set) var activeActivityZoneSeconds: [HeartRateZone: Double]
 private(set) var activeActivityVESCount: Int
 private(set) var activeActivitySVESCount: Int
-func startActivity(type: ActivityType)
+func startActivity(type: ActivityType, highFrequencyECG: Bool = true)
 func stopActivity() -> UUID?
 
 // Aktuelle Live-Sitzung (automatisch verwaltet bei Verbindung außerhalb Schlaf/Aktivität)

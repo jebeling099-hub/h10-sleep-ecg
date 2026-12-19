@@ -74,8 +74,16 @@ struct ActivityReportView: View {
                 .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(record.activityType.displayName)
-                    .font(.title3.bold())
+                HStack(spacing: 8) {
+                    Text(record.activityType.displayName)
+                        .font(.title3.bold())
+                    Text(record.highFrequencyECG ? "130 Hz EKG" : "1 Hz Stromsparmodus")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(record.highFrequencyECG ? .red : .green)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background((record.highFrequencyECG ? Color.red : Color.green).opacity(0.14), in: Capsule())
+                }
                 Text(AppFormatters.shortDateTime(record.startDate))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)

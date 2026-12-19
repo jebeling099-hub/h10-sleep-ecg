@@ -113,10 +113,12 @@ final class ActivitySessionRecord {
     var zone3Seconds: Double
     var zone4Seconds: Double
     var zone5Seconds: Double
+    /// Whether 130 Hz ECG streaming was enabled during this activity (false = 1 Hz HR/RR power-saving mode).
+    var highFrequencyECG: Bool = true
     /// JSON-encoded `[ActivityHRSample]` (sampled ~every 2–5 s for report chart).
     @Attribute(.externalStorage) var hrSamplesData: Data?
 
-    init(id: UUID = UUID(), activityType: ActivityType, startDate: Date) {
+    init(id: UUID = UUID(), activityType: ActivityType, startDate: Date, highFrequencyECG: Bool = true) {
         self.id = id
         self.activityTypeRaw = activityType.rawValue
         self.startDate = startDate
@@ -133,6 +135,7 @@ final class ActivitySessionRecord {
         self.zone3Seconds = 0
         self.zone4Seconds = 0
         self.zone5Seconds = 0
+        self.highFrequencyECG = highFrequencyECG
     }
 
     var activityType: ActivityType {

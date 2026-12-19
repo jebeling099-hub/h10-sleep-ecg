@@ -8,6 +8,7 @@ struct ActivityView: View {
 
     private let engine = AppEngine.shared
     @State private var selectedType: ActivityType = .running
+    @State private var highFrequencyECG: Bool = true
     @State private var openedActivity: ActivitySessionRecord?
 
     var body: some View {
@@ -55,6 +56,12 @@ struct ActivityView: View {
                         .font(.headline)
                         .foregroundStyle(.orange)
                     Spacer()
+                    Text(active.highFrequencyECG ? "130 Hz EKG" : "1 Hz Stromsparmodus")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(active.highFrequencyECG ? .red : .green)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background((active.highFrequencyECG ? Color.red : Color.green).opacity(0.14), in: Capsule())
                     if let zone = engine.activeActivityZone {
                         Text(zone.shortName)
                             .font(.caption.bold())
@@ -165,12 +172,26 @@ struct ActivityView: View {
                     }
                 }
 
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Messmodus")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Picker("Messmodus", selection: $highFrequencyECG) {
+                        Text("130 Hz (EKG)").tag(true)
+                        Text("1 Hz (Stromsparend)").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    Text("130 Hz: Live-EKG & VES/SVES-Erkennung · 1 Hz: Nur HF/RR (deutlich längerer H10-Akku)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
                 Text("Während einer Aktivität werden HF-Zonen (1–5) erfasst und normale Belastungs-Tachykardien ausgeblendet. VES, SVES, Pausen und AF-Verdacht bleiben aktiv.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
                 Button {
-                    engine.startActivity(type: selectedType)
+                    engine.startActivity(type: selectedType, highFrequencyECG: highFrequencyECG)
                 } label: {
                     Label("\(selectedType.displayName) starten", systemImage: "play.fill")
                         .font(.headline)
@@ -266,6 +287,12 @@ private struct ActivitySessionRow: View {
                     if let avg = record.avgHR {
                         Label("Ø \(Int(avg.rounded())) bpm", systemImage: "heart.fill")
                     }
+                    Text(record.highFrequencyECG ? "130 Hz" : "1 Hz")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(record.highFrequencyECG ? .red : .green)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background((record.highFrequencyECG ? Color.red : Color.green).opacity(0.14), in: Capsule())
                     if record.vesCount > 0 || record.svesCount > 0 {
                         Text("VES \(record.vesCount) · SVES \(record.svesCount)")
                     }

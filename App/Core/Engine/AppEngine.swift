@@ -82,6 +82,17 @@ final class AppEngine {
         }
     }
 
+    var isECGStreamEnabled: Bool {
+        didSet {
+            guard isECGStreamEnabled != oldValue else { return }
+            userDefaults.set(isECGStreamEnabled, forKey: DefaultsKey.ecgStreamEnabled)
+            bleManager.setECGStreamingEnabled(isECGStreamEnabled)
+            if !isECGStreamEnabled {
+                pipeline.clearECGBuffer()
+            }
+        }
+    }
+
     // MARK: - Internals (not observed by SwiftUI)
 
     private enum DefaultsKey {
@@ -91,6 +102,7 @@ final class AppEngine {
         static let alertsEnabled = "h10.alertsEnabled"
         static let activeExerciseId = "h10.activeExerciseId"
         static let userAge = "h10.userAge"
+        static let ecgStreamEnabled = "h10.ecgStreamEnabled"
     }
 
     @ObservationIgnored private let userDefaults: UserDefaults = .standard
@@ -113,6 +125,7 @@ final class AppEngine {
     @ObservationIgnored private var lastActivitySampleDate: Date = .distantPast
     @ObservationIgnored private var lastActivityPersistDate: Date = .distantPast
     @ObservationIgnored private let maxActivityHRSamples: Int = 7200
+    @ObservationIgnored private var preActivityECGEnabled: Bool? = nil
 
     // MARK: - Init
 
@@ -134,6 +147,10 @@ final class AppEngine {
         let loadedConfig = Self.loadConfig(from: .standard)
         self.config = loadedConfig
         self.alertsEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.alertsEnabled)
+        let initialECGEnabled: Bool = UserDefaults.standard.object(forKey: DefaultsKey.ecgStreamEnabled) == nil
+            ? true
+            : UserDefaults.standard.bool(forKey: DefaultsKey.ecgStreamEnabled)
+        self.isECGStreamEnabled = initialECGEnabled
         let savedAge = UserDefaults.standard.object(forKey: DefaultsKey.userAge) as? Int ?? 35
         self.userAge = min(90, max(15, savedAge))
         self.deviceId = UserDefaults.standard.string(forKey: DefaultsKey.deviceId)
@@ -182,6 +199,7 @@ final class AppEngine {
         loadTodayCounts()
         restoreUnfinishedSessionIfNeeded()
         closeStaleUnfinishedActivities()
+        bleManager.setECGStreamingEnabled(initialECGEnabled)
         bleManager.reportInitialBluetoothState()
 
         if let remembered = deviceId, !remembered.isEmpty {
@@ -303,11 +321,17 @@ final class AppEngine {
 
     // MARK: - Activity Session API
 
-    func startActivity(type: ActivityType) {
+    func startActivity(type: ActivityType, highFrequencyECG: Bool = true) {
         guard activeSession == nil, activeActivity == nil, !isFinishingSession else { return }
 
+        preActivityECGEnabled = isECGStreamEnabled
+
         let now = Date()
-        let record = ActivitySessionRecord(activityType: type, startDate: now)
+        let record = ActivitySessionRecord(
+            activityType: type,
+            startDate: now,
+            highFrequencyECG: highFrequencyECG
+        )
         let context = modelContainer.mainContext
         context.insert(record)
         try? context.save()
@@ -330,6 +354,7 @@ final class AppEngine {
         lastActivitySampleDate = .distantPast
         lastActivityPersistDate = now
 
+        isECGStreamEnabled = highFrequencyECG
         pipeline.setActivityActive(true)
 
         activityTimer?.invalidate()
@@ -378,6 +403,11 @@ final class AppEngine {
         activeActivityVESCount = 0
         activeActivitySVESCount = 0
         activityHRSamples = []
+
+        if let previous = preActivityECGEnabled {
+            preActivityECGEnabled = nil
+            isECGStreamEnabled = previous
+        }
 
         if connection == .connected {
             ensureActiveLiveSession()

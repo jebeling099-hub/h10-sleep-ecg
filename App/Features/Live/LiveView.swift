@@ -181,165 +181,226 @@ struct LiveView: View {
 
     // MARK: - Live / Paused ECG
 
+    private var ecgStreamEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { engine.isECGStreamEnabled },
+            set: { newValue in
+                engine.isECGStreamEnabled = newValue
+                if !newValue {
+                    isPaused = false
+                    pausedSamples = []
+                    pausedBeats = []
+                }
+            }
+        )
+    }
+
     private var ecgSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(isPaused ? "EKG (Pausiert)" : "Live-EKG")
+                    Text(!engine.isECGStreamEnabled ? "EKG (Stromsparmodus)" : (isPaused ? "EKG (Pausiert)" : "Live-EKG"))
                         .font(.headline)
-                    Text("Pinch-to-Zoom · Doppeltipp = 1×")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Button {
-                    togglePause()
-                } label: {
-                    Label(isPaused ? "Fortsetzen" : "Pause", systemImage: isPaused ? "play.fill" : "pause.fill")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(isPaused ? .orange : .secondary)
-                .controlSize(.small)
-            }
-
-            HStack {
-                Text("Verstärkung")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Picker("Verstärkung", selection: $gain) {
-                    ForEach(ECGGain.allCases) { option in
-                        Text("\(Int(option.mmPerMV)) mm").tag(option)
+                    if engine.isECGStreamEnabled {
+                        Text("Pinch-to-Zoom · Doppeltipp = 1×")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 210)
+
+                Spacer()
+
+                if engine.isECGStreamEnabled {
+                    Button {
+                        togglePause()
+                    } label: {
+                        Label(isPaused ? "Fortsetzen" : "Pause", systemImage: isPaused ? "play.fill" : "pause.fill")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(isPaused ? .orange : .secondary)
+                    .controlSize(.small)
+                }
             }
 
-            if isPaused {
-                ZStack(alignment: .topLeading) {
-                    ZoomableECGSnippetView(
-                        samples: pausedSamples,
-                        beats: pausedBeats,
-                        startTime: pausedStartTime,
-                        durationSeconds: pausedDuration,
-                        gain: gain,
-                        height: 220,
-                        pointsPerMM: pointsPerMM,
-                        showPausedBadge: true,
-                        initialScrollToEnd: true
-                    )
+            Toggle(isOn: ecgStreamEnabledBinding) {
+                Label("130 Hz EKG", systemImage: engine.isECGStreamEnabled ? "waveform.path.ecg" : "leaf.fill")
+                    .font(.subheadline.weight(.medium))
+            }
+            .tint(.red)
 
-                    ecgValuesOverlay(hr: pausedHR, rrMs: pausedRR, rmssd: pausedRMSSD)
-                        .padding(8)
+            if !engine.isECGStreamEnabled {
+                VStack(spacing: 12) {
+                    Image(systemName: "leaf.fill")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.green)
+
+                    Text("Stromsparmodus aktiv (1 Hz)")
+                        .font(.headline)
+
+                    Text("130-Hz-EKG am Polar H10 gestoppt. Puls, HRV, Pausen & AFib-RR-Analyse laufen sparsam weiter.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+
+                    Button {
+                        engine.isECGStreamEnabled = true
+                    } label: {
+                        Label("130-Hz-EKG einschalten", systemImage: "waveform.path.ecg")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
                 }
+                .frame(maxWidth: .infinity, minHeight: 190)
+                .padding()
+                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             } else {
-                ZStack {
-                    GeometryReader { geo in
-                        let width = max(120, geo.size.width)
-                        let zoom = effectiveLiveZoom
-                        let windowSeconds = max(1.5, Double(width / (pointsPerMM * zoom)) / ECGPaperCanvas.mmPerSecond)
+                HStack {
+                    Text("Verstärkung")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("Verstärkung", selection: $gain) {
+                        ForEach(ECGGain.allCases) { option in
+                            Text("\(Int(option.mmPerMV)) mm").tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 210)
+                }
 
-                        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
-                            let samples = engine.ecgWindow(seconds: windowSeconds)
-                            if samples.isEmpty {
-                                ZStack {
+                if isPaused {
+                    ZStack(alignment: .topLeading) {
+                        ZoomableECGSnippetView(
+                            samples: pausedSamples,
+                            beats: pausedBeats,
+                            startTime: pausedStartTime,
+                            durationSeconds: pausedDuration,
+                            gain: gain,
+                            height: 220,
+                            pointsPerMM: pointsPerMM,
+                            showPausedBadge: true,
+                            initialScrollToEnd: true
+                        )
+
+                        ecgValuesOverlay(hr: pausedHR, rrMs: pausedRR, rmssd: pausedRMSSD)
+                            .padding(8)
+                    }
+                } else {
+                    ZStack {
+                        GeometryReader { geo in
+                            let width = max(120, geo.size.width)
+                            let zoom = effectiveLiveZoom
+                            let windowSeconds = max(1.5, Double(width / (pointsPerMM * zoom)) / ECGPaperCanvas.mmPerSecond)
+
+                            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
+                                let samples = engine.ecgWindow(seconds: windowSeconds)
+                                if samples.isEmpty {
+                                    ZStack {
+                                        ECGPaperCanvas(
+                                            samples: [],
+                                            beats: [],
+                                            startTime: 0,
+                                            durationSeconds: windowSeconds,
+                                            gain: gain,
+                                            pointsPerMM: pointsPerMM,
+                                            horizontalZoom: zoom,
+                                            showRRIntervals: false
+                                        )
+                                        VStack(spacing: 8) {
+                                            Image(systemName: "waveform.path.ecg")
+                                                .font(.title2)
+                                                .foregroundStyle(.secondary)
+                                            Text(engine.ecgStatusMessage ?? "Keine Daten – Gurt anlegen und befeuchten")
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(.secondary)
+                                                .multilineTextAlignment(.center)
+                                                .padding(.horizontal)
+                                        }
+                                    }
+                                } else {
+                                    let endTime = samples.last?.t ?? Date().timeIntervalSince1970
+                                    let startTime = endTime - windowSeconds
                                     ECGPaperCanvas(
-                                        samples: [],
-                                        beats: [],
-                                        startTime: 0,
+                                        samples: samples,
+                                        beats: engine.recentBeats,
+                                        startTime: startTime,
                                         durationSeconds: windowSeconds,
                                         gain: gain,
                                         pointsPerMM: pointsPerMM,
                                         horizontalZoom: zoom,
-                                        showRRIntervals: false
+                                        showRRIntervals: true
                                     )
-                                    VStack(spacing: 8) {
-                                        Image(systemName: "waveform.path.ecg")
-                                            .font(.title2)
-                                            .foregroundStyle(.secondary)
-                                        Text(engine.ecgStatusMessage ?? "Keine Daten – Gurt anlegen und befeuchten")
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(.secondary)
-                                            .multilineTextAlignment(.center)
-                                            .padding(.horizontal)
-                                    }
                                 }
-                            } else {
-                                let endTime = samples.last?.t ?? Date().timeIntervalSince1970
-                                let startTime = endTime - windowSeconds
-                                ECGPaperCanvas(
-                                    samples: samples,
-                                    beats: engine.recentBeats,
-                                    startTime: startTime,
-                                    durationSeconds: windowSeconds,
-                                    gain: gain,
-                                    pointsPerMM: pointsPerMM,
-                                    horizontalZoom: zoom,
-                                    showRRIntervals: true
+                            }
+                        }
+                        .frame(height: 220)
+                        .gesture(
+                            MagnificationGesture()
+                                .updating($liveGestureZoom) { value, state, _ in
+                                    state = value
+                                }
+                                .onEnded { value in
+                                    liveZoom = min(3.0, max(0.5, liveZoom * value))
+                                }
+                        )
+                        .onTapGesture(count: 2) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                liveZoom = 1.0
+                            }
+                        }
+
+                        VStack {
+                            HStack {
+                                ecgValuesOverlay(
+                                    hr: engine.heartRate,
+                                    rrMs: engine.rrHistory.last?.ms,
+                                    rmssd: engine.hrv?.rmssd60
                                 )
+                                Spacer()
+                            }
+                            Spacer()
+                            HStack {
+                                Spacer()
+                                liveScaleOverlay
                             }
                         }
+                        .padding(8)
+                        .allowsHitTesting(false)
                     }
-                    .frame(height: 220)
-                    .gesture(
-                        MagnificationGesture()
-                            .updating($liveGestureZoom) { value, state, _ in
-                                state = value
-                            }
-                            .onEnded { value in
-                                liveZoom = min(3.0, max(0.5, liveZoom * value))
-                            }
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
                     )
-                    .onTapGesture(count: 2) {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            liveZoom = 1.0
-                        }
-                    }
-
-                    VStack {
-                        HStack {
-                            ecgValuesOverlay(
-                                hr: engine.heartRate,
-                                rrMs: engine.rrHistory.last?.ms,
-                                rmssd: engine.hrv?.rmssd60
-                            )
-                            Spacer()
-                        }
-                        Spacer()
-                        HStack {
-                            Spacer()
-                            liveScaleOverlay
-                        }
-                    }
-                    .padding(8)
-                    .allowsHitTesting(false)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
-                )
-            }
 
-            HStack(spacing: 14) {
-                markerLegend(label: "V", title: "VES", color: .orange, textColor: .white)
-                markerLegend(label: "S", title: "SVES", color: .yellow, textColor: .black)
-                markerLegend(label: "A", title: "Artefakt", color: .gray, textColor: .white)
-                Spacer()
-                if isPaused {
-                    Text("Analyse läuft im Hintergrund weiter")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
+                HStack(spacing: 14) {
+                    markerLegend(label: "V", title: "VES", color: .orange, textColor: .white)
+                    markerLegend(label: "S", title: "SVES", color: .yellow, textColor: .black)
+                    markerLegend(label: "A", title: "Artefakt", color: .gray, textColor: .white)
+                    Spacer()
+                    if isPaused {
+                        Text("Analyse läuft im Hintergrund weiter")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
                 }
+                .font(.caption)
             }
-            .font(.caption)
         }
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .onChange(of: engine.isECGStreamEnabled) { _, newValue in
+            if !newValue {
+                isPaused = false
+                pausedSamples = []
+                pausedBeats = []
+            }
+        }
     }
 
     private func togglePause() {
