@@ -26,6 +26,7 @@ final class AppEngine {
     private(set) var ongoingConditions: Set<RhythmEventType> = []
     private(set) var latestEvent: RhythmEvent?
     private(set) var todayCounts: [RhythmEventType: Int] = [:]
+    private(set) var ecgStatusMessage: String?
 
     // MARK: - Nacht
     private(set) var activeSession: SleepSessionRecord?
@@ -120,6 +121,11 @@ final class AppEngine {
             },
             onHR: { hr, rrIntervals, contact in
                 analysisPipeline.enqueueHR(hr: hr, rrIntervals: rrIntervals, contact: contact)
+            },
+            onECGStatus: { [weak self] message in
+                Task { @MainActor [weak self] in
+                    self?.ecgStatusMessage = message
+                }
             }
         ))
 
@@ -302,6 +308,7 @@ final class AppEngine {
             signalQuality = .noContact
             respirationRate = nil
             ongoingConditions = []
+            ecgStatusMessage = nil
             if state == .idle || state == .bluetoothOff || state == .unauthorized {
                 batteryLevel = nil
                 recentBeats = []

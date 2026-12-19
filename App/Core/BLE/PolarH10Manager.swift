@@ -16,6 +16,7 @@ struct PolarH10Callbacks {
     var onECG: ([ECGSample]) -> Void
     var onACC: ([ACCSample]) -> Void
     var onHR: (_ hr: Int, _ rrIntervals: [RRInterval], _ contact: Bool) -> Void
+    var onECGStatus: (String?) -> Void
 }
 
 final class PolarH10Manager: NSObject {
@@ -37,9 +38,11 @@ final class PolarH10Manager: NSObject {
 
     // Active streaming/scanning tasks
     private var scanTask: Task<Void, Never>?
+    private var pmdSetupTask: Task<Void, Never>?
     private var ecgTask: Task<Void, Never>?
     private var accTask: Task<Void, Never>?
     private var hrTask: Task<Void, Never>?
+    private var ecgHasReceivedData: Bool = false
 
     // Per-stream clock offset fallback if H10 RTC is not synced to wall-clock time
     private var ecgClockOffset: Double?
@@ -308,48 +311,122 @@ final class PolarH10Manager: NSObject {
     }
 
     private func startECGAndACCStreams(deviceId: String) {
-        startECGStream(deviceId: deviceId)
-        startACCStream(deviceId: deviceId)
+        pmdSetupTask?.cancel()
+        ecgTask?.cancel()
+        ecgTask = nil
+        accTask?.cancel()
+        accTask = nil
+        setECGHasReceivedData(false)
+        callbacks.onECGStatus("EKG-Stream wird gestartet…")
+
+        pmdSetupTask = Task { [weak self] in
+            guard let self = self else { return }
+
+            // Let GATT discovery and device time sync settle before sending PMD control-point commands.
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled { return }
+
+            // Polar H10 shares one PMD control point for ECG and ACC: start ECG first,
+            // wait until it is running, and only then request & start ACC.
+            let maxAttempts = 4
+            var lastErrorText: String?
+
+            for attempt in 1...maxAttempts {
+                if Task.isCancelled || !self.getConnected() { return }
+                if attempt > 1 {
+                    self.callbacks.onECGStatus("EKG-Stream wird neu gestartet (\(attempt)/\(maxAttempts))…")
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    if Task.isCancelled || !self.getConnected() { return }
+                }
+
+                do {
+                    let available = try await self.api.requestStreamSettings(deviceId, feature: .ecg)
+                    let chosen = available.maxSettings()
+                    if Task.isCancelled || !self.getConnected() { return }
+
+                    self.startECGStreamTask(deviceId: deviceId, settings: chosen)
+
+                    // Wait up to 2.5 s for the first ECG packet before starting ACC
+                    for _ in 0..<25 {
+                        if Task.isCancelled || !self.getConnected() { return }
+                        if self.getECGHasReceivedData() { break }
+                        try? await Task.sleep(nanoseconds: 100_000_000)
+                    }
+
+                    if self.getECGHasReceivedData() {
+                        lastErrorText = nil
+                        break
+                    }
+                } catch {
+                    lastErrorText = error.localizedDescription
+                }
+            }
+
+            if !self.getECGHasReceivedData(), let err = lastErrorText, !Task.isCancelled {
+                self.callbacks.onECGStatus("EKG-Fehler: \(err)")
+            }
+
+            if Task.isCancelled || !self.getConnected() { return }
+            await self.startACCStreamSequentially(deviceId: deviceId)
+        }
     }
 
-    private func startECGStream(deviceId: String) {
+    private func startECGStreamTask(deviceId: String, settings: PolarSensorSetting) {
         ecgTask?.cancel()
         ecgTask = Task { [weak self] in
             guard let self = self else { return }
             do {
-                let available = try await self.api.requestStreamSettings(deviceId, feature: .ecg)
-                let chosen = Self.selectSettings(from: available, preferredRate: 130, preferredRange: nil)
-                for try await ecgData in self.api.startEcgStreaming(deviceId, settings: chosen) {
+                for try await ecgData in self.api.startEcgStreaming(deviceId, settings: settings) {
                     if Task.isCancelled { break }
                     guard !ecgData.isEmpty else { continue }
+                    if !self.getECGHasReceivedData() {
+                        self.setECGHasReceivedData(true)
+                        self.callbacks.onECGStatus(nil)
+                    }
                     let converted = self.convertECGSamples(ecgData)
                     if !converted.isEmpty {
                         self.callbacks.onECG(converted)
                     }
                 }
             } catch {
-                // Stream ends on disconnect or unsupported device
+                if !Task.isCancelled && self.getConnected() && !self.getECGHasReceivedData() {
+                    self.callbacks.onECGStatus("EKG-Stream unterbrochen: \(error.localizedDescription)")
+                }
             }
         }
     }
 
-    private func startACCStream(deviceId: String) {
-        accTask?.cancel()
-        accTask = Task { [weak self] in
-            guard let self = self else { return }
+    private func startACCStreamSequentially(deviceId: String) async {
+        for attempt in 1...2 {
+            if Task.isCancelled || !getConnected() { return }
+            if attempt > 1 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled || !getConnected() { return }
+            }
             do {
-                let available = try await self.api.requestStreamSettings(deviceId, feature: .acc)
+                let available = try await api.requestStreamSettings(deviceId, feature: .acc)
                 let chosen = Self.selectSettings(from: available, preferredRate: 25, preferredRange: 2)
-                for try await accData in self.api.startAccStreaming(deviceId, settings: chosen) {
-                    if Task.isCancelled { break }
-                    guard !accData.isEmpty else { continue }
-                    let converted = self.convertACCSamples(accData)
-                    if !converted.isEmpty {
-                        self.callbacks.onACC(converted)
+                if Task.isCancelled || !getConnected() { return }
+
+                accTask?.cancel()
+                accTask = Task { [weak self] in
+                    guard let self = self else { return }
+                    do {
+                        for try await accData in self.api.startAccStreaming(deviceId, settings: chosen) {
+                            if Task.isCancelled { break }
+                            guard !accData.isEmpty else { continue }
+                            let converted = self.convertACCSamples(accData)
+                            if !converted.isEmpty {
+                                self.callbacks.onACC(converted)
+                            }
+                        }
+                    } catch {
+                        // Stream ends on disconnect or unsupported device
                     }
                 }
+                return
             } catch {
-                // Stream ends on disconnect or unsupported device
+                // Retry once if PMD was briefly busy
             }
         }
     }
@@ -524,12 +601,27 @@ final class PolarH10Manager: NSObject {
     private func cancelAllTasks() {
         scanTask?.cancel()
         scanTask = nil
+        pmdSetupTask?.cancel()
+        pmdSetupTask = nil
         ecgTask?.cancel()
         ecgTask = nil
         accTask?.cancel()
         accTask = nil
         hrTask?.cancel()
         hrTask = nil
+        setECGHasReceivedData(false)
+    }
+
+    private func setECGHasReceivedData(_ value: Bool) {
+        stateLock.lock()
+        ecgHasReceivedData = value
+        stateLock.unlock()
+    }
+
+    private func getECGHasReceivedData() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return ecgHasReceivedData
     }
 
     private func resetClockOffsets() {
@@ -604,15 +696,23 @@ extension PolarH10Manager: PolarBleApiObserver {
         resetClockOffsets()
         callbacks.onDeviceIdentified(identifier.deviceId, identifier.name)
         callbacks.onConnectionStateChange(.connected)
+
+        if api.isFeatureReady(identifier.deviceId, feature: .feature_polar_online_streaming), pmdSetupTask == nil {
+            startECGAndACCStreams(deviceId: identifier.deviceId)
+        }
     }
 
     func deviceDisconnected(_ identifier: PolarDeviceInfo, info: PolarBleDisconnectInfo) {
+        pmdSetupTask?.cancel()
+        pmdSetupTask = nil
         ecgTask?.cancel()
         ecgTask = nil
         accTask?.cancel()
         accTask = nil
         hrTask?.cancel()
         hrTask = nil
+        setECGHasReceivedData(false)
+        callbacks.onECGStatus(nil)
         setConnected(false)
         resetClockOffsets()
 
