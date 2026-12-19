@@ -32,6 +32,37 @@ final class AppEngine {
     private(set) var activeSession: SleepSessionRecord?
     private(set) var isFinishingSession: Bool = false
 
+    // MARK: - Aktivitäts-Modus (kann nicht gleichzeitig mit Schlaf aktiv sein)
+    private(set) var activeActivity: ActivitySessionRecord?
+    private(set) var activeActivityDuration: TimeInterval = 0
+    private(set) var activeActivityAvgHR: Double?
+    private(set) var activeActivityMaxHR: Int?
+    private(set) var activeActivityMinHR: Int?
+    private(set) var activeActivityZone: HeartRateZone?
+    private(set) var activeActivityZoneSeconds: [HeartRateZone: Double] = [:]
+    private(set) var activeActivityVESCount: Int = 0
+    private(set) var activeActivitySVESCount: Int = 0
+
+    // MARK: - Aktuelle Live-Sitzung
+    private(set) var activeLiveSession: LiveSessionRecord?
+
+    // MARK: - Benutzerprofil (persisted in UserDefaults)
+    var userAge: Int {
+        didSet {
+            let clamped = min(90, max(15, userAge))
+            if userAge != clamped {
+                userAge = clamped
+                return
+            }
+            guard userAge != oldValue else { return }
+            userDefaults.set(userAge, forKey: DefaultsKey.userAge)
+        }
+    }
+
+    var estimatedMaxHR: Double {
+        HeartRateZone.estimatedMaxHR(age: userAge)
+    }
+
     // MARK: - Einstellungen (persisted in UserDefaults)
     var config: AnalyzerConfig {
         didSet {
@@ -59,6 +90,7 @@ final class AppEngine {
         static let analyzerConfig = "h10.analyzerConfig"
         static let alertsEnabled = "h10.alertsEnabled"
         static let activeExerciseId = "h10.activeExerciseId"
+        static let userAge = "h10.userAge"
     }
 
     @ObservationIgnored private let userDefaults: UserDefaults = .standard
@@ -71,10 +103,26 @@ final class AppEngine {
     @ObservationIgnored private var currentCalendarDay: Date = Calendar.current.startOfDay(for: Date())
     @ObservationIgnored private var activeExerciseId: String?
 
+    // Activity accumulators (MainActor-only)
+    @ObservationIgnored private var activityTimer: Timer?
+    @ObservationIgnored private var activityHRSum: Double = 0
+    @ObservationIgnored private var activityHRCount: Int = 0
+    @ObservationIgnored private var activityRMSSDSum: Double = 0
+    @ObservationIgnored private var activityRMSSDCount: Int = 0
+    @ObservationIgnored private var activityHRSamples: [ActivityHRSample] = []
+    @ObservationIgnored private var lastActivitySampleDate: Date = .distantPast
+    @ObservationIgnored private var lastActivityPersistDate: Date = .distantPast
+    @ObservationIgnored private let maxActivityHRSamples: Int = 7200
+
     // MARK: - Init
 
     private init() {
-        let schema = Schema([RhythmEventRecord.self, SleepSessionRecord.self])
+        let schema = Schema([
+            RhythmEventRecord.self,
+            SleepSessionRecord.self,
+            ActivitySessionRecord.self,
+            LiveSessionRecord.self
+        ])
         let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
         do {
             self.modelContainer = try ModelContainer(for: schema, configurations: [configuration])
@@ -86,6 +134,8 @@ final class AppEngine {
         let loadedConfig = Self.loadConfig(from: .standard)
         self.config = loadedConfig
         self.alertsEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.alertsEnabled)
+        let savedAge = UserDefaults.standard.object(forKey: DefaultsKey.userAge) as? Int ?? 35
+        self.userAge = min(90, max(15, savedAge))
         self.deviceId = UserDefaults.standard.string(forKey: DefaultsKey.deviceId)
         self.deviceName = UserDefaults.standard.string(forKey: DefaultsKey.deviceName)
         self.activeExerciseId = UserDefaults.standard.string(forKey: DefaultsKey.activeExerciseId)
@@ -131,6 +181,7 @@ final class AppEngine {
 
         loadTodayCounts()
         restoreUnfinishedSessionIfNeeded()
+        closeStaleUnfinishedActivities()
         bleManager.reportInitialBluetoothState()
 
         if let remembered = deviceId, !remembered.isEmpty {
@@ -167,7 +218,7 @@ final class AppEngine {
     // MARK: - Night Session API
 
     func startNight() {
-        guard activeSession == nil, !isFinishingSession else { return }
+        guard activeSession == nil, activeActivity == nil, !isFinishingSession else { return }
 
         let now = Date()
         let session = SleepSessionRecord(startDate: now)
@@ -243,7 +294,185 @@ final class AppEngine {
         activeExerciseId = nil
         userDefaults.removeObject(forKey: DefaultsKey.activeExerciseId)
 
+        if connection == .connected {
+            ensureActiveLiveSession()
+        }
+
         return sessionID
+    }
+
+    // MARK: - Activity Session API
+
+    func startActivity(type: ActivityType) {
+        guard activeSession == nil, activeActivity == nil, !isFinishingSession else { return }
+
+        let now = Date()
+        let record = ActivitySessionRecord(activityType: type, startDate: now)
+        let context = modelContainer.mainContext
+        context.insert(record)
+        try? context.save()
+
+        activeActivity = record
+        activeActivityDuration = 0
+        activeActivityAvgHR = nil
+        activeActivityMaxHR = nil
+        activeActivityMinHR = nil
+        activeActivityZone = nil
+        activeActivityZoneSeconds = [:]
+        activeActivityVESCount = 0
+        activeActivitySVESCount = 0
+
+        activityHRSum = 0
+        activityHRCount = 0
+        activityRMSSDSum = 0
+        activityRMSSDCount = 0
+        activityHRSamples = []
+        lastActivitySampleDate = .distantPast
+        lastActivityPersistDate = now
+
+        pipeline.setActivityActive(true)
+
+        activityTimer?.invalidate()
+        activityTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.tickActivity()
+            }
+        }
+    }
+
+    func stopActivity() -> UUID? {
+        guard let activity = activeActivity else { return nil }
+
+        activityTimer?.invalidate()
+        activityTimer = nil
+        pipeline.setActivityActive(false)
+
+        let now = Date()
+        let duration = max(activeActivityDuration, now.timeIntervalSince(activity.startDate))
+
+        activity.endDate = now
+        activity.durationSeconds = duration
+        activity.avgHR = activeActivityAvgHR
+        activity.maxHR = activeActivityMaxHR
+        activity.minHR = activeActivityMinHR
+        activity.avgRMSSD = activityRMSSDCount > 0 ? (activityRMSSDSum / Double(activityRMSSDCount)) : nil
+        activity.vesCount = activeActivityVESCount
+        activity.svesCount = activeActivitySVESCount
+        activity.zone1Seconds = activeActivityZoneSeconds[.zone1, default: 0]
+        activity.zone2Seconds = activeActivityZoneSeconds[.zone2, default: 0]
+        activity.zone3Seconds = activeActivityZoneSeconds[.zone3, default: 0]
+        activity.zone4Seconds = activeActivityZoneSeconds[.zone4, default: 0]
+        activity.zone5Seconds = activeActivityZoneSeconds[.zone5, default: 0]
+        activity.hrSamples = activityHRSamples
+
+        try? modelContainer.mainContext.save()
+
+        let finishedID = activity.id
+        activeActivity = nil
+        activeActivityDuration = 0
+        activeActivityAvgHR = nil
+        activeActivityMaxHR = nil
+        activeActivityMinHR = nil
+        activeActivityZone = nil
+        activeActivityZoneSeconds = [:]
+        activeActivityVESCount = 0
+        activeActivitySVESCount = 0
+        activityHRSamples = []
+
+        if connection == .connected {
+            ensureActiveLiveSession()
+        }
+
+        return finishedID
+    }
+
+    private func tickActivity() {
+        guard let activity = activeActivity else { return }
+        let now = Date()
+        activeActivityDuration = max(0, now.timeIntervalSince(activity.startDate))
+
+        if let hr = heartRate, hr > 0 {
+            activityHRSum += Double(hr)
+            activityHRCount += 1
+            activeActivityAvgHR = activityHRSum / Double(activityHRCount)
+            activeActivityMaxHR = max(activeActivityMaxHR ?? hr, hr)
+            activeActivityMinHR = min(activeActivityMinHR ?? hr, hr)
+
+            let zone = HeartRateZone.zone(forHeartRate: Double(hr), maxHR: estimatedMaxHR)
+            activeActivityZone = zone
+            activeActivityZoneSeconds[zone, default: 0] += 1.0
+
+            if let rmssd = hrv?.rmssd60, rmssd.isFinite, rmssd > 0 {
+                activityRMSSDSum += rmssd
+                activityRMSSDCount += 1
+            }
+
+            if now.timeIntervalSince(lastActivitySampleDate) >= 3.0 {
+                if activityHRSamples.count < maxActivityHRSamples {
+                    activityHRSamples.append(
+                        ActivityHRSample(t: now.timeIntervalSince1970, hr: hr, rmssd: hrv?.rmssd60)
+                    )
+                }
+                lastActivitySampleDate = now
+            }
+        }
+
+        if now.timeIntervalSince(lastActivityPersistDate) >= 60.0 {
+            activity.durationSeconds = activeActivityDuration
+            activity.avgHR = activeActivityAvgHR
+            activity.maxHR = activeActivityMaxHR
+            activity.minHR = activeActivityMinHR
+            activity.avgRMSSD = activityRMSSDCount > 0 ? (activityRMSSDSum / Double(activityRMSSDCount)) : nil
+            activity.vesCount = activeActivityVESCount
+            activity.svesCount = activeActivitySVESCount
+            activity.zone1Seconds = activeActivityZoneSeconds[.zone1, default: 0]
+            activity.zone2Seconds = activeActivityZoneSeconds[.zone2, default: 0]
+            activity.zone3Seconds = activeActivityZoneSeconds[.zone3, default: 0]
+            activity.zone4Seconds = activeActivityZoneSeconds[.zone4, default: 0]
+            activity.zone5Seconds = activeActivityZoneSeconds[.zone5, default: 0]
+            activity.hrSamples = activityHRSamples
+            try? modelContainer.mainContext.save()
+            lastActivityPersistDate = now
+        }
+    }
+
+    // MARK: - Live Session Management
+
+    private func ensureActiveLiveSession() {
+        if let existing = activeLiveSession, existing.endDate == nil {
+            return
+        }
+
+        let context = modelContainer.mainContext
+        var descriptor = FetchDescriptor<LiveSessionRecord>(
+            sortBy: [SortDescriptor(\.startDate, order: .reverse)]
+        )
+        descriptor.fetchLimit = 1
+
+        let now = Date()
+        if let latest = (try? context.fetch(descriptor))?.first {
+            if latest.endDate == nil || now.timeIntervalSince(latest.endDate!) < 900.0 {
+                latest.endDate = nil
+                if latest.deviceName == nil, let name = deviceName {
+                    latest.deviceName = name
+                }
+                try? context.save()
+                activeLiveSession = latest
+                return
+            }
+        }
+
+        let session = LiveSessionRecord(startDate: now, deviceName: deviceName)
+        context.insert(session)
+        try? context.save()
+        activeLiveSession = session
+    }
+
+    private func closeActiveLiveSession() {
+        guard let live = activeLiveSession else { return }
+        live.endDate = Date()
+        try? modelContainer.mainContext.save()
+        activeLiveSession = nil
     }
 
     // MARK: - MainActor State Application & Persistence
@@ -261,7 +490,7 @@ final class AppEngine {
 
         if !snapshot.newBeats.isEmpty {
             recentBeats.append(contentsOf: snapshot.newBeats)
-            let beatCutoff = (recentBeats.last?.t ?? nowTimestamp) - 15.0
+            let beatCutoff = (recentBeats.last?.t ?? nowTimestamp) - 35.0
             if let firstValid = recentBeats.firstIndex(where: { $0.t >= beatCutoff }), firstValid > 0 {
                 recentBeats.removeFirst(firstValid)
             }
@@ -277,13 +506,38 @@ final class AppEngine {
 
         if !snapshot.newEvents.isEmpty {
             let context = modelContainer.mainContext
-            let currentSessionID = activeSession?.id
+            let sessionID: UUID?
+            let sessionKind: EventSessionKind
+
+            if let sleep = activeSession {
+                sessionID = sleep.id
+                sessionKind = .sleep
+            } else if let activity = activeActivity {
+                sessionID = activity.id
+                sessionKind = .activity
+            } else {
+                ensureActiveLiveSession()
+                sessionID = activeLiveSession?.id
+                sessionKind = .live
+            }
 
             for event in snapshot.newEvents {
                 latestEvent = event
                 todayCounts[event.type, default: 0] += 1
 
-                let record = RhythmEventRecord(event: event, sessionID: currentSessionID)
+                if sessionKind == .activity {
+                    if event.type == .ves || event.type == .vesCouplet {
+                        activeActivityVESCount += 1
+                    } else if event.type == .sves {
+                        activeActivitySVESCount += 1
+                    }
+                }
+
+                let record = RhythmEventRecord(
+                    event: event,
+                    sessionID: sessionID,
+                    sessionKind: sessionKind
+                )
                 context.insert(record)
                 alertNotifier.notifyIfNeeded(for: event, enabled: alertsEnabled)
             }
@@ -303,7 +557,11 @@ final class AppEngine {
 
     private func handleConnectionStateChange(_ state: ConnectionState) {
         connection = state
-        if state != .connected {
+        if state == .connected {
+            if activeSession == nil && activeActivity == nil {
+                ensureActiveLiveSession()
+            }
+        } else {
             heartRate = nil
             signalQuality = .noContact
             respirationRate = nil
@@ -313,6 +571,7 @@ final class AppEngine {
                 batteryLevel = nil
                 recentBeats = []
                 pipeline.clearLiveBuffers()
+                closeActiveLiveSession()
             }
         }
     }
@@ -363,6 +622,20 @@ final class AppEngine {
         sessionEpochs = unfinished.epochs
         lastEpochPersistDate = Date()
         pipeline.startNight(discardPriorEpochs: false)
+    }
+
+    private func closeStaleUnfinishedActivities() {
+        let descriptor = FetchDescriptor<ActivitySessionRecord>(
+            predicate: #Predicate { $0.endDate == nil },
+            sortBy: [SortDescriptor(\.startDate, order: .reverse)]
+        )
+        let unfinished = (try? modelContainer.mainContext.fetch(descriptor)) ?? []
+        guard !unfinished.isEmpty else { return }
+
+        for record in unfinished {
+            record.endDate = record.startDate.addingTimeInterval(max(record.durationSeconds, 1))
+        }
+        try? modelContainer.mainContext.save()
     }
 
     private func computeAFibMinutes(forSessionID sessionID: UUID) -> Double {

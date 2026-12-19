@@ -18,6 +18,14 @@ public final class RealtimeAnalyzer {
         }
     }
 
+    /// When `true`, `.tachycardia` events and `ongoingConditions` are suppressed
+    /// (exercise HR is normal), while VES/SVES/AFib/pause/bradycardia continue running.
+    public var isActivityActive: Bool = false {
+        didSet {
+            arrhythmiaDetector.isActivityActive = isActivityActive
+        }
+    }
+
     private var rPeakDetector: RPeakDetector
     private var artifactDetector: ArtifactDetector
     private var beatClassifier: BeatClassifier
@@ -26,17 +34,24 @@ public final class RealtimeAnalyzer {
     private var respActivity: RespirationActivityAnalyzer
     private var epochAggregator: EpochAggregator
 
-    // ~60 s ECG ring buffer and beat history for snippet capture
+    // ~65 s ECG ring buffer and beat history for snippet capture & pause gap verification
     private var ecgBuffer: RingBuffer<ECGSample>
     private var beatHistory = Deque<Beat>()
 
     // Pending R-peaks waiting a few samples so ±100 ms QRS window is fully available
     private var pendingPeaks = Deque<DetectedRPeak>()
 
-    // Live metrics
+    // Live metrics & recent normal R-peak amplitudes for missed-beat pause verification
     private var recentNormalRRs: RingBuffer<Double>
+    private var recentNormalAmplitudes: RingBuffer<Double>
     private var lastEcgTime: Timestamp?
     private var lastFallbackBeatTime: Timestamp?
+
+    // PR-segment and pre-QRS EMG sample offsets (computed from ecgSampleRate)
+    private let prStartOffset: Int
+    private let prEndOffset: Int
+    private let preQrsStartOffset: Int
+    private let preQrsEndOffset: Int
 
     public init(config: AnalyzerConfig = .default) {
         self.config = config
@@ -51,6 +66,13 @@ public final class RealtimeAnalyzer {
         let ecgBufCap = max(130, Int(ceil(65.0 * config.ecgSampleRate)))
         self.ecgBuffer = RingBuffer<ECGSample>(capacity: ecgBufCap)
         self.recentNormalRRs = RingBuffer<Double>(capacity: 5)
+        self.recentNormalAmplitudes = RingBuffer<Double>(capacity: 15)
+
+        let fs = max(1.0, config.ecgSampleRate)
+        self.prStartOffset = -Int(round(0.220 * fs))
+        self.prEndOffset = -Int(round(0.050 * fs))
+        self.preQrsStartOffset = -Int(round(0.150 * fs))
+        self.preQrsEndOffset = -Int(round(0.040 * fs))
     }
 
     /// Feed ECG in arrival order (130 Hz). Returns newly detected/classified beats and
@@ -83,19 +105,38 @@ public final class RealtimeAnalyzer {
                     centerIndex: nextPeak.sampleIndex,
                     halfWindow: beatClassifier.halfWindowSamples
                 )
+                let prSeg = rPeakDetector.extractSegment(
+                    centerIndex: nextPeak.sampleIndex,
+                    startOffset: prStartOffset,
+                    endOffset: prEndOffset
+                )
+                let preQrsSeg = rPeakDetector.extractSegment(
+                    centerIndex: nextPeak.sampleIndex,
+                    startOffset: preQrsStartOffset,
+                    endOffset: preQrsEndOffset
+                )
                 let isArt = artifactDetector.evaluateBeat(
                     at: nextPeak.timestamp,
                     amplitudeUV: nextPeak.amplitudeUV,
                     rrMs: nextPeak.rrMs
                 )
-                let beat = beatClassifier.classify(peak: nextPeak, waveform: wave, isArtifact: isArt)
-                handleClassifiedBeat(beat, hasECG: true)
-                newBeats.append(beat)
+                if let result = beatClassifier.processCandidate(
+                    peak: nextPeak,
+                    waveform: wave,
+                    prSegment: prSeg,
+                    preQrsSegment: preQrsSeg,
+                    isArtifact: isArt,
+                    signalQuality: artifactDetector.signalQuality,
+                    movementMG: respActivity.currentMovementMG,
+                    strictness: config.detectionStrictness
+                ) {
+                    handleClassifiedBeat(result.beat, prSegment: result.prSegment, hasECG: true)
+                    newBeats.append(result.beat)
+                }
             }
         }
 
         if let currentTime = lastEcgTime {
-            // Trim beat history to last 65 s
             while let first = beatHistory.first, (currentTime - first.t) > 65.0 {
                 beatHistory.popFirst()
             }
@@ -128,7 +169,6 @@ public final class RealtimeAnalyzer {
         var newEvents: [RhythmEvent] = []
 
         for interval in rr {
-            // Ignore RR fallback if ECG is actively flowing
             if let ecgT = lastEcgTime, (interval.t - ecgT) < 5.0 {
                 continue
             }
@@ -137,7 +177,7 @@ public final class RealtimeAnalyzer {
             let cls: BeatClass = isPlausible ? .normal : .artifact
             let beat = Beat(t: interval.t, rrMs: interval.ms, amplitudeUV: 0, cls: cls)
             lastFallbackBeatTime = interval.t
-            handleClassifiedBeat(beat, hasECG: false)
+            handleClassifiedBeat(beat, prSegment: nil, hasECG: false)
             newBeats.append(beat)
         }
 
@@ -193,23 +233,85 @@ public final class RealtimeAnalyzer {
         beatHistory.removeAll()
         pendingPeaks.removeAll()
         recentNormalRRs.removeAll()
+        recentNormalAmplitudes.removeAll()
         lastEcgTime = nil
         lastFallbackBeatTime = nil
     }
 
     // MARK: - Internal helpers
 
-    private func handleClassifiedBeat(_ beat: Beat, hasECG: Bool) {
+    private func handleClassifiedBeat(_ beat: Beat, prSegment: [Double]?, hasECG: Bool) {
         if hasECG {
             beatHistory.append(beat)
         }
         if beat.cls != .artifact, let rr = beat.rrMs, rr >= 250.0 && rr <= 2500.0 {
             recentNormalRRs.append(rr)
         }
+        if hasECG && beat.cls == .normal {
+            let absAmp = beat.amplitudeUV == Int32.min ? Double(Int32.max) : Double(abs(beat.amplitudeUV))
+            if absAmp >= 50.0 {
+                recentNormalAmplitudes.append(absAmp)
+            }
+        }
         hrvTracker.processBeat(beat)
         epochAggregator.recordBeat(beat)
         let quality: SignalQuality = hasECG ? artifactDetector.signalQuality : .good
-        arrhythmiaDetector.processBeat(beat, signalQuality: quality, hasECG: hasECG)
+        arrhythmiaDetector.processBeat(
+            beat,
+            prSegment: prSegment,
+            signalQuality: quality,
+            hasECG: hasECG
+        ) { [weak self] gapStart, gapEnd in
+            guard let self = self else { return true }
+            return hasECG ? self.verifyCleanPauseGap(start: gapStart, end: gapEnd) : true
+        }
+    }
+
+    /// Inspect raw ECG inside `(start + 0.25 ... end - 0.25)` to verify a pause is genuine:
+    /// suppress if there is an undetected R-like peak (> 35% median R-peak amplitude),
+    /// saturation, no-contact, or strong ACC movement.
+    private func verifyCleanPauseGap(start: Timestamp, end: Timestamp) -> Bool {
+        guard artifactDetector.signalQuality != .noContact else { return false }
+        guard respActivity.currentMovementMG <= 150.0 else { return false }
+
+        let innerStart = start + 0.25
+        let innerEnd = end - 0.25
+        guard innerEnd > innerStart, !ecgBuffer.isEmpty else { return true }
+
+        var sum = 0.0
+        var count = 0
+        let n = ecgBuffer.count
+        for i in 0..<n {
+            let s = ecgBuffer[i]
+            if s.t >= innerStart && s.t <= innerEnd {
+                let absUV = s.uV == Int32.min ? Int32.max : abs(s.uV)
+                if absUV >= 25_000 { return false } // saturation inside gap
+                sum += Double(s.uV)
+                count += 1
+            }
+        }
+        guard count >= 5 else { return true }
+
+        let localMean = sum / Double(count)
+        let medAmp = medianNormalAmplitude() ?? 500.0
+        let missedBeatThreshold = 0.35 * medAmp
+
+        for i in 0..<n {
+            let s = ecgBuffer[i]
+            if s.t >= innerStart && s.t <= innerEnd {
+                if abs(Double(s.uV) - localMean) > missedBeatThreshold {
+                    return false // likely a missed R-peak, not a true pause
+                }
+            }
+        }
+        return true
+    }
+
+    private func medianNormalAmplitude() -> Double? {
+        guard !recentNormalAmplitudes.isEmpty else { return nil }
+        var vals = recentNormalAmplitudes.toArray()
+        vals.sort()
+        return vals[vals.count / 2]
     }
 
     private func buildSnippet(start: Timestamp, end: Timestamp) -> ECGSnippet? {

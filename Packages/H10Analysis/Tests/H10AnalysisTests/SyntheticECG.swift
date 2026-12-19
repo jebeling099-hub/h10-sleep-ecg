@@ -28,6 +28,8 @@ enum SyntheticBeatKind {
     case normal
     case ves
     case sves
+    case afib       // Narrow QRS without organized P-wave
+    case smallMissed // Low-slope / small R-wave (~420 uV) to test pause missed-beat guard
 }
 
 struct SyntheticBeatSpec {
@@ -42,7 +44,9 @@ enum SyntheticECG {
         durationSeconds: Double,
         sampleRate: Double = 130.0,
         startTime: Timestamp = 1_700_000_000.0,
-        polarity: Double = 1.0
+        polarity: Double = 1.0,
+        emgBurstWindows: [ClosedRange<Double>] = [],
+        emgAmplitudeUV: Double = 220.0
     ) -> [ECGSample] {
         let count = Int(ceil(durationSeconds * sampleRate))
         var samples: [ECGSample] = []
@@ -51,7 +55,6 @@ enum SyntheticECG {
         var beatCursor = 0
         for i in 0..<count {
             let relT = Double(i) / sampleRate
-            // Advance cursor to keep only nearby beats (within ±0.5 s)
             while beatCursor < beats.count && beats[beatCursor].time < relT - 0.5 {
                 beatCursor += 1
             }
@@ -68,12 +71,29 @@ enum SyntheticECG {
                     val += polarity * gaussian(dt, center: 0.0, sigma: 0.010, amp: 1000.0)
                     val += polarity * gaussian(dt, center: 0.028, sigma: 0.009, amp: -180.0)
                     val += polarity * gaussian(dt, center: 0.24, sigma: 0.045, amp: 250.0)
+                case .afib:
+                    // Narrow QRS + T-wave, NO organized P-wave
+                    val += polarity * gaussian(dt, center: -0.028, sigma: 0.008, amp: -120.0)
+                    val += polarity * gaussian(dt, center: 0.0, sigma: 0.010, amp: 1000.0)
+                    val += polarity * gaussian(dt, center: 0.028, sigma: 0.009, amp: -180.0)
+                    val += polarity * gaussian(dt, center: 0.24, sigma: 0.045, amp: 250.0)
                 case .ves:
                     // Wide, inverted ventricular complex without preceding P wave
                     val += polarity * gaussian(dt, center: 0.0, sigma: 0.038, amp: -1100.0)
                     val += polarity * gaussian(dt, center: 0.28, sigma: 0.050, amp: 320.0)
+                case .smallMissed:
+                    // Broad, low-slope 420 uV deflection (above 35% of 1000 uV)
+                    val += polarity * gaussian(dt, center: 0.0, sigma: 0.040, amp: 420.0)
                 }
                 j += 1
+            }
+
+            if !emgBurstWindows.isEmpty {
+                for win in emgBurstWindows where win.contains(relT) {
+                    // Deterministic high-frequency EMG burst (~50 Hz)
+                    val += emgAmplitudeUV * sin(2.0 * Double.pi * 50.0 * relT)
+                    break
+                }
             }
 
             let clamped = max(Double(Int32.min + 1), min(Double(Int32.max - 1), val))

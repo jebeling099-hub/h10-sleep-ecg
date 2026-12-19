@@ -11,10 +11,25 @@ struct SettingsView: View {
         return "\(short) (\(build))"
     }
 
+    private var strictnessLabel: String {
+        let s = engine.config.detectionStrictness
+        if s < 0.35 {
+            return "Ausgewogen"
+        } else if s < 0.75 {
+            return "Konservativ (Empfohlen)"
+        } else if s < 0.95 {
+            return "Sehr streng"
+        } else {
+            return "Maximal streng"
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 deviceSection
+                profileSection
+                strictnessSection
                 thresholdsSection
                 notificationsSection
                 sideStoreSection
@@ -86,6 +101,64 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Profile & Age Section
+
+    private var profileSection: some View {
+        Section {
+            Stepper("Alter: \(engine.userAge) Jahre", value: $engine.userAge, in: 15...90)
+
+            HStack {
+                Text("Geschätzte Max-HF")
+                Spacer()
+                Text("\(Int(engine.estimatedMaxHR.rounded())) bpm (Tanaka-Formel)")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Profil & Alter")
+        } footer: {
+            Text("Wird für altersabhängige HRV-Referenzskalen und die Herzfrequenzzonen (Zone 1–5) im Aktivitätsmodus verwendet.")
+        }
+    }
+
+    // MARK: - Detection Strictness Section
+
+    private var strictnessSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Erkennungs-Strenge")
+                    Spacer()
+                    Text(strictnessLabel)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.red)
+                }
+
+                Slider(
+                    value: $engine.config.detectionStrictness,
+                    in: 0.0...1.0,
+                    step: 0.05
+                )
+
+                HStack {
+                    Text("Ausgewogen")
+                    Spacer()
+                    Text("\(Int((engine.config.detectionStrictness * 100).rounded())) %")
+                        .monospacedDigit()
+                    Spacer()
+                    Text("Maximal streng")
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+        } header: {
+            Text("Arrhythmie-Filter")
+        } footer: {
+            Text("Höhere Strenge reduziert Fehlalarme durch Atem-Sinusarrhythmie oder Muskelrauschen. Standard ist Konservativ (65 %).")
+        }
+    }
+
     // MARK: - Thresholds Section
 
     private var thresholdsSection: some View {
@@ -134,7 +207,7 @@ struct SettingsView: View {
         } header: {
             Text("Grenzwerte")
         } footer: {
-            Text("Änderungen wirken sofort auf die laufende Analyse. Bradykardie und Tachykardie werden nach anhaltender Über- bzw. Unterschreitung gemeldet.")
+            Text("Änderungen wirken sofort auf die laufende Analyse. Im Aktivitätsmodus werden Tachykardie-Hinweise automatisch unterdrückt.")
         }
     }
 

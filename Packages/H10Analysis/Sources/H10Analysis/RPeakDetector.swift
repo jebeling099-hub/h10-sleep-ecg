@@ -75,14 +75,19 @@ struct RPeakDetector {
     /// Extract a centered waveform of length `2 * halfWindow + 1` around `centerIndex` from `rawBuffer`.
     /// Returns `nil` if the required samples are not yet (or no longer) in the buffer.
     func extractWaveform(centerIndex: Int64, halfWindow: Int) -> [Double]? {
-        guard !rawBuffer.isEmpty else { return nil }
+        return extractSegment(centerIndex: centerIndex, startOffset: -halfWindow, endOffset: halfWindow)
+    }
+
+    /// Extract a segment `[centerIndex + startOffset ... centerIndex + endOffset]` from `rawBuffer`.
+    func extractSegment(centerIndex: Int64, startOffset: Int, endOffset: Int) -> [Double]? {
+        guard !rawBuffer.isEmpty, startOffset <= endOffset else { return nil }
         let oldestIdx = rawBuffer[0].index
         let newestIdx = rawBuffer[rawBuffer.count - 1].index
-        let startIdx = centerIndex - Int64(halfWindow)
-        let endIdx = centerIndex + Int64(halfWindow)
+        let startIdx = centerIndex + Int64(startOffset)
+        let endIdx = centerIndex + Int64(endOffset)
         guard startIdx >= oldestIdx && endIdx <= newestIdx else { return nil }
 
-        let total = 2 * halfWindow + 1
+        let total = endOffset - startOffset + 1
         var wave: [Double] = []
         wave.reserveCapacity(total)
         let offset = Int(startIdx - oldestIdx)

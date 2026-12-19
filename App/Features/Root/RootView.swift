@@ -2,7 +2,7 @@ import SwiftUI
 
 enum AppTab: Hashable {
     case live
-    case sleep
+    case sessions
     case events
     case settings
 }
@@ -19,11 +19,11 @@ struct RootView: View {
                 }
                 .tag(AppTab.live)
 
-            SleepView()
+            SessionsView()
                 .tabItem {
-                    Label("Schlaf", systemImage: "moon.stars.fill")
+                    Label("Sessions", systemImage: "figure.run.circle")
                 }
-                .tag(AppTab.sleep)
+                .tag(AppTab.sessions)
 
             EventsView()
                 .tabItem {

@@ -59,6 +59,12 @@ final class AnalysisPipeline {
         }
     }
 
+    func setActivityActive(_ active: Bool) {
+        queue.async { [weak self] in
+            self?.analyzer.isActivityActive = active
+        }
+    }
+
     func startNight(discardPriorEpochs: Bool) {
         queue.async { [weak self] in
             guard let self = self else { return }

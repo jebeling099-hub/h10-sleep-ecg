@@ -6,6 +6,8 @@ struct HRVPanelView: View {
     let hrv: HRVMetrics?
     let rrHistory: [RRInterval]
 
+    @State private var selectedMetric: HRVMetricKind?
+
     private struct RRPoint: Identifiable {
         let id: Int
         let date: Date
@@ -37,31 +39,60 @@ struct HRVPanelView: View {
         }
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .sheet(item: $selectedMetric) { metric in
+            HRVMetricDetailView(
+                metric: metric,
+                currentValue: currentValue(for: metric),
+                userAge: AppEngine.shared.userAge
+            )
+        }
+    }
+
+    private func currentValue(for metric: HRVMetricKind) -> Double? {
+        switch metric {
+        case .rmssd60: return hrv?.rmssd60
+        case .rmssd300: return hrv?.rmssd300
+        case .sdnn300: return hrv?.sdnn300
+        case .pnn50: return hrv?.pnn50
+        case .meanHR: return hrv?.meanHR
+        }
     }
 
     private var metricsGrid: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 10)], spacing: 10) {
-            metricTile(title: "RMSSD (60 s)", value: AppFormatters.value(hrv?.rmssd60, decimals: 0, unit: "ms"))
-            metricTile(title: "RMSSD (5 min)", value: AppFormatters.value(hrv?.rmssd300, decimals: 0, unit: "ms"))
-            metricTile(title: "SDNN (5 min)", value: AppFormatters.value(hrv?.sdnn300, decimals: 0, unit: "ms"))
-            metricTile(title: "pNN50", value: AppFormatters.value(hrv?.pnn50, decimals: 1, unit: "%"))
-            metricTile(title: "Ø HF", value: AppFormatters.value(hrv?.meanHR, decimals: 0, unit: "bpm"))
+            metricTile(metric: .rmssd60, value: AppFormatters.value(hrv?.rmssd60, decimals: 0, unit: "ms"))
+            metricTile(metric: .rmssd300, value: AppFormatters.value(hrv?.rmssd300, decimals: 0, unit: "ms"))
+            metricTile(metric: .sdnn300, value: AppFormatters.value(hrv?.sdnn300, decimals: 0, unit: "ms"))
+            metricTile(metric: .pnn50, value: AppFormatters.value(hrv?.pnn50, decimals: 1, unit: "%"))
+            metricTile(metric: .meanHR, value: AppFormatters.value(hrv?.meanHR, decimals: 0, unit: "bpm"))
         }
     }
 
-    private func metricTile(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Text(value)
-                .font(.headline.monospacedDigit())
-                .lineLimit(1)
+    private func metricTile(metric: HRVMetricKind, value: String) -> some View {
+        Button {
+            selectedMetric = metric
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    Text(metric.shortTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    Image(systemName: "info.circle")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                Text(value)
+                    .font(.headline.monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        .buttonStyle(.plain)
     }
 
     private var tachogramSection: some View {
@@ -103,7 +134,6 @@ struct HRVPanelView: View {
             for i in 0..<(rrHistory.count - 1) {
                 let a = rrHistory[i]
                 let b = rrHistory[i + 1]
-                // Only pair consecutive beats without large gaps (> 3 s)
                 if b.t - a.t <= 3.0, a.ms >= 250, a.ms <= 2200, b.ms >= 250, b.ms <= 2200 {
                     result.append(PoincarePoint(id: i, rrN: a.ms, rrNext: b.ms))
                 }

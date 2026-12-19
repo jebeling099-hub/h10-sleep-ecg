@@ -155,3 +155,33 @@ enum UIStyle {
         }
     }
 }
+
+extension HeartRateZone {
+    var color: Color {
+        switch self {
+        case .zone1: return .gray
+        case .zone2: return .blue
+        case .zone3: return .green
+        case .zone4: return .orange
+        case .zone5: return .red
+        }
+    }
+}
+
+extension EventSessionKind {
+    var iconName: String {
+        switch self {
+        case .sleep: return "moon.stars.fill"
+        case .activity: return "figure.run"
+        case .live: return "waveform.path.ecg"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .sleep: return .indigo
+        case .activity: return .orange
+        case .live: return .red
+        }
+    }
+}

@@ -19,7 +19,7 @@ enum ECGGain: Double, CaseIterable, Identifiable {
     }
 }
 
-/// Classic ECG paper renderer (25 mm/s, small box 1 mm = 0.04 s / 0.1 mV, big box 5 mm).
+/// Classic ECG paper renderer (25 mm/s * horizontalZoom, small box 1 mm = 0.04 s / 0.1 mV, big box 5 mm).
 struct ECGPaperCanvas: View {
     let samples: [ECGSample]
     let beats: [Beat]
@@ -27,49 +27,68 @@ struct ECGPaperCanvas: View {
     let durationSeconds: Double
     let gain: ECGGain
     var pointsPerMM: CGFloat = 4.0
+    var horizontalZoom: CGFloat = 1.0
+    var showRRIntervals: Bool = true
+    var forceDarkPaper: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
     /// Classic ECG paper speed: 25 mm/s.
     static let mmPerSecond: Double = 25.0
 
+    private var useDarkStyle: Bool {
+        forceDarkPaper || colorScheme == .dark
+    }
+
+    private var clampedZoom: CGFloat {
+        min(3.0, max(0.5, horizontalZoom))
+    }
+
+    private var effectivePointsPerMMX: CGFloat {
+        pointsPerMM * clampedZoom
+    }
+
     var body: some View {
         Canvas { context, size in
             drawPaperGrid(in: &context, size: size)
             drawWaveform(in: &context, size: size)
             drawBeatMarkers(in: &context, size: size)
+            if showRRIntervals {
+                drawRRIntervalLabels(in: &context, size: size)
+            }
         }
         .background(paperBackgroundColor)
     }
 
     private var paperBackgroundColor: Color {
-        colorScheme == .dark
+        useDarkStyle
             ? Color(red: 0.11, green: 0.08, blue: 0.09)
             : Color(red: 1.0, green: 0.97, blue: 0.97)
     }
 
     private var minorGridColor: Color {
-        colorScheme == .dark
+        useDarkStyle
             ? Color.red.opacity(0.14)
             : Color.red.opacity(0.16)
     }
 
     private var majorGridColor: Color {
-        colorScheme == .dark
+        useDarkStyle
             ? Color.red.opacity(0.32)
             : Color.red.opacity(0.38)
     }
 
     private var traceColor: Color {
-        colorScheme == .dark
+        useDarkStyle
             ? Color(red: 0.95, green: 0.98, blue: 0.96)
             : Color(red: 0.08, green: 0.10, blue: 0.12)
     }
 
     private func drawPaperGrid(in context: inout GraphicsContext, size: CGSize) {
-        let minorStep = pointsPerMM
-        let majorStep = pointsPerMM * 5.0
-        guard minorStep > 0 else { return }
+        let minorStepX = effectivePointsPerMMX
+        let minorStepY = pointsPerMM
+        let majorStepY = pointsPerMM * 5.0
+        guard minorStepX > 0.5, minorStepY > 0.5 else { return }
 
         var minorPath = Path()
         var majorPath = Path()
@@ -80,21 +99,20 @@ struct ECGPaperCanvas: View {
             if col % 5 == 0 {
                 majorPath.move(to: CGPoint(x: x, y: 0))
                 majorPath.addLine(to: CGPoint(x: x, y: size.height))
-            } else {
+            } else if minorStepX >= 2.2 {
                 minorPath.move(to: CGPoint(x: x, y: 0))
                 minorPath.addLine(to: CGPoint(x: x, y: size.height))
             }
-            x += minorStep
+            x += minorStepX
             col += 1
         }
 
-        // Center major horizontal grid line on the vertical midpoint
         let midY = size.height * 0.5
-        let firstRowOffset = midY.truncatingRemainder(dividingBy: majorStep)
-        var y = firstRowOffset - majorStep
-        while y <= size.height + majorStep {
+        let firstRowOffset = midY.truncatingRemainder(dividingBy: majorStepY)
+        var y = firstRowOffset - majorStepY
+        while y <= size.height + majorStepY {
             let distFromMid = abs(y - midY)
-            let nearestMajor = (distFromMid / majorStep).rounded() * majorStep
+            let nearestMajor = (distFromMid / majorStepY).rounded() * majorStepY
             let isMajor = abs(distFromMid - nearestMajor) < 0.5
             if y >= 0 && y <= size.height {
                 if isMajor {
@@ -105,7 +123,7 @@ struct ECGPaperCanvas: View {
                     minorPath.addLine(to: CGPoint(x: size.width, y: y))
                 }
             }
-            y += minorStep
+            y += minorStepY
         }
 
         context.stroke(minorPath, with: .color(minorGridColor), lineWidth: 0.5)
@@ -117,7 +135,7 @@ struct ECGPaperCanvas: View {
 
         let baselineRemovedMV = removeDisplayBaseline(samples: samples)
         let midY = size.height * 0.55
-        let pointsPerSecond = CGFloat(Self.mmPerSecond) * pointsPerMM
+        let pointsPerSecond = CGFloat(Self.mmPerSecond) * effectivePointsPerMMX
         let pointsPerMV = CGFloat(gain.mmPerMV) * pointsPerMM
 
         var path = Path()
@@ -130,7 +148,6 @@ struct ECGPaperCanvas: View {
             let x = CGFloat(dtFromStart) * pointsPerSecond
             let y = midY - CGFloat(baselineRemovedMV[index]) * pointsPerMV
 
-            // Break line on packet gaps > 0.1 s so dropouts don't draw diagonal artifacts
             if penDown && (sample.t - lastT) > 0.1 {
                 penDown = false
             }
@@ -159,7 +176,7 @@ struct ECGPaperCanvas: View {
             prefix[i + 1] = prefix[i] + Double(samples[i].uV)
         }
 
-        let halfWindow = 39 // ~78 samples ≈ 0.6 s at 130 Hz
+        let halfWindow = 39
         var result = [Double](repeating: 0, count: count)
         for i in 0..<count {
             let lo = max(0, i - halfWindow)
@@ -173,7 +190,7 @@ struct ECGPaperCanvas: View {
     private func drawBeatMarkers(in context: inout GraphicsContext, size: CGSize) {
         guard !beats.isEmpty, durationSeconds > 0 else { return }
         let endTime = startTime + durationSeconds
-        let pointsPerSecond = CGFloat(Self.mmPerSecond) * pointsPerMM
+        let pointsPerSecond = CGFloat(Self.mmPerSecond) * effectivePointsPerMMX
 
         for beat in beats {
             guard beat.t >= startTime && beat.t <= endTime else { continue }
@@ -217,48 +234,257 @@ struct ECGPaperCanvas: View {
             context.draw(resolved, at: CGPoint(x: x, y: 12), anchor: .center)
         }
     }
-}
 
-/// Horizontal scrollable static ECG snippet view for Event Detail screens.
-struct StaticECGSnippetView: View {
-    let snippet: ECGSnippet
-    let gain: ECGGain
-    var height: CGFloat = 200
-    var pointsPerMM: CGFloat = 4.0
+    private func drawRRIntervalLabels(in context: inout GraphicsContext, size: CGSize) {
+        guard beats.count >= 2, durationSeconds > 0 else { return }
+        let endTime = startTime + durationSeconds
+        let pointsPerSecond = CGFloat(Self.mmPerSecond) * effectivePointsPerMMX
 
-    private var samples: [ECGSample] {
-        let rate = snippet.sampleRate > 0 ? snippet.sampleRate : 130.0
-        let dt = 1.0 / rate
-        return snippet.samplesUV.enumerated().map { idx, uV in
-            ECGSample(t: snippet.start + Double(idx) * dt, uV: uV)
+        let cleanBeats = beats.filter { $0.cls != .artifact }
+        guard cleanBeats.count >= 2 else { return }
+
+        let labelY = size.height - 14
+        for i in 1..<cleanBeats.count {
+            let prev = cleanBeats[i - 1]
+            let curr = cleanBeats[i]
+            let dt = curr.t - prev.t
+            guard dt >= 0.2, dt <= 6.0 else { continue }
+            guard curr.t >= startTime && prev.t <= endTime else { continue }
+
+            let x1 = CGFloat(prev.t - startTime) * pointsPerSecond
+            let x2 = CGFloat(curr.t - startTime) * pointsPerSecond
+            let spacing = x2 - x1
+            guard spacing >= 38 else { continue }
+
+            let midX = (x1 + x2) * 0.5
+            guard midX >= 22 && midX <= size.width - 22 else { continue }
+
+            let rrMs = Int((dt * 1000.0).rounded())
+            let textStr = "\(rrMs) ms"
+
+            let pillRect = CGRect(x: midX - 21, y: labelY - 7, width: 42, height: 14)
+            let pillPath = Path(roundedRect: pillRect, cornerRadius: 4)
+            context.fill(pillPath, with: .color(Color.black.opacity(0.55)))
+
+            let resolved = context.resolve(
+                Text(textStr)
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundColor(.white)
+            )
+            context.draw(resolved, at: CGPoint(x: midX, y: labelY), anchor: .center)
         }
     }
+}
 
-    private var durationSeconds: Double {
+/// Lightweight static mini ECG paper thumbnail for event rows (~76 pt height, dark-red grid, no gestures).
+struct ECGMiniStripView: View {
+    let snippet: ECGSnippet
+    var centerTimestamp: Timestamp? = nil
+    var windowSeconds: Double = 4.0
+    var height: CGFloat = 76
+
+    private var croppedSamplesAndWindow: (samples: [ECGSample], start: Timestamp, duration: Double) {
         let rate = snippet.sampleRate > 0 ? snippet.sampleRate : 130.0
-        return max(1.0, Double(snippet.samplesUV.count) / rate)
-    }
+        let dt = 1.0 / rate
+        let totalDuration = Double(snippet.samplesUV.count) / rate
+        guard totalDuration > 0 else { return ([], snippet.start, windowSeconds) }
 
-    private var canvasWidth: CGFloat {
-        max(300, CGFloat(durationSeconds * ECGPaperCanvas.mmPerSecond) * pointsPerMM)
+        let snippetEnd = snippet.start + totalDuration
+        let targetCenter = centerTimestamp ?? (snippet.start + totalDuration * 0.5)
+        let clampedWindow = min(windowSeconds, max(1.0, totalDuration))
+        let half = clampedWindow * 0.5
+
+        var winStart = targetCenter - half
+        if winStart < snippet.start {
+            winStart = snippet.start
+        }
+        if winStart + clampedWindow > snippetEnd {
+            winStart = max(snippet.start, snippetEnd - clampedWindow)
+        }
+
+        let startIdx = max(0, Int(((winStart - snippet.start) * rate).rounded(.down)))
+        let endIdx = min(snippet.samplesUV.count, Int(((winStart + clampedWindow - snippet.start) * rate).rounded(.up)))
+        guard startIdx < endIdx else { return ([], winStart, clampedWindow) }
+
+        var result: [ECGSample] = []
+        result.reserveCapacity(endIdx - startIdx)
+        for idx in startIdx..<endIdx {
+            result.append(ECGSample(t: snippet.start + Double(idx) * dt, uV: snippet.samplesUV[idx]))
+        }
+        return (result, winStart, clampedWindow)
     }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: true) {
+        let data = croppedSamplesAndWindow
+        GeometryReader { geo in
+            let safeWidth = max(80, geo.size.width)
+            let ptsPerMM = safeWidth / CGFloat(max(1.0, data.duration) * ECGPaperCanvas.mmPerSecond)
             ECGPaperCanvas(
-                samples: samples,
+                samples: data.samples,
                 beats: snippet.beats,
-                startTime: snippet.start,
-                durationSeconds: durationSeconds,
-                gain: gain,
-                pointsPerMM: pointsPerMM
+                startTime: data.start,
+                durationSeconds: data.duration,
+                gain: .standard10,
+                pointsPerMM: max(1.6, ptsPerMM),
+                horizontalZoom: 1.0,
+                showRRIntervals: false,
+                forceDarkPaper: true
             )
-            .frame(width: canvasWidth, height: height)
+        }
+        .frame(height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.red.opacity(0.25), lineWidth: 0.75)
+        )
+    }
+}
+
+/// Interactive horizontal scrollable & pinch-zoomable ECG view (used by EventDetailView & paused LiveView).
+struct ZoomableECGSnippetView: View {
+    let samples: [ECGSample]
+    let beats: [Beat]
+    let startTime: Timestamp
+    let durationSeconds: Double
+    let gain: ECGGain
+    var height: CGFloat = 210
+    var pointsPerMM: CGFloat = 4.0
+    var showPausedBadge: Bool = false
+    var initialScrollToEnd: Bool = false
+
+    @State private var zoomScale: CGFloat = 1.0
+    @GestureState private var gestureMagnification: CGFloat = 1.0
+
+    init(
+        samples: [ECGSample],
+        beats: [Beat],
+        startTime: Timestamp,
+        durationSeconds: Double,
+        gain: ECGGain,
+        height: CGFloat = 210,
+        pointsPerMM: CGFloat = 4.0,
+        showPausedBadge: Bool = false,
+        initialScrollToEnd: Bool = false
+    ) {
+        self.samples = samples
+        self.beats = beats
+        self.startTime = startTime
+        self.durationSeconds = durationSeconds
+        self.gain = gain
+        self.height = height
+        self.pointsPerMM = pointsPerMM
+        self.showPausedBadge = showPausedBadge
+        self.initialScrollToEnd = initialScrollToEnd
+    }
+
+    init(
+        snippet: ECGSnippet,
+        gain: ECGGain,
+        height: CGFloat = 210,
+        pointsPerMM: CGFloat = 4.0
+    ) {
+        let rate = snippet.sampleRate > 0 ? snippet.sampleRate : 130.0
+        let dt = 1.0 / rate
+        let builtSamples = snippet.samplesUV.enumerated().map { idx, uV in
+            ECGSample(t: snippet.start + Double(idx) * dt, uV: uV)
+        }
+        let dur = max(1.0, Double(snippet.samplesUV.count) / rate)
+        self.init(
+            samples: builtSamples,
+            beats: snippet.beats,
+            startTime: snippet.start,
+            durationSeconds: dur,
+            gain: gain,
+            height: height,
+            pointsPerMM: pointsPerMM,
+            showPausedBadge: false,
+            initialScrollToEnd: false
+        )
+    }
+
+    private var effectiveZoom: CGFloat {
+        min(3.0, max(0.5, zoomScale * gestureMagnification))
+    }
+
+    private var canvasWidth: CGFloat {
+        max(300, CGFloat(durationSeconds * ECGPaperCanvas.mmPerSecond) * pointsPerMM * effectiveZoom)
+    }
+
+    private var scaleOverlayText: String {
+        let speed = Int((ECGPaperCanvas.mmPerSecond * Double(effectiveZoom)).rounded())
+        var parts = ["\(speed) mm/s · \(gain.displayName)"]
+        if abs(effectiveZoom - 1.0) > 0.03 {
+            let formatted = String(format: "%.1f×", Double(effectiveZoom)).replacingOccurrences(of: ".", with: ",")
+            parts.append(formatted)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: true) {
+                    HStack(spacing: 0) {
+                        ECGPaperCanvas(
+                            samples: samples,
+                            beats: beats,
+                            startTime: startTime,
+                            durationSeconds: durationSeconds,
+                            gain: gain,
+                            pointsPerMM: pointsPerMM,
+                            horizontalZoom: effectiveZoom,
+                            showRRIntervals: true
+                        )
+                        .frame(width: canvasWidth, height: height)
+
+                        Color.clear
+                            .frame(width: 1, height: height)
+                            .id("ecgEnd")
+                    }
+                }
+                .onAppear {
+                    if initialScrollToEnd {
+                        proxy.scrollTo("ecgEnd", anchor: .trailing)
+                    }
+                }
+            }
+            .gesture(
+                MagnificationGesture()
+                    .updating($gestureMagnification) { value, state, _ in
+                        state = value
+                    }
+                    .onEnded { value in
+                        zoomScale = min(3.0, max(0.5, zoomScale * value))
+                    }
+            )
+            .onTapGesture(count: 2) {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    zoomScale = 1.0
+                }
+            }
+
+            HStack(spacing: 6) {
+                if showPausedBadge {
+                    Text("PAUSIERT")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color.orange, in: Capsule())
+                }
+                Text(scaleOverlayText)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.65), in: Capsule())
+            }
+            .padding(8)
         }
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                .stroke(showPausedBadge ? Color.orange.opacity(0.7) : Color.secondary.opacity(0.25), lineWidth: showPausedBadge ? 1.5 : 1)
         )
     }
 }

@@ -3,61 +3,176 @@ import SwiftData
 import H10Analysis
 
 struct EventsView: View {
-    @Environment(\.modelContext) private var modelContext
     @Query(sort: \RhythmEventRecord.start, order: .reverse) private var events: [RhythmEventRecord]
+    @Query(sort: \SleepSessionRecord.startDate, order: .reverse) private var sleepSessions: [SleepSessionRecord]
+    @Query(sort: \ActivitySessionRecord.startDate, order: .reverse) private var activitySessions: [ActivitySessionRecord]
+    @Query(sort: \LiveSessionRecord.startDate, order: .reverse) private var liveSessions: [LiveSessionRecord]
 
-    @State private var selectedFilter: RhythmEventType? = nil
+    @State private var selectedKind: EventSessionKind? = nil
 
-    private var filteredEvents: [RhythmEventRecord] {
-        guard let selectedFilter else { return events }
-        return events.filter { $0.typeRaw == selectedFilter.rawValue }
+    private struct EventSessionGroup: Identifiable {
+        let id: String
+        let kind: EventSessionKind
+        let title: String
+        let subtitle: String
+        let iconName: String
+        let color: Color
+        let sortDate: Date
+        let events: [RhythmEventRecord]
+        let typeCounts: [TypeCount]
     }
 
-    private struct DayGroup: Identifiable {
-        var id: Date { day }
-        let day: Date
-        let items: [RhythmEventRecord]
+    private struct TypeCount: Identifiable {
+        var id: RhythmEventType { type }
+        let type: RhythmEventType
+        let count: Int
     }
 
-    private var groupedByDay: [DayGroup] {
+    private var sessionGroups: [EventSessionGroup] {
+        let sleepMap = Dictionary(uniqueKeysWithValues: sleepSessions.map { ($0.id, $0) })
+        let activityMap = Dictionary(uniqueKeysWithValues: activitySessions.map { ($0.id, $0) })
+        let liveMap = Dictionary(uniqueKeysWithValues: liveSessions.map { ($0.id, $0) })
+
+        let filtered = selectedKind == nil ? events : events.filter { $0.sessionKind == selectedKind }
         let cal = Calendar.current
-        let dict = Dictionary(grouping: filteredEvents) { record in
-            cal.startOfDay(for: record.start)
+
+        var buckets: [String: [RhythmEventRecord]] = [:]
+        for record in filtered {
+            let key: String
+            if let sid = record.sessionID {
+                key = "\(record.sessionKind.rawValue)-\(sid.uuidString)"
+            } else {
+                let dayTs = Int(cal.startOfDay(for: record.start).timeIntervalSince1970)
+                key = "legacy-\(record.sessionKind.rawValue)-\(dayTs)"
+            }
+            buckets[key, default: []].append(record)
         }
-        return dict.keys.sorted(by: >).map { day in
-            DayGroup(day: day, items: dict[day] ?? [])
+
+        var groups: [EventSessionGroup] = []
+        groups.reserveCapacity(buckets.count)
+
+        for (key, bucketEvents) in buckets {
+            let sortedEvents = bucketEvents.sorted { $0.start > $1.start }
+            guard let newest = sortedEvents.first, let oldest = sortedEvents.last else { continue }
+            let kind = newest.sessionKind
+
+            let title: String
+            let subtitle: String
+            let iconName: String
+            let color: Color
+            let sortDate: Date
+
+            if let sid = newest.sessionID {
+                switch kind {
+                case .sleep:
+                    if let s = sleepMap[sid] {
+                        title = "Nacht · \(AppFormatters.nightRowDate(s.startDate))"
+                        subtitle = formatTimeRange(start: s.startDate, end: s.endDate ?? newest.start)
+                        sortDate = s.startDate
+                    } else {
+                        title = "Nacht · \(AppFormatters.nightRowDate(oldest.start))"
+                        subtitle = formatTimeRange(start: oldest.start, end: newest.start)
+                        sortDate = newest.start
+                    }
+                    iconName = EventSessionKind.sleep.iconName
+                    color = EventSessionKind.sleep.color
+
+                case .activity:
+                    if let a = activityMap[sid] {
+                        title = "\(a.activityType.displayName) · \(AppFormatters.nightRowDate(a.startDate))"
+                        subtitle = formatTimeRange(start: a.startDate, end: a.endDate ?? newest.start)
+                        iconName = a.activityType.iconName
+                        sortDate = a.startDate
+                    } else {
+                        title = "Aktivität · \(AppFormatters.nightRowDate(oldest.start))"
+                        subtitle = formatTimeRange(start: oldest.start, end: newest.start)
+                        iconName = EventSessionKind.activity.iconName
+                        sortDate = newest.start
+                    }
+                    color = EventSessionKind.activity.color
+
+                case .live:
+                    if let l = liveMap[sid] {
+                        title = "Live-Sitzung · \(AppFormatters.shortDateTime(l.startDate))"
+                        subtitle = formatTimeRange(start: l.startDate, end: l.endDate ?? newest.start)
+                        sortDate = l.startDate
+                    } else {
+                        title = "Live-Sitzung · \(AppFormatters.shortDateTime(oldest.start))"
+                        subtitle = formatTimeRange(start: oldest.start, end: newest.start)
+                        sortDate = newest.start
+                    }
+                    iconName = EventSessionKind.live.iconName
+                    color = EventSessionKind.live.color
+                }
+            } else {
+                title = "Weitere Ereignisse · \(AppFormatters.dayHeader(oldest.start))"
+                subtitle = formatTimeRange(start: oldest.start, end: newest.start)
+                iconName = kind.iconName
+                color = kind.color
+                sortDate = newest.start
+            }
+
+            var countsDict: [RhythmEventType: Int] = [:]
+            for ev in sortedEvents {
+                if let t = ev.type {
+                    countsDict[t, default: 0] += 1
+                }
+            }
+            let typeCounts = RhythmEventType.allCases.compactMap { type -> TypeCount? in
+                guard let c = countsDict[type], c > 0 else { return nil }
+                return TypeCount(type: type, count: c)
+            }
+
+            groups.append(
+                EventSessionGroup(
+                    id: key,
+                    kind: kind,
+                    title: title,
+                    subtitle: subtitle,
+                    iconName: iconName,
+                    color: color,
+                    sortDate: sortDate,
+                    events: sortedEvents,
+                    typeCounts: typeCounts
+                )
+            )
         }
+
+        return groups.sorted { $0.sortDate > $1.sortDate }
+    }
+
+    private func formatTimeRange(start: Date, end: Date) -> String {
+        let startStr = AppFormatters.time(start)
+        let endStr = AppFormatters.time(end)
+        return startStr == endStr ? startStr : "\(startStr) – \(endStr)"
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                filterBar
+                kindFilterBar
                 Divider()
 
-                if filteredEvents.isEmpty {
+                if sessionGroups.isEmpty {
                     ContentUnavailableView {
                         Label("Keine Ereignisse", systemImage: "heart.text.square")
                     } description: {
-                        Text(selectedFilter == nil
-                             ? "Sobald der Polar H10 verbunden ist, werden erkannte Rhythmus-Ereignisse hier protokolliert."
-                             : "Keine Ereignisse vom Typ „\(selectedFilter?.displayName ?? "")“ vorhanden.")
+                        Text(selectedKind == nil
+                             ? "Sobald der Polar H10 verbunden ist, werden erkannte Rhythmus-Ereignisse hier nach Sitzungen gruppiert."
+                             : "Keine Ereignisse in der Kategorie „\(selectedKind?.displayName ?? "")“ vorhanden.")
                     }
                     .frame(maxHeight: .infinity)
                 } else {
                     List {
-                        ForEach(groupedByDay) { group in
-                            Section(AppFormatters.dayHeader(group.day)) {
-                                ForEach(group.items) { record in
-                                    NavigationLink {
-                                        EventDetailView(record: record)
-                                    } label: {
-                                        EventRowView(record: record)
-                                    }
-                                }
-                                .onDelete { offsets in
-                                    deleteItems(in: group.items, at: offsets)
-                                }
+                        ForEach(sessionGroups) { group in
+                            NavigationLink {
+                                SessionEventsView(
+                                    title: group.title,
+                                    subtitle: group.subtitle,
+                                    events: group.events
+                                )
+                            } label: {
+                                sessionCardRow(group)
                             }
                         }
 
@@ -74,20 +189,20 @@ struct EventsView: View {
         }
     }
 
-    private var filterBar: some View {
+    private var kindFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                filterChip(title: "Alle", color: .red, isSelected: selectedFilter == nil) {
-                    selectedFilter = nil
+                filterChip(title: "Alle", color: .red, isSelected: selectedKind == nil) {
+                    selectedKind = nil
                 }
 
-                ForEach(RhythmEventType.allCases, id: \.self) { type in
+                ForEach(EventSessionKind.allCases, id: \.self) { kind in
                     filterChip(
-                        title: type.displayName,
-                        color: type.color,
-                        isSelected: selectedFilter == type
+                        title: kind.displayName,
+                        color: kind.color,
+                        isSelected: selectedKind == kind
                     ) {
-                        selectedFilter = (selectedFilter == type) ? nil : type
+                        selectedKind = (selectedKind == kind) ? nil : kind
                     }
                 }
             }
@@ -114,13 +229,56 @@ struct EventsView: View {
         .buttonStyle(.plain)
     }
 
-    private func deleteItems(in items: [RhythmEventRecord], at offsets: IndexSet) {
-        for idx in offsets {
-            modelContext.delete(items[idx])
+    private func sessionCardRow(_ group: EventSessionGroup) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: group.iconName)
+                    .font(.title3)
+                    .foregroundStyle(group.color)
+                    .frame(width: 34, height: 34)
+                    .background(group.color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(group.title)
+                        .font(.subheadline.weight(.semibold))
+                    Text(group.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Text("\(group.events.count)")
+                    .font(.caption.bold().monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color(.tertiarySystemFill), in: Capsule())
+            }
+
+            if !group.typeCounts.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(group.typeCounts) { item in
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(item.type.color)
+                                    .frame(width: 6, height: 6)
+                                Text("\(item.type.displayName): \(item.count)")
+                                    .font(.caption2.weight(.medium).monospacedDigit())
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+                        }
+                    }
+                }
+            }
         }
+        .padding(.vertical, 4)
     }
 }
 
+/// Reusable event row with mini ECG paper preview thumbnail from `record.snippet`.
 struct EventRowView: View {
     let record: RhythmEventRecord
 
@@ -128,38 +286,62 @@ struct EventRowView: View {
         let eventType = record.type
         let color = eventType?.color ?? .secondary
         let icon = eventType?.iconName ?? "waveform.path.ecg"
+        let snippet = record.snippet
 
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(color)
-                .frame(width: 34, height: 34)
-                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.subheadline)
+                    .foregroundStyle(color)
+                    .frame(width: 30, height: 30)
+                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 7))
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
-                    Text(eventType?.displayName ?? record.typeRaw)
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Text(AppFormatters.timeWithSeconds(record.start))
-                        .font(.caption.monospacedDigit())
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(eventType?.displayName ?? record.typeRaw)
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(AppFormatters.timeWithSeconds(record.start))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Text(record.detail)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
 
-                Text(record.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                if let hr = record.heartRate, hr.isFinite {
+                    Text("\(Int(hr.rounded()))")
+                        .font(.caption.bold().monospacedDigit())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Color(.tertiarySystemFill), in: Capsule())
+                }
             }
 
-            if let hr = record.heartRate, hr.isFinite {
-                Text("\(Int(hr.rounded()))")
-                    .font(.caption.bold().monospacedDigit())
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(Color(.tertiarySystemFill), in: Capsule())
+            if let snippet, !snippet.samplesUV.isEmpty {
+                ECGMiniStripView(
+                    snippet: snippet,
+                    centerTimestamp: record.start.timeIntervalSince1970,
+                    windowSeconds: 4.0,
+                    height: 76
+                )
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform.path")
+                        .font(.caption2)
+                    Text("Kein EKG-Ausschnitt (nur RR-Daten)")
+                        .font(.caption2)
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
     }
 }

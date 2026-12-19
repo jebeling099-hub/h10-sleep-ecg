@@ -10,39 +10,36 @@ struct SleepView: View {
     @State private var openedSession: SleepSessionRecord?
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    nightControlCard
-                }
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
+        List {
+            Section {
+                nightControlCard
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
 
-                Section("Aufgezeichnete Nächte") {
-                    let completedSessions = sessions.filter { $0.id != engine.activeSession?.id }
-                    if completedSessions.isEmpty {
-                        Text("Noch keine abgeschlossenen Nächte vorhanden.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(completedSessions) { session in
-                            NavigationLink {
-                                SleepReportView(record: session)
-                            } label: {
-                                SleepSessionRow(record: session)
-                            }
+            Section("Aufgezeichnete Nächte") {
+                let completedSessions = sessions.filter { $0.id != engine.activeSession?.id }
+                if completedSessions.isEmpty {
+                    Text("Noch keine abgeschlossenen Nächte vorhanden.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(completedSessions) { session in
+                        NavigationLink {
+                            SleepReportView(record: session)
+                        } label: {
+                            SleepSessionRow(record: session)
                         }
-                        .onDelete { offsets in
-                            deleteSessions(completedSessions, at: offsets)
-                        }
+                    }
+                    .onDelete { offsets in
+                        deleteSessions(completedSessions, at: offsets)
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("Schlaf")
-            .navigationDestination(item: $openedSession) { record in
-                SleepReportView(record: record)
-            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationDestination(item: $openedSession) { record in
+            SleepReportView(record: record)
         }
     }
 
@@ -121,7 +118,15 @@ struct SleepView: View {
                         .foregroundStyle(engine.connection.color)
                 }
 
-                if engine.connection != .connected {
+                if engine.activeActivity != nil {
+                    HStack(spacing: 8) {
+                        Image(systemName: "figure.run")
+                            .foregroundStyle(.orange)
+                        Text("Bitte zuerst die laufende Aktivität beenden, bevor eine Schlafaufzeichnung gestartet wird.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if engine.connection != .connected {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
@@ -143,6 +148,7 @@ struct SleepView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.indigo)
+                .disabled(engine.activeActivity != nil)
             }
         }
         .padding()

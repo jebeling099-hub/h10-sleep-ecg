@@ -1,8 +1,10 @@
 import Foundation
 
 /// Detects rhythm events from classified beats (or fallback RR intervals),
-/// merges sustained patterns into single events, rate-limits snippet capture,
-/// and queues events until `snippetPostSeconds` of post-event ECG has arrived.
+/// merges sustained patterns into single events, enforces Phase 2 false-positive guards
+/// (strictness scaling, lag-1 autocorrelation, P-wave consistency, 2-window AFib confirmation,
+/// raw-ECG pause verification, 10-beat trimmed HR with >=85% clean beats, activity tachycardia suppression),
+/// and attaches an `ECGSnippet` to every ECG-based event.
 struct ArrhythmiaDetector {
     private struct PendingEvent {
         let type: RhythmEventType
@@ -15,17 +17,24 @@ struct ArrhythmiaDetector {
     }
 
     var config: AnalyzerConfig
+    var isActivityActive: Bool = false {
+        didSet {
+            if isActivityActive {
+                tachyStart = nil
+                tachyMaxHR = 0
+                tachyEmitted = false
+                ongoingConditions.remove(.tachycardia)
+            }
+        }
+    }
 
     private(set) var ongoingConditions: Set<RhythmEventType> = []
-
-    // Snippet rate limiting (<= 1 snippet per 30 s per RhythmEventType)
-    private var lastSnippetTime: [RhythmEventType: Timestamp] = [:]
-    private let snippetCooldownSeconds: Double = 30.0
     private var pendingEvents: [PendingEvent] = []
 
-    // Recent non-artifact beats for HR smoothing & bigeminy/trigeminy detection
+    // Recent non-artifact beats for HR smoothing (10-beat trimmed median) & bigeminy/trigeminy detection
     private var recentBeats: RingBuffer<Beat>
     private var recentValidRRs: RingBuffer<Double>
+    private var rateBeatFlags = Deque<(t: Timestamp, isClean: Bool)>()
     private var lastBeatClass: BeatClass = .unknown
 
     // Held VES / VES couplet state
@@ -57,9 +66,12 @@ struct ArrhythmiaDetector {
     private var tachyMaxHR: Double = 0
     private var tachyEmitted: Bool = false
 
-    // AFib suspicion state
+    // AFib suspicion state (with 2-window confirmation, clean-beat ratio, and PR-segment consistency)
     private var afibRRs = Deque<(t: Timestamp, rrMs: Double)>()
+    private var afibBeatFlags = Deque<(t: Timestamp, isClean: Bool)>()
+    private var afibPRSegments = Deque<(t: Timestamp, pr: [Double])>()
     private var beatsSinceAfibEval: Int = 0
+    private var consecutiveAfibWindows: Int = 0
     private var afibActive: Bool = false
     private var afibStart: Timestamp = 0
     private var afibEmittedForEpisode: Bool = false
@@ -67,12 +79,32 @@ struct ArrhythmiaDetector {
     init(config: AnalyzerConfig) {
         self.config = config
         self.recentBeats = RingBuffer<Beat>(capacity: 12)
-        self.recentValidRRs = RingBuffer<Double>(capacity: 5)
+        self.recentValidRRs = RingBuffer<Double>(capacity: 10)
     }
 
-    mutating func processBeat(_ beat: Beat, signalQuality: SignalQuality, hasECG: Bool) {
+    mutating func processBeat(
+        _ beat: Beat,
+        prSegment: [Double]?,
+        signalQuality: SignalQuality,
+        hasECG: Bool,
+        verifyPauseGap: (_ gapStart: Timestamp, _ gapEnd: Timestamp) -> Bool
+    ) {
+        let isCleanBeat = (beat.cls != .artifact && signalQuality != .noContact && signalQuality != .poor)
+
+        // Track clean-beat ratio for rate & AFib windows
+        rateBeatFlags.append((t: beat.t, isClean: isCleanBeat))
+        let rateWin = max(10.0, config.rateEventMinSeconds)
+        while let first = rateBeatFlags.first, (beat.t - first.t) > rateWin {
+            rateBeatFlags.popFirst()
+        }
+
+        afibBeatFlags.append((t: beat.t, isClean: isCleanBeat))
+        while let first = afibBeatFlags.first, (beat.t - first.t) > config.afibWindowSeconds {
+            afibBeatFlags.popFirst()
+        }
+
         // Never produce rhythm events from artifact beats or poor/no-contact segments
-        if beat.cls == .artifact || signalQuality == .noContact || signalQuality == .poor {
+        if !isCleanBeat {
             flushVesRun(hasECG: hasECG)
             endBigeminyIfActive(hasECG: hasECG)
             endTrigeminyIfActive(hasECG: hasECG)
@@ -80,24 +112,26 @@ struct ArrhythmiaDetector {
             return
         }
 
-        // 1. Pause detection (only if previous beat was not artifact and gap is plausible < 15 s)
+        // 1. Pause detection (with raw-ECG missed-beat / artifact verification)
         if let rrMs = beat.rrMs, lastBeatClass != .artifact {
             let rrSec = rrMs / 1000.0
             if rrSec > config.pauseSeconds && rrSec < 15.0 {
                 let start = beat.t - rrSec
-                let detail = String(format: "Pause von %.1f s", rrSec)
-                queueEvent(
-                    type: .pause,
-                    start: start,
-                    end: beat.t,
-                    heartRate: smoothedHR(),
-                    detail: detail,
-                    hasECG: hasECG
-                )
+                if verifyPauseGap(start, beat.t) {
+                    let detail = String(format: "Pause von %.1f s", rrSec)
+                    queueEvent(
+                        type: .pause,
+                        start: start,
+                        end: beat.t,
+                        heartRate: smoothedHR(),
+                        detail: detail,
+                        hasECG: hasECG
+                    )
+                }
             }
         }
 
-        // Update smoothed HR from plausible RRs
+        // Update 10-beat trimmed median HR from plausible RRs
         if let rrMs = beat.rrMs, rrMs >= 250.0 && rrMs <= 2500.0 {
             recentValidRRs.append(rrMs)
         }
@@ -116,6 +150,12 @@ struct ArrhythmiaDetector {
             afibRRs.append((t: beat.t, rrMs: rrMs))
             while let first = afibRRs.first, (beat.t - first.t) > config.afibWindowSeconds {
                 afibRRs.popFirst()
+            }
+            if let pr = prSegment, !pr.isEmpty {
+                afibPRSegments.append((t: beat.t, pr: pr))
+                while let first = afibPRSegments.first, (beat.t - first.t) > config.afibWindowSeconds {
+                    afibPRSegments.popFirst()
+                }
             }
             beatsSinceAfibEval += 1
             if beatsSinceAfibEval >= 5 {
@@ -172,7 +212,6 @@ struct ArrhythmiaDetector {
     // MARK: - Ectopic patterns (VES, SVES, Couplet, Bigeminy, Trigeminy)
 
     private mutating func updateEctopicPatterns(beat: Beat, currentHR: Double?, hasECG: Bool) {
-        // Track VES couplet / run
         if beat.cls == .ves {
             if vesRunCount == 0 {
                 vesRunStart = beat.t
@@ -188,7 +227,6 @@ struct ArrhythmiaDetector {
             flushVesRun(hasECG: hasECG)
         }
 
-        // Check / maintain Bigeminy (N, E, N, E, N, E)
         let isEctopic = (beat.cls == .ves || beat.cls == .sves)
         if bigeminyActive {
             let prev = recentBeats.count >= 2 ? recentBeats[recentBeats.count - 2] : nil
@@ -205,13 +243,11 @@ struct ArrhythmiaDetector {
             bigeminyEnd = beat.t
             bigeminyCycles = 3
             ongoingConditions.insert(.bigeminy)
-            // Cancel single-VES hold since this beat is now part of bigeminy
             if vesRunCount == 1 {
                 clearVesRun()
             }
         }
 
-        // Check / maintain Trigeminy (N, N, E, N, N, E, N, N, E)
         if trigeminyActive {
             if continuesTrigeminy() {
                 trigeminyEnd = beat.t
@@ -230,7 +266,6 @@ struct ArrhythmiaDetector {
             }
         }
 
-        // Emit isolated SVES if not in bigeminy/trigeminy and not during active AFib
         if beat.cls == .sves && !bigeminyActive && !trigeminyActive && !afibActive {
             let hrText = currentHR.map { "\(Int(round($0))) bpm" } ?? "–"
             let rrText = beat.rrMs.map { String(format: ", Kopplungsintervall %.0f ms", $0) } ?? ""
@@ -285,7 +320,6 @@ struct ArrhythmiaDetector {
     private func matchesBigeminyStart() -> Bool {
         let n = recentBeats.count
         guard n >= 6 else { return false }
-        // Pattern: N, E, N, E, N, E
         for offset in 0..<6 {
             let cls = recentBeats[n - 6 + offset].cls
             let expectEctopic = (offset % 2 == 1)
@@ -299,7 +333,6 @@ struct ArrhythmiaDetector {
     private func matchesTrigeminyStart() -> Bool {
         let n = recentBeats.count
         guard n >= 9 else { return false }
-        // Pattern: N, N, E, N, N, E, N, N, E
         for offset in 0..<9 {
             let cls = recentBeats[n - 9 + offset].cls
             let expectEctopic = (offset % 3 == 2)
@@ -319,7 +352,6 @@ struct ArrhythmiaDetector {
         let e0 = (b0 == .ves || b0 == .sves)
         let e1 = (b1 == .ves || b1 == .sves)
         let e2 = (b2 == .ves || b2 == .sves)
-        // Valid 3-beat windows inside repeating N, N, E are: (N,N,E), (N,E,N), (E,N,N)
         let ectopicCount = (e0 ? 1 : 0) + (e1 ? 1 : 0) + (e2 ? 1 : 0)
         return ectopicCount == 1
     }
@@ -361,6 +393,8 @@ struct ArrhythmiaDetector {
     // MARK: - Bradycardia / Tachycardia
 
     private mutating func updateRateConditions(hr: Double, t: Timestamp, hasECG: Bool) {
+        let cleanFrac = cleanBeatFraction(in: rateBeatFlags)
+
         // Bradycardia
         if hr < config.bradycardiaBPM {
             if bradyStart == nil {
@@ -371,7 +405,7 @@ struct ArrhythmiaDetector {
                 bradyMinHR = min(bradyMinHR, hr)
             }
             bradyLastTime = t
-            if let start = bradyStart, (t - start) >= config.rateEventMinSeconds {
+            if let start = bradyStart, (t - start) >= config.rateEventMinSeconds, cleanFrac >= 0.85 {
                 ongoingConditions.insert(.bradycardia)
                 if !bradyEmitted {
                     let dur = t - start
@@ -394,7 +428,15 @@ struct ArrhythmiaDetector {
             ongoingConditions.remove(.bradycardia)
         }
 
-        // Tachycardia
+        // Tachycardia (suppressed while activity mode is active)
+        if isActivityActive {
+            tachyStart = nil
+            tachyMaxHR = 0
+            tachyEmitted = false
+            ongoingConditions.remove(.tachycardia)
+            return
+        }
+
         if hr > config.tachycardiaBPM {
             if tachyStart == nil {
                 tachyStart = t
@@ -404,7 +446,7 @@ struct ArrhythmiaDetector {
                 tachyMaxHR = max(tachyMaxHR, hr)
             }
             tachyLastTime = t
-            if let start = tachyStart, (t - start) >= config.rateEventMinSeconds {
+            if let start = tachyStart, (t - start) >= config.rateEventMinSeconds, cleanFrac >= 0.85 {
                 ongoingConditions.insert(.tachycardia)
                 if !tachyEmitted {
                     let dur = t - start
@@ -436,6 +478,13 @@ struct ArrhythmiaDetector {
         let minSpan = min(config.afibWindowSeconds * 0.75, 90.0)
         guard span >= minSpan else { return }
 
+        // Require >= 80% clean beats in the AFib window
+        let cleanFrac = cleanBeatFraction(in: afibBeatFlags)
+        guard cleanFrac >= 0.80 else {
+            consecutiveAfibWindows = 0
+            return
+        }
+
         var rrs: [Double] = []
         rrs.reserveCapacity(afibRRs.count)
         afibRRs.forEach { rrs.append($0.rrMs) }
@@ -444,39 +493,57 @@ struct ArrhythmiaDetector {
         let meanRR = rrs.reduce(0.0, +) / Double(rrs.count)
         guard meanRR > 1.0 else { return }
 
+        let s = min(1.0, max(0.0, config.detectionStrictness))
         let nRMSSD = rmssd / meanRR
         let shannon = computeShannonEntropy(rrs)
         let tpr = computeTurningPointRatio(rrs)
+        let autocorr1 = computeLag1Autocorrelation(rrs, mean: meanRR)
+        let pConsistency = hasECG ? computePWaveConsistency() : 0.0
 
-        let isAFib = (nRMSSD > 0.10) && (shannon > 0.60) && (tpr >= 0.48 && tpr <= 0.88)
+        let nRmssdThresh = lerp(0.10, 0.14, s)
+        let shannonThresh = lerp(0.58, 0.68, s)
+        let autocorrThresh = lerp(0.30, 0.15, s)
+        let pConsThresh = lerp(0.65, 0.50, s)
 
-        if isAFib {
-            if !afibActive {
-                afibActive = true
-                afibStart = first.t
+        let windowMatchesAFib = (nRMSSD > nRmssdThresh)
+            && (shannon > shannonThresh)
+            && (tpr >= 0.48 && tpr <= 0.88)
+            && (autocorr1 < autocorrThresh)
+            && (pConsistency <= pConsThresh)
+
+        if windowMatchesAFib {
+            consecutiveAfibWindows += 1
+            if consecutiveAfibWindows >= 2 {
+                if !afibActive {
+                    afibActive = true
+                    afibStart = first.t
+                    afibEmittedForEpisode = false
+                    ongoingConditions.insert(.afibSuspected)
+                }
+                if !afibEmittedForEpisode {
+                    let hrVal = currentHR ?? (60_000.0 / meanRR)
+                    let detail = String(
+                        format: "Unregelmäßige RR-Intervalle über %.0f s (mittlere HF %.0f bpm)",
+                        span, hrVal
+                    )
+                    queueEvent(
+                        type: .afibSuspected,
+                        start: afibStart,
+                        end: currentTime,
+                        heartRate: hrVal,
+                        detail: detail,
+                        hasECG: hasECG
+                    )
+                    afibEmittedForEpisode = true
+                }
+            }
+        } else {
+            consecutiveAfibWindows = 0
+            if afibActive && (nRMSSD < nRmssdThresh * 0.80 || shannon < shannonThresh * 0.85 || autocorr1 > autocorrThresh + 0.15) {
+                afibActive = false
                 afibEmittedForEpisode = false
-                ongoingConditions.insert(.afibSuspected)
+                ongoingConditions.remove(.afibSuspected)
             }
-            if !afibEmittedForEpisode {
-                let hrVal = currentHR ?? (60_000.0 / meanRR)
-                let detail = String(
-                    format: "Unregelmäßige RR-Intervalle über %.0f s (mittlere HF %.0f bpm)",
-                    span, hrVal
-                )
-                queueEvent(
-                    type: .afibSuspected,
-                    start: afibStart,
-                    end: currentTime,
-                    heartRate: hrVal,
-                    detail: detail,
-                    hasECG: hasECG
-                )
-                afibEmittedForEpisode = true
-            }
-        } else if afibActive && (nRMSSD < 0.08 || shannon < 0.50) {
-            afibActive = false
-            afibEmittedForEpisode = false
-            ongoingConditions.remove(.afibSuspected)
         }
     }
 
@@ -489,7 +556,6 @@ struct ArrhythmiaDetector {
             if v > maxVal { maxVal = v }
         }
         let range = maxVal - minVal
-        // Nearly constant RR intervals -> zero entropy
         guard range >= 100.0 else { return 0 }
 
         let binCount = 16
@@ -523,15 +589,110 @@ struct ArrhythmiaDetector {
         return Double(turningPoints) / Double(rrs.count - 2)
     }
 
+    /// Lag-1 autocorrelation of RR intervals. Sinus RSA has strong positive rho_1 (> 0.35),
+    /// whereas AFib is near 0.
+    private func computeLag1Autocorrelation(_ rrs: [Double], mean: Double) -> Double {
+        guard rrs.count >= 6 else { return 0 }
+        var num = 0.0
+        var den = 0.0
+        for i in 0..<rrs.count {
+            let d = rrs[i] - mean
+            den += d * d
+            if i + 1 < rrs.count {
+                num += d * (rrs[i + 1] - mean)
+            }
+        }
+        guard den > 1e-9 else { return 0 }
+        return num / den
+    }
+
+    /// Mean correlation of PR segments (-220...-50 ms before R) against their window average template.
+    /// Returns 0 if no clear P-wave deflection (> 30 µV peak-to-peak) is present in the average template.
+    private func computePWaveConsistency() -> Double {
+        guard afibPRSegments.count >= 15 else { return 0 }
+        let segLen = afibPRSegments[0].pr.count
+        guard segLen >= 5 else { return 0 }
+
+        var meanTemplate = Array(repeating: 0.0, count: segLen)
+        var validCount = 0
+        afibPRSegments.forEach { entry in
+            if entry.pr.count == segLen {
+                for i in 0..<segLen {
+                    meanTemplate[i] += entry.pr[i]
+                }
+                validCount += 1
+            }
+        }
+        guard validCount >= 15 else { return 0 }
+        for i in 0..<segLen {
+            meanTemplate[i] /= Double(validCount)
+        }
+
+        // Check that the average PR template actually contains a distinct P-wave (> 30 µV p-p)
+        var minT = meanTemplate[0]
+        var maxT = meanTemplate[0]
+        for v in meanTemplate {
+            if v < minT { minT = v }
+            if v > maxT { maxT = v }
+        }
+        guard (maxT - minT) >= 30.0 else { return 0 }
+
+        let tMean = meanTemplate.reduce(0.0, +) / Double(segLen)
+        var tVar = 0.0
+        for v in meanTemplate {
+            let d = v - tMean
+            tVar += d * d
+        }
+        guard tVar > 1e-9 else { return 0 }
+
+        var corrSum = 0.0
+        afibPRSegments.forEach { entry in
+            guard entry.pr.count == segLen else { return }
+            let sMean = entry.pr.reduce(0.0, +) / Double(segLen)
+            var num = 0.0
+            var sVar = 0.0
+            for i in 0..<segLen {
+                let ds = entry.pr[i] - sMean
+                let dt = meanTemplate[i] - tMean
+                num += ds * dt
+                sVar += ds * ds
+            }
+            let denom = (sVar * tVar).squareRoot()
+            if denom > 1e-9 {
+                corrSum += num / denom
+            }
+        }
+        return corrSum / Double(validCount)
+    }
+
     // MARK: - Helpers
 
+    /// 10-beat trimmed median HR (drops min & max when >= 6 intervals available).
     private func smoothedHR() -> Double? {
         guard !recentValidRRs.isEmpty else { return nil }
         var vals = recentValidRRs.toArray()
         vals.sort()
-        let median = vals[vals.count / 2]
+        let slice: ArraySlice<Double>
+        if vals.count >= 6 {
+            slice = vals[1..<(vals.count - 1)]
+        } else {
+            slice = vals[...]
+        }
+        let midIdx = slice.startIndex + slice.count / 2
+        let median = slice[midIdx]
         guard median > 1.0 else { return nil }
         return 60_000.0 / median
+    }
+
+    private func cleanBeatFraction(in flags: Deque<(t: Timestamp, isClean: Bool)>) -> Double {
+        guard !flags.isEmpty else { return 1.0 }
+        var clean = 0
+        flags.forEach { if $0.isClean { clean += 1 } }
+        return Double(clean) / Double(flags.count)
+    }
+
+    private func lerp(_ a: Double, _ b: Double, _ t: Double) -> Double {
+        return a + (b - a) * t
     }
 
     private mutating func queueEvent(
@@ -542,18 +703,8 @@ struct ArrhythmiaDetector {
         detail: String,
         hasECG: Bool
     ) {
-        let wantsSnippet: Bool
-        if hasECG {
-            if let lastT = lastSnippetTime[type], (end - lastT) < snippetCooldownSeconds {
-                wantsSnippet = false
-            } else {
-                lastSnippetTime[type] = end
-                wantsSnippet = true
-            }
-        } else {
-            wantsSnippet = false
-        }
-
+        // Every ECG event gets an ECGSnippet (no 30-s cooldown suppression).
+        let wantsSnippet = hasECG
         let readyAt = wantsSnippet ? (end + config.snippetPostSeconds) : end
         pendingEvents.append(PendingEvent(
             type: type,
@@ -568,10 +719,10 @@ struct ArrhythmiaDetector {
 
     mutating func reset() {
         ongoingConditions.removeAll()
-        lastSnippetTime.removeAll()
         pendingEvents.removeAll()
         recentBeats.removeAll()
         recentValidRRs.removeAll()
+        rateBeatFlags.removeAll()
         lastBeatClass = .unknown
         clearVesRun()
         bigeminyActive = false
@@ -585,7 +736,10 @@ struct ArrhythmiaDetector {
         tachyMaxHR = 0
         tachyEmitted = false
         afibRRs.removeAll()
+        afibBeatFlags.removeAll()
+        afibPRSegments.removeAll()
         beatsSinceAfibEval = 0
+        consecutiveAfibWindows = 0
         afibActive = false
         afibEmittedForEpisode = false
     }

@@ -6,7 +6,6 @@ final class H10AnalysisTests: XCTestCase {
     // MARK: - HRVCalculator
 
     func testHRVCalculatorHandValues() {
-        // Successive diffs: +50, -50, +100, -100
         let nn = [800.0, 850.0, 800.0, 900.0, 800.0]
 
         let rmssd = HRVCalculator.rmssd(nn)
@@ -45,7 +44,6 @@ final class H10AnalysisTests: XCTestCase {
         let startTime: Timestamp = 1_700_000_000.0
         var specs: [SyntheticBeatSpec] = []
         var t = 1.0
-        // 60 seconds at ~75 bpm (0.8 s RR) -> 73 beats
         while t < 59.0 {
             specs.append(SyntheticBeatSpec(time: t, kind: .normal))
             t += 0.8
@@ -61,7 +59,6 @@ final class H10AnalysisTests: XCTestCase {
 
         let analyzer = RealtimeAnalyzer()
         var detectedBeats: [Beat] = []
-        // Feed in realistic ~1 s chunks
         let chunkSize = 130
         var idx = 0
         while idx < samples.count {
@@ -71,7 +68,6 @@ final class H10AnalysisTests: XCTestCase {
             idx = end
         }
 
-        // Match detected beats to true beat timestamps within ±50 ms
         let tolerance = 0.050
         var truePositives = 0
         var usedDetected = Set<Int>()
@@ -98,7 +94,7 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertNotNil(analyzer.currentHRV)
     }
 
-    // MARK: - Beat Classification: VES & SVES
+    // MARK: - Beat Classification: True VES & True SVES
 
     func testPrematureWideBeatClassifiedAsVES() {
         let startTime: Timestamp = 1_700_000_000.0
@@ -107,16 +103,15 @@ final class H10AnalysisTests: XCTestCase {
         // 15 normal beats (learning + stable template)
         for _ in 0..<15 {
             specs.append(SyntheticBeatSpec(time: t, kind: .normal))
-            t += 0.8
+            t += 0.80
         }
-        // Premature wide VES (coupling interval 0.50 s) + compensatory pause (1.10 s)
-        let vesTime = t - 0.30
+        // True VES: abrupt -25% coupling interval (0.58 s) + compensatory pause (1.02 s)
+        let vesTime = (t - 0.80) + 0.58
         specs.append(SyntheticBeatSpec(time: vesTime, kind: .ves))
-        t = vesTime + 1.10
-        // 12 more normal beats so post-snippet window completes
+        t = vesTime + 1.02
         for _ in 0..<12 {
             specs.append(SyntheticBeatSpec(time: t, kind: .normal))
-            t += 0.8
+            t += 0.80
         }
 
         let samples = SyntheticECG.generate(
@@ -143,15 +138,15 @@ final class H10AnalysisTests: XCTestCase {
         var t = 1.0
         for _ in 0..<15 {
             specs.append(SyntheticBeatSpec(time: t, kind: .normal))
-            t += 0.8
+            t += 0.80
         }
-        // Premature narrow SVES (coupling interval 0.55 s)
-        let svesTime = t - 0.25
+        // True SVES: abrupt -30% coupling interval (0.55 s) + non-compensatory pause (0.90 s)
+        let svesTime = (t - 0.80) + 0.55
         specs.append(SyntheticBeatSpec(time: svesTime, kind: .sves))
         t = svesTime + 0.90
         for _ in 0..<12 {
             specs.append(SyntheticBeatSpec(time: t, kind: .normal))
-            t += 0.8
+            t += 0.80
         }
 
         let samples = SyntheticECG.generate(
@@ -169,6 +164,191 @@ final class H10AnalysisTests: XCTestCase {
 
         let svesEvents = output.events.filter { $0.type == .sves }
         XCTAssertGreaterThanOrEqual(svesEvents.count, 1, "Expected an SVES rhythm event")
+        XCTAssertNotNil(svesEvents.first?.snippet)
+    }
+
+    // MARK: - Phase 2 False-Positive Regression Tests
+
+    func testSmoothRSAAccelerationProducesZeroEctopicsAndZeroAFib() {
+        // Reproduces real-world RSA shift: 800 -> 640 -> 720 ms
+        let startTime: Timestamp = 1_700_000_000.0
+        let rrSequence: [Double] = [
+            0.80, 0.80, 0.80, 0.80, 0.80, 0.80, 0.80, 0.80, 0.80, 0.80, 0.80, 0.80, 0.80, 0.80,
+            0.76, 0.72, 0.68, 0.65, 0.64, 0.64, 0.65, 0.67, 0.70, 0.72, 0.72, 0.72, 0.74, 0.76,
+            0.78, 0.80, 0.80, 0.80, 0.80, 0.80, 0.80, 0.80, 0.80, 0.80
+        ]
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+        for rr in rrSequence {
+            t += rr
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+        }
+
+        let samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 6.0,
+            sampleRate: 130.0,
+            startTime: startTime
+        )
+
+        let analyzer = RealtimeAnalyzer()
+        let output = analyzer.process(ecg: samples)
+
+        XCTAssertTrue(output.beats.filter { $0.cls == .sves }.isEmpty, "Smooth RSA must not produce SVES")
+        XCTAssertTrue(output.beats.filter { $0.cls == .ves }.isEmpty, "Smooth RSA must not produce VES")
+        XCTAssertTrue(output.events.filter { $0.type == .sves || $0.type == .ves || $0.type == .afibSuspected }.isEmpty)
+    }
+
+    func testRSAWithBriefEMGBurstProducesZeroEctopics() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        for i in 0..<40 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            let rr = 0.78 + 0.08 * sin(Double(i) * 0.4)
+            t += rr
+        }
+
+        // Inject brief 50 Hz EMG burst right across beats 18..21
+        let burstStart = specs[18].time - 0.15
+        let burstEnd = specs[21].time + 0.10
+        let samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 6.0,
+            sampleRate: 130.0,
+            startTime: startTime,
+            emgBurstWindows: [burstStart...burstEnd],
+            emgAmplitudeUV: 240.0
+        )
+
+        let analyzer = RealtimeAnalyzer()
+        let output = analyzer.process(ecg: samples)
+
+        XCTAssertTrue(output.beats.filter { $0.cls == .sves }.isEmpty, "RSA + EMG burst must not produce SVES")
+        XCTAssertTrue(output.beats.filter { $0.cls == .ves }.isEmpty, "RSA + EMG burst must not produce VES")
+    }
+
+    func testStrongSinusRSAWaveYieldsNoAFibSuspected() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        // 155 s of strong 15% sinusoidal RSA at 0.2 Hz (with normal P-waves)
+        while t < 155.0 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            let rr = 0.85 * (1.0 + 0.15 * sin(2.0 * Double.pi * 0.20 * t))
+            t += rr
+        }
+
+        let samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 6.0,
+            sampleRate: 130.0,
+            startTime: startTime
+        )
+
+        let analyzer = RealtimeAnalyzer()
+        let output = analyzer.process(ecg: samples)
+
+        XCTAssertTrue(output.events.filter { $0.type == .afibSuspected }.isEmpty, "Strong RSA must not trigger AFib")
+        XCTAssertFalse(analyzer.ongoingConditions.contains(.afibSuspected))
+    }
+
+    func testMissedRPeakInRawECGSuppressesFalsePause() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        for _ in 0..<14 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.80
+        }
+        // Insert a 3.2 s gap with a 420 uV deflection right in the middle
+        let midGap = (t - 0.80) + 1.60
+        specs.append(SyntheticBeatSpec(time: midGap, kind: .smallMissed))
+        t = (t - 0.80) + 3.20
+        for _ in 0..<12 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.80
+        }
+
+        let samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 1.0,
+            sampleRate: 130.0,
+            startTime: startTime
+        )
+
+        let analyzer = RealtimeAnalyzer()
+        let output = analyzer.process(ecg: samples)
+
+        let pauseEvents = output.events.filter { $0.type == .pause }
+        XCTAssertTrue(pauseEvents.isEmpty, "Missed R-peak in raw ECG must not produce a false pause")
+    }
+
+    func testEveryEmittedECGEventHasSnippet() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        for _ in 0..<15 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.80
+        }
+        // Two isolated VES events only ~8 s apart (within old 30-s cooldown)
+        let ves1 = (t - 0.80) + 0.56
+        specs.append(SyntheticBeatSpec(time: ves1, kind: .ves))
+        t = ves1 + 1.04
+        for _ in 0..<8 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.80
+        }
+        let ves2 = (t - 0.80) + 0.56
+        specs.append(SyntheticBeatSpec(time: ves2, kind: .ves))
+        t = ves2 + 1.04
+        for _ in 0..<12 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.80
+        }
+
+        let samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 1.0,
+            sampleRate: 130.0,
+            startTime: startTime
+        )
+
+        let analyzer = RealtimeAnalyzer()
+        let output = analyzer.process(ecg: samples)
+
+        let vesEvents = output.events.filter { $0.type == .ves }
+        XCTAssertGreaterThanOrEqual(vesEvents.count, 2, "Expected two VES events")
+        for ev in output.events {
+            XCTAssertNotNil(ev.snippet, "Every ECG event must carry a non-nil ECGSnippet")
+        }
+    }
+
+    func testActivityModeSuppressesTachycardia() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        // 45 seconds at 140 bpm (RR = 0.428 s > 120 bpm threshold)
+        while t < 46.0 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.428
+        }
+
+        let samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 6.0,
+            sampleRate: 130.0,
+            startTime: startTime
+        )
+
+        let analyzer = RealtimeAnalyzer()
+        analyzer.isActivityActive = true
+        let output = analyzer.process(ecg: samples)
+
+        XCTAssertTrue(output.events.filter { $0.type == .tachycardia }.isEmpty, "isActivityActive must suppress tachycardia")
+        XCTAssertFalse(analyzer.ongoingConditions.contains(.tachycardia))
     }
 
     // MARK: - Pause Detection
@@ -177,12 +357,12 @@ final class H10AnalysisTests: XCTestCase {
         let startTime: Timestamp = 1_700_000_000.0
         var specs: [SyntheticBeatSpec] = []
         var t = 1.0
-        for _ in 0..<12 {
+        for _ in 0..<14 {
             specs.append(SyntheticBeatSpec(time: t, kind: .normal))
             t += 0.8
         }
-        // Insert a 3.2 s pause (> default 2.5 s)
-        t += 2.4 // total gap from last beat = 0.8 + 2.4 = 3.2 s
+        // Genuine 3.2 s flat pause (> default 2.5 s)
+        t += 2.4
         for _ in 0..<12 {
             specs.append(SyntheticBeatSpec(time: t, kind: .normal))
             t += 0.8
@@ -210,9 +390,9 @@ final class H10AnalysisTests: XCTestCase {
         var rng = SeededRNG(seed: 42)
         var specs: [SyntheticBeatSpec] = []
         var t = 1.0
-        // 150 seconds of strongly irregular RR intervals (0.45 s ... 1.15 s)
-        while t < 155.0 {
-            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+        // 160 seconds of strongly irregular RR intervals (0.45 s ... 1.15 s), no organized P-waves
+        while t < 160.0 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .afib))
             t += rng.nextDouble(in: 0.45...1.15)
         }
 
@@ -236,7 +416,6 @@ final class H10AnalysisTests: XCTestCase {
         var specs: [SyntheticBeatSpec] = []
         var t = 1.0
         var idx = 0
-        // 150 seconds of regular sinus rhythm with mild respiratory sinus arrhythmia (±15 ms)
         while t < 155.0 {
             specs.append(SyntheticBeatSpec(time: t, kind: .normal))
             let rsa = 0.015 * sin(Double(idx) * 0.5)
@@ -265,7 +444,6 @@ final class H10AnalysisTests: XCTestCase {
         let analyzer = RealtimeAnalyzer()
         let startTime: Timestamp = 1_700_000_000.0
         let fs = 25.0
-        // 65 seconds of still chest ACC with 15 breaths/min (0.25 Hz) on Z axis
         var acc: [ACCSample] = []
         let total = Int(65.0 * fs)
         acc.reserveCapacity(total)
@@ -301,7 +479,6 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(backup.count, 3)
         XCTAssertTrue(backup.allSatisfy { $0.source == .backupRR })
 
-        // Stream covers first epoch only; backup should fill the rest
         let streamEpoch = EpochSummary(
             start: backup[0].start,
             duration: 30,
@@ -326,10 +503,6 @@ final class H10AnalysisTests: XCTestCase {
     func testSleepAnalyzerSyntheticNight() {
         let startTime: Timestamp = 1_700_000_000.0
         var epochs: [EpochSummary] = []
-        // 8 hours = 960 epochs of 30 s
-        // 0..29 (15 min): awake
-        // 30..929 (7.5 h): cycles of light, deep, REM
-        // 930..959 (15 min): awake
         for i in 0..<960 {
             let t = startTime + Double(i) * 30.0
             let meanHR: Double
@@ -338,29 +511,25 @@ final class H10AnalysisTests: XCTestCase {
             let resp: Double
 
             if i < 30 || i >= 930 {
-                // Awake
                 meanHR = 76.0
                 rmssd = 25.0
                 activity = 65.0
                 resp = 16.0
             } else {
                 let sleepIdx = i - 30
-                let cyclePos = sleepIdx % 180 // 90-min cycle = 180 epochs
+                let cyclePos = sleepIdx % 180
                 if cyclePos < 50 {
-                    // Deep sleep (low HR, high RMSSD, regular resp, still)
                     meanHR = 52.0
                     rmssd = 68.0
                     activity = 2.0
                     resp = 12.5
                 } else if cyclePos >= 130 && sleepIdx >= 120 {
-                    // REM (> 60 min after onset, variable HR, irregular resp, still)
                     let swing = (i % 2 == 0) ? 4.5 : -4.5
                     meanHR = 63.0 + swing
                     rmssd = 32.0
                     activity = 4.0
                     resp = 15.0 + ((i % 2 == 0) ? 2.5 : -2.5)
                 } else {
-                    // Light sleep
                     meanHR = 59.0
                     rmssd = 46.0
                     activity = 6.0

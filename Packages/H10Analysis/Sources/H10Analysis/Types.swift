@@ -251,6 +251,120 @@ public struct AnalyzerConfig: Sendable, Codable, Equatable {
     public var snippetPreSeconds: Double = 5
     public var snippetPostSeconds: Double = 5
     public var epochSeconds: Double = 30
+    /// 0.0 (ausgewogen) ... 0.65 (konservativ, Standard) ... 1.0 (maximal streng).
+    public var detectionStrictness: Double = 0.65
     public init() {}
     public static let `default` = AnalyzerConfig()
+
+    // Backward-compatible decoding when older UserDefaults JSON lacks `detectionStrictness`.
+    private enum CodingKeys: String, CodingKey {
+        case ecgSampleRate, accSampleRate, bradycardiaBPM, tachycardiaBPM
+        case rateEventMinSeconds, pauseSeconds, afibWindowSeconds
+        case snippetPreSeconds, snippetPostSeconds, epochSeconds, detectionStrictness
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ecgSampleRate = try c.decodeIfPresent(Double.self, forKey: .ecgSampleRate) ?? 130
+        accSampleRate = try c.decodeIfPresent(Double.self, forKey: .accSampleRate) ?? 25
+        bradycardiaBPM = try c.decodeIfPresent(Double.self, forKey: .bradycardiaBPM) ?? 40
+        tachycardiaBPM = try c.decodeIfPresent(Double.self, forKey: .tachycardiaBPM) ?? 120
+        rateEventMinSeconds = try c.decodeIfPresent(Double.self, forKey: .rateEventMinSeconds) ?? 30
+        pauseSeconds = try c.decodeIfPresent(Double.self, forKey: .pauseSeconds) ?? 2.5
+        afibWindowSeconds = try c.decodeIfPresent(Double.self, forKey: .afibWindowSeconds) ?? 120
+        snippetPreSeconds = try c.decodeIfPresent(Double.self, forKey: .snippetPreSeconds) ?? 5
+        snippetPostSeconds = try c.decodeIfPresent(Double.self, forKey: .snippetPostSeconds) ?? 5
+        epochSeconds = try c.decodeIfPresent(Double.self, forKey: .epochSeconds) ?? 30
+        let rawStrict = try c.decodeIfPresent(Double.self, forKey: .detectionStrictness) ?? 0.65
+        detectionStrictness = min(1.0, max(0.0, rawStrict))
+    }
+}
+
+// MARK: - Activity
+
+public enum ActivityType: String, Sendable, Codable, CaseIterable, Identifiable {
+    case running
+    case cycling
+    case strength
+    case walking
+    case other
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .running: return "Laufen"
+        case .cycling: return "Radfahren"
+        case .strength: return "Krafttraining"
+        case .walking: return "Gehen"
+        case .other: return "Sonstiges"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .running: return "figure.run"
+        case .cycling: return "bicycle"
+        case .strength: return "dumbbell.fill"
+        case .walking: return "figure.walk"
+        case .other: return "figure.mixed.cardio"
+        }
+    }
+}
+
+public struct ActivityHRSample: Sendable, Codable, Equatable {
+    public var t: Timestamp
+    public var hr: Int
+    public var rmssd: Double?
+    public init(t: Timestamp, hr: Int, rmssd: Double? = nil) {
+        self.t = t; self.hr = hr; self.rmssd = rmssd
+    }
+}
+
+public enum HeartRateZone: Int, Sendable, Codable, CaseIterable, Identifiable {
+    case zone1 = 1
+    case zone2 = 2
+    case zone3 = 3
+    case zone4 = 4
+    case zone5 = 5
+
+    public var id: Int { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .zone1: return "Zone 1 · Regeneration"
+        case .zone2: return "Zone 2 · Grundlagenausdauer"
+        case .zone3: return "Zone 3 · Aerob / Tempo"
+        case .zone4: return "Zone 4 · Schwelle"
+        case .zone5: return "Zone 5 · Maximum"
+        }
+    }
+
+    public var shortName: String { "Zone \(rawValue)" }
+
+    /// Percentage bounds of max HR (Tanaka: 208 - 0.7 * age).
+    public var percentRange: ClosedRange<Double> {
+        switch self {
+        case .zone1: return 0.50...0.60
+        case .zone2: return 0.60...0.70
+        case .zone3: return 0.70...0.80
+        case .zone4: return 0.80...0.90
+        case .zone5: return 0.90...1.00
+        }
+    }
+
+    public static func estimatedMaxHR(age: Int) -> Double {
+        let clampedAge = Double(min(95, max(12, age)))
+        return 208.0 - 0.7 * clampedAge
+    }
+
+    public static func zone(forHeartRate hr: Double, maxHR: Double) -> HeartRateZone {
+        guard maxHR > 0 else { return .zone1 }
+        let pct = hr / maxHR
+        if pct < 0.60 { return .zone1 }
+        if pct < 0.70 { return .zone2 }
+        if pct < 0.80 { return .zone3 }
+        if pct < 0.90 { return .zone4 }
+        return .zone5
+    }
 }

@@ -109,8 +109,8 @@ struct EventDetailView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("EKG-Ausschnitt")
                         .font(.headline)
-                    Text("25 mm/s · \(gain.displayName)")
-                        .font(.caption)
+                    Text("Pinch-to-Zoom · Doppeltipp = 1×")
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
 
@@ -126,8 +126,8 @@ struct EventDetailView: View {
             }
 
             if let snippet = decodedSnippet, !snippet.samplesUV.isEmpty {
-                StaticECGSnippetView(snippet: snippet, gain: gain, height: 210)
-                Text("Horizontal wischen, um den gesamten EKG-Streifen zu betrachten.")
+                ZoomableECGSnippetView(snippet: snippet, gain: gain, height: 220)
+                Text("Horizontal wischen für den gesamten Streifen · RR-Abstände in ms stehen zwischen den Schlägen.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {

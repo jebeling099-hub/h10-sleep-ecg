@@ -8,6 +8,20 @@ import H10Analysis
 private let jsonEncoder = JSONEncoder()
 private let jsonDecoder = JSONDecoder()
 
+enum EventSessionKind: String, Codable, CaseIterable {
+    case sleep
+    case activity
+    case live
+
+    var displayName: String {
+        switch self {
+        case .sleep: return "Schlaf"
+        case .activity: return "Aktivität"
+        case .live: return "Live-Sitzung"
+        }
+    }
+}
+
 @Model
 final class RhythmEventRecord {
     @Attribute(.unique) var id: UUID
@@ -18,10 +32,12 @@ final class RhythmEventRecord {
     var detail: String
     /// JSON-encoded `ECGSnippet`, stored outside the SQLite file.
     @Attribute(.externalStorage) var snippetData: Data?
-    /// Set when the event happened during a night session.
+    /// Set when the event belongs to a sleep, activity, or live session.
     var sessionID: UUID?
+    /// Raw `EventSessionKind` ("sleep", "activity", "live"). Defaults to "live" for lightweight migration.
+    var sessionKindRaw: String = "live"
 
-    init(event: RhythmEvent, sessionID: UUID?) {
+    init(event: RhythmEvent, sessionID: UUID?, sessionKind: EventSessionKind = .live) {
         self.id = event.id
         self.typeRaw = event.type.rawValue
         self.start = Date(timeIntervalSince1970: event.start)
@@ -30,10 +46,12 @@ final class RhythmEventRecord {
         self.detail = event.detail
         self.snippetData = event.snippet.flatMap { try? jsonEncoder.encode($0) }
         self.sessionID = sessionID
+        self.sessionKindRaw = sessionKind.rawValue
     }
 
     var type: RhythmEventType? { RhythmEventType(rawValue: typeRaw) }
     var snippet: ECGSnippet? { snippetData.flatMap { try? jsonDecoder.decode(ECGSnippet.self, from: $0) } }
+    var sessionKind: EventSessionKind { EventSessionKind(rawValue: sessionKindRaw) ?? .live }
 }
 
 @Model
@@ -73,5 +91,81 @@ final class SleepSessionRecord {
     var epochs: [EpochSummary] {
         get { epochsData.flatMap { try? jsonDecoder.decode([EpochSummary].self, from: $0) } ?? [] }
         set { epochsData = try? jsonEncoder.encode(newValue) }
+    }
+}
+
+@Model
+final class ActivitySessionRecord {
+    @Attribute(.unique) var id: UUID
+    var activityTypeRaw: String
+    var startDate: Date
+    var endDate: Date?
+    var durationSeconds: Double
+    var avgHR: Double?
+    var maxHR: Int?
+    var minHR: Int?
+    var avgRMSSD: Double?
+    var vesCount: Int
+    var svesCount: Int
+    /// Seconds spent in HR zones 1...5 (always 5 elements).
+    var zone1Seconds: Double
+    var zone2Seconds: Double
+    var zone3Seconds: Double
+    var zone4Seconds: Double
+    var zone5Seconds: Double
+    /// JSON-encoded `[ActivityHRSample]` (sampled ~every 2–5 s for report chart).
+    @Attribute(.externalStorage) var hrSamplesData: Data?
+
+    init(id: UUID = UUID(), activityType: ActivityType, startDate: Date) {
+        self.id = id
+        self.activityTypeRaw = activityType.rawValue
+        self.startDate = startDate
+        self.endDate = nil
+        self.durationSeconds = 0
+        self.avgHR = nil
+        self.maxHR = nil
+        self.minHR = nil
+        self.avgRMSSD = nil
+        self.vesCount = 0
+        self.svesCount = 0
+        self.zone1Seconds = 0
+        self.zone2Seconds = 0
+        self.zone3Seconds = 0
+        self.zone4Seconds = 0
+        self.zone5Seconds = 0
+    }
+
+    var activityType: ActivityType {
+        ActivityType(rawValue: activityTypeRaw) ?? .other
+    }
+
+    var hrSamples: [ActivityHRSample] {
+        get { hrSamplesData.flatMap { try? jsonDecoder.decode([ActivityHRSample].self, from: $0) } ?? [] }
+        set { hrSamplesData = try? jsonEncoder.encode(newValue) }
+    }
+
+    func seconds(in zone: HeartRateZone) -> Double {
+        switch zone {
+        case .zone1: return zone1Seconds
+        case .zone2: return zone2Seconds
+        case .zone3: return zone3Seconds
+        case .zone4: return zone4Seconds
+        case .zone5: return zone5Seconds
+        }
+    }
+}
+
+@Model
+final class LiveSessionRecord {
+    @Attribute(.unique) var id: UUID
+    var startDate: Date
+    var endDate: Date?
+    var deviceName: String?
+
+    init(id: UUID = UUID(), startDate: Date, deviceName: String?) {
+        self.id = id
+        self.startDate = startDate
+        self.endDate = nil
+        self.deviceName = deviceName
     }
 }

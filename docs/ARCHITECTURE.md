@@ -133,6 +133,53 @@ final class AppEngine {
 
 Pipeline: PolarBleSdk-Callbacks → serielle Queue → `RealtimeAnalyzer` → Ereignisse als `RhythmEventRecord` speichern (mit `sessionID`, falls Nacht aktiv) → gedrosselte Updates (max. ~10 Hz) der `@Observable`-Properties auf dem MainActor. Epochen werden nur während einer Nacht gesammelt und regelmäßig (alle ~5 min) in `SleepSessionRecord.epochs` gesichert (Absturzsicherheit). Streams: HR (mit RR), ECG 130 Hz, ACC 25 Hz/2 G. Auto-Reconnect, Hintergrund-Modus `bluetooth-central`, State Restoration.
 
-## UI (ui)
+## Phase 2 – Erweiterungen & Verträge (verbindlich)
 
-Tabs: **Live** (EKG-Papier 25 mm/s, HF, Signalqualität, Live-HRV-Panel mit RMSSD 60 s/5 min, SDNN, pNN50, RR-Tachogramm, Poincaré; Markierung von VES/SVES im EKG; Banner für laufende Zustände) · **Schlaf** (Nacht starten/stoppen, Liste der Nächte, Report mit Score-Ring, Komponenten, Hypnogramm, HF/HRV/Atem-Kurven über die Nacht) · **Ereignisse** (Protokoll, Filter nach Typ/Tag, Detail mit EKG-Snippet) · **Einstellungen** (Gerät, Grenzwerte, Hinweise, Haftungsausschluss „Kein Medizinprodukt“). UI liest Live-Daten aus `AppEngine.shared`, gespeicherte Daten via `@Query`.
+### `H10Analysis` (dsp)
+- `AnalyzerConfig.detectionStrictness: Double` (`0.0...1.0`, Standard `0.65` = Konservativ; `1.0` = Maximal streng).
+- `RealtimeAnalyzer`:
+  - `public var isActivityActive: Bool` (Standard `false`): wenn `true`, werden Tachykardie-Alarme unterdrückt (normale Belastungs-HF), während VES/SVES/AFib/Pause weiterlaufen.
+  - **1-Schlag-Lookahead** in `BeatClassifier` (Klassifikation eines Kandidaten-Schlags erfolgt erst nach dem Folgeschlag `RR_next`, damit kompensatorische/nicht-kompensatorische Pause sowie RSA-Trend/Steigung geprüft werden können).
+  - **SVES**: verlangt plötzlichen Sprung ggü. unmittelbar vorherigem RR (`RR_i / RR_prev`) **und** ggü. lokaler Baseline, **keinen** sanften RSA-Trend, deutliche nachfolgende Pause (`RR_next / RR_i`), schmalen QRS mit hoher Template-Korrelation, sauberes lokales EMG-Signal (kein Muskelzittern). Mehrere konstante schnelle Schläge hintereinander (Sinusbeschleunigung) werden **nie** als SVES-Kette markiert.
+  - **VES**: verlangt abweichende QRS-Morphologie (Korrelation und/oder QRS-Breite) **und** Vorzeitigkeit + Pause (oder bei spätdiastolischer VES sehr deutliche Morphologie-Abweichung bei guter Signalqualität und geringer ACC-Bewegung).
+  - **AFib-Verdacht**: kombiniert `nRMSSD`, `Shannon-Entropie`, `Turning-Point-Ratio`, **Lag-1-Autokorrelation** (schließt sinusförmige RSA aus!), **P-Wellen-Konsistenz** (PR-Segment-Korrelation über das Fenster) und **2 aufeinanderfolgende Bestätigungsfenster** bei ≥ 80 % sauberem Signal.
+  - **Pause**: prüft das Roh-EKG innerhalb der Lücke auf übersehene kleinere R-Zacken (`> 35 %` Median-Amplitude) und Artefakte/Bewegung – verhindert Fehlalarme durch verpasste Schläge.
+  - **Jedes EKG-Ereignis erhält ein `ECGSnippet`** (kein 30-s-Snippet-Cooldown mehr, da Fehlalarme abgefangen sind).
+
+### `AppEngine` (core)
+Zusätzliche Properties & Methoden auf `AppEngine`:
+```swift
+// ModelContainer Schema: RhythmEventRecord, SleepSessionRecord, ActivitySessionRecord, LiveSessionRecord
+private(set) var ecgStatusMessage: String?
+
+// Benutzerprofil (UserDefaults)
+var userAge: Int                                    // 15...90, default 35 -> für HRV-Skala & HF-Zonen
+var estimatedMaxHR: Double { get }                  // HeartRateZone.estimatedMaxHR(age: userAge)
+
+// Aktivitäts-Modus (kann nicht gleichzeitig mit Schlaf aktiv sein)
+private(set) var activeActivity: ActivitySessionRecord?
+private(set) var activeActivityDuration: TimeInterval
+private(set) var activeActivityAvgHR: Double?
+private(set) var activeActivityMaxHR: Int?
+private(set) var activeActivityMinHR: Int?
+private(set) var activeActivityZone: HeartRateZone?
+private(set) var activeActivityZoneSeconds: [HeartRateZone: Double]
+private(set) var activeActivityVESCount: Int
+private(set) var activeActivitySVESCount: Int
+func startActivity(type: ActivityType)
+func stopActivity() -> UUID?
+
+// Aktuelle Live-Sitzung (automatisch verwaltet bei Verbindung außerhalb Schlaf/Aktivität)
+private(set) var activeLiveSession: LiveSessionRecord?
+```
+- Alle neu gespeicherten `RhythmEventRecord` erhalten `sessionID` und `sessionKind` (`.sleep` wenn Nacht aktiv, `.activity` wenn Aktivität aktiv, sonst `.live` mit `activeLiveSession?.id`).
+- `ecgWindow(seconds:)` unterstützt bis zu **30 s** (Ringpuffer-Kapazität mindestens 4500 Samples).
+
+### UI (ui)
+- **4 Tabs**: **Live**, **Sessions** (Segment-Umschalter: *Schlaf* & *Aktivität* inkl. Start/Stopp, Live-Anzeige & Berichte), **Ereignisse** (nach **Sessions** gruppiert: Schlaf / Aktivität / Live-Sitzung, Klick öffnet die Ereignisse der Session; **jede Ereignis-Zeile zeigt ein Mini-EKG-Vorschaubild** aus `record.snippet`), **Einstellungen** (Gerät, **Erkennungs-Strenge-Slider** `0...1`, **Alter**-Stepper mit geschätzter Max-HF, Grenzwerte, Hinweise, Haftungsausschluss).
+- **Live-EKG**:
+  - **Pause / Fortsetzen**-Button: friert Snapshot (~30 s EKG + `recentBeats` + aktuelle Overlay-Werte) ein; im Pause-Modus horizontal durch die ~30 s scrollen. Hintergrund-Analyse läuft weiter.
+  - **Touch-Zoom (Pinch-to-Zoom)**: `MagnificationGesture` (0,5× … 3,0× horizontaler Zoom, Doppeltipp = 1,0×) im Live-EKG **und** im `EventDetailView`.
+  - **Werte direkt im Diagramm**: RR-Abstand in ms direkt zwischen den Schlägen im Raster (wenn genug Platz), kompaktes Overlay oben links (HF, letztes RR, RMSSD) und unten rechts (Maßstab `mm/s · mm/mV`, Zoom-Faktor, ggf. `PAUSIERT`).
+- **HRV-Untermenüs**: Jede Kachel in `HRVPanelView` (RMSSD 60 s, RMSSD 5 min, SDNN, pNN50, Mittlere HF) ist antippbar und öffnet ein Detail-Sheet mit **altersabhängiger Farbskala** (Voss et al. 2015, eigener Wert als Marker) und verständlicher deutscher Erklärung.
+
