@@ -4,6 +4,7 @@ import H10Analysis
 struct SettingsView: View {
     @Bindable private var engine = AppEngine.shared
     @State private var showForgetAlert = false
+    @State private var showPowerSheet = false
 
     private var appVersion: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
@@ -36,6 +37,9 @@ struct SettingsView: View {
                 aboutSection
             }
             .navigationTitle("Einstellungen")
+            .sheet(isPresented: $showPowerSheet) {
+                SensorPowerSheet()
+            }
             .alert("Gerät vergessen?", isPresented: $showForgetAlert) {
                 Button("Abbrechen", role: .cancel) {}
                 Button("Vergessen", role: .destructive) {
@@ -73,7 +77,13 @@ struct SettingsView: View {
             HStack {
                 Text("Akku")
                 Spacer()
-                if let battery = engine.batteryLevel {
+                if let pct = engine.preciseBatteryPercent {
+                    let pctStr = String(format: "%.1f %%", pct).replacingOccurrences(of: ".", with: ",")
+                    let rawPart = engine.batteryLevel.map { " (\($0) %)" } ?? ""
+                    Label("\(pctStr)\(rawPart)", systemImage: UIStyle.batteryIconName(for: Int(pct.rounded())))
+                        .foregroundStyle(pct < 25 ? .red : (pct < 45 ? .orange : .secondary))
+                        .monospacedDigit()
+                } else if let battery = engine.batteryLevel {
                     Label("\(battery) %", systemImage: UIStyle.batteryIconName(for: battery))
                         .foregroundStyle(battery <= 15 ? .red : .secondary)
                         .monospacedDigit()
@@ -81,6 +91,37 @@ struct SettingsView: View {
                     Text("–")
                         .foregroundStyle(.secondary)
                 }
+            }
+
+            HStack {
+                Text("Stromverbrauch")
+                Spacer()
+                if engine.sensorCurrentDrawMA > 0 {
+                    let drawStr = String(format: "%.2f mA", engine.sensorCurrentDrawMA).replacingOccurrences(of: ".", with: ",")
+                    Text(drawStr)
+                        .foregroundStyle(engine.sensorCurrentDrawMA >= 1.0 ? .orange : .green)
+                        .monospacedDigit()
+                } else {
+                    Text("0,00 mA")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+
+            if let hours = engine.estimatedRemainingHours, hours.isFinite, hours > 0 {
+                HStack {
+                    Text("Geschätzte Restlaufzeit")
+                    Spacer()
+                    Text("ca. \(Int(hours.rounded())) Std.")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+
+            Button {
+                showPowerSheet = true
+            } label: {
+                Label("Energie- & Akku-Details", systemImage: "bolt.batteryblock")
             }
 
             if engine.connection.isActiveOrBusy {

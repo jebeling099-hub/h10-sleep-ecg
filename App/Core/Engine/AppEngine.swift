@@ -15,6 +15,12 @@ final class AppEngine {
     private(set) var deviceName: String?
     private(set) var deviceId: String?
     private(set) var batteryLevel: Int?
+    private(set) var preciseBatteryPercent: Double?
+    private(set) var sensorCurrentDrawMA: Double = 0.0
+    private(set) var estimatedRemainingHours: Double?
+    private(set) var isECGStreamActuallyActive: Bool = false
+    private(set) var isACCStreamActuallyActive: Bool = false
+    private(set) var isOfflineBackupActive: Bool = false
 
     // MARK: - Live-Daten (Analyse läuft IMMER, sobald verbunden – auch im Hintergrund)
     private(set) var heartRate: Int?
@@ -90,6 +96,7 @@ final class AppEngine {
             if !isECGStreamEnabled {
                 pipeline.clearECGBuffer()
             }
+            recomputePowerMetrics()
         }
     }
 
@@ -103,6 +110,8 @@ final class AppEngine {
         static let activeExerciseId = "h10.activeExerciseId"
         static let userAge = "h10.userAge"
         static let ecgStreamEnabled = "h10.ecgStreamEnabled"
+        static let lastRawBattery = "h10.lastRawBattery"
+        static let consumedSinceRawMAh = "h10.consumedSinceRawMAh"
     }
 
     @ObservationIgnored private let userDefaults: UserDefaults = .standard
@@ -126,6 +135,14 @@ final class AppEngine {
     @ObservationIgnored private var lastActivityPersistDate: Date = .distantPast
     @ObservationIgnored private let maxActivityHRSamples: Int = 7200
     @ObservationIgnored private var preActivityECGEnabled: Bool? = nil
+
+    // CR2025 Coulomb-interpolated battery & power model (MainActor-only)
+    @ObservationIgnored private var lastRawBatteryLevel: Int?
+    @ObservationIgnored private var consumedSinceRawMAh: Double = 0.0
+    @ObservationIgnored private var powerTimer: Timer?
+    @ObservationIgnored private var lastPowerTickDate: Date?
+    @ObservationIgnored private var lastBatteryRefreshDate: Date = .distantPast
+    @ObservationIgnored private let cr2025NominalCapacityMAh: Double = 165.0
 
     // MARK: - Init
 
@@ -156,6 +173,8 @@ final class AppEngine {
         self.deviceId = UserDefaults.standard.string(forKey: DefaultsKey.deviceId)
         self.deviceName = UserDefaults.standard.string(forKey: DefaultsKey.deviceName)
         self.activeExerciseId = UserDefaults.standard.string(forKey: DefaultsKey.activeExerciseId)
+        self.lastRawBatteryLevel = UserDefaults.standard.object(forKey: DefaultsKey.lastRawBattery) as? Int
+        self.consumedSinceRawMAh = UserDefaults.standard.double(forKey: DefaultsKey.consumedSinceRawMAh)
 
         let analysisPipeline = AnalysisPipeline(config: loadedConfig) { [weak self] snapshot in
             Task { @MainActor [weak self] in
@@ -177,7 +196,7 @@ final class AppEngine {
             },
             onBatteryLevel: { [weak self] level in
                 Task { @MainActor [weak self] in
-                    self?.batteryLevel = level
+                    self?.handleBatteryLevel(level)
                 }
             },
             onECG: { samples in
@@ -192,6 +211,11 @@ final class AppEngine {
             onECGStatus: { [weak self] message in
                 Task { @MainActor [weak self] in
                     self?.ecgStatusMessage = message
+                }
+            },
+            onActiveStreamsChanged: { [weak self] ecgActive, accActive in
+                Task { @MainActor [weak self] in
+                    self?.handleActiveStreamsChanged(ecgActive: ecgActive, accActive: accActive)
                 }
             }
         ))
@@ -256,7 +280,9 @@ final class AppEngine {
 
         Task { [weak self] in
             guard let self = self else { return }
-            _ = await self.bleManager.startH10RRRecording(exerciseId: exerciseId)
+            let started = await self.bleManager.startH10RRRecording(exerciseId: exerciseId)
+            self.isOfflineBackupActive = started
+            self.recomputePowerMetrics()
         }
     }
 
@@ -310,7 +336,9 @@ final class AppEngine {
         activeSession = nil
         sessionEpochs = []
         activeExerciseId = nil
+        isOfflineBackupActive = false
         userDefaults.removeObject(forKey: DefaultsKey.activeExerciseId)
+        recomputePowerMetrics()
 
         if connection == .connected {
             ensureActiveLiveSession()
@@ -591,18 +619,110 @@ final class AppEngine {
             if activeSession == nil && activeActivity == nil {
                 ensureActiveLiveSession()
             }
+            startPowerTimer()
         } else {
+            stopPowerTimer()
             heartRate = nil
             signalQuality = .noContact
             respirationRate = nil
             ongoingConditions = []
             ecgStatusMessage = nil
+            isECGStreamActuallyActive = false
+            isACCStreamActuallyActive = false
             if state == .idle || state == .bluetoothOff || state == .unauthorized {
                 batteryLevel = nil
+                preciseBatteryPercent = nil
+                estimatedRemainingHours = nil
+                isOfflineBackupActive = false
                 recentBeats = []
                 pipeline.clearLiveBuffers()
                 closeActiveLiveSession()
             }
+        }
+        recomputePowerMetrics()
+    }
+
+    private func handleBatteryLevel(_ level: Int) {
+        batteryLevel = level
+        if lastRawBatteryLevel == nil || level != lastRawBatteryLevel {
+            lastRawBatteryLevel = level
+            consumedSinceRawMAh = 0.0
+            userDefaults.set(level, forKey: DefaultsKey.lastRawBattery)
+            userDefaults.set(0.0, forKey: DefaultsKey.consumedSinceRawMAh)
+        }
+        recomputePowerMetrics()
+    }
+
+    private func handleActiveStreamsChanged(ecgActive: Bool, accActive: Bool) {
+        isECGStreamActuallyActive = ecgActive
+        isACCStreamActuallyActive = accActive
+        recomputePowerMetrics()
+    }
+
+    private func startPowerTimer() {
+        powerTimer?.invalidate()
+        lastPowerTickDate = Date()
+        lastBatteryRefreshDate = Date()
+        powerTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.tickPowerModel()
+            }
+        }
+    }
+
+    private func stopPowerTimer() {
+        powerTimer?.invalidate()
+        powerTimer = nil
+        lastPowerTickDate = nil
+    }
+
+    private func tickPowerModel() {
+        guard connection == .connected else { return }
+        let now = Date()
+        if let lastTick = lastPowerTickDate {
+            let dtSeconds = max(0, min(300.0, now.timeIntervalSince(lastTick)))
+            consumedSinceRawMAh += sensorCurrentDrawMA * (dtSeconds / 3600.0)
+            userDefaults.set(consumedSinceRawMAh, forKey: DefaultsKey.consumedSinceRawMAh)
+        }
+        lastPowerTickDate = now
+
+        if now.timeIntervalSince(lastBatteryRefreshDate) >= 300.0 {
+            lastBatteryRefreshDate = now
+            bleManager.refreshBatteryLevel()
+        }
+
+        recomputePowerMetrics()
+    }
+
+    private func recomputePowerMetrics() {
+        if connection == .connected {
+            var ma = 0.42
+            if isECGStreamActuallyActive || isECGStreamEnabled {
+                ma += 1.25
+            }
+            if isACCStreamActuallyActive || isECGStreamEnabled {
+                ma += 0.35
+            }
+            if isOfflineBackupActive {
+                ma += 0.18
+            }
+            sensorCurrentDrawMA = ma
+        } else {
+            sensorCurrentDrawMA = 0.0
+        }
+
+        if let raw = batteryLevel {
+            let dropPercent = (consumedSinceRawMAh / cr2025NominalCapacityMAh) * 100.0
+            let floorPercent = max(0.0, Double(raw) - 9.5)
+            preciseBatteryPercent = min(Double(raw), max(floorPercent, Double(raw) - dropPercent))
+        } else {
+            preciseBatteryPercent = nil
+        }
+
+        if let pct = preciseBatteryPercent, sensorCurrentDrawMA > 0.05 {
+            estimatedRemainingHours = ((pct / 100.0) * cr2025NominalCapacityMAh) / sensorCurrentDrawMA
+        } else {
+            estimatedRemainingHours = nil
         }
     }
 

@@ -17,6 +17,7 @@ struct PolarH10Callbacks {
     var onACC: ([ACCSample]) -> Void
     var onHR: (_ hr: Int, _ rrIntervals: [RRInterval], _ contact: Bool) -> Void
     var onECGStatus: (String?) -> Void
+    var onActiveStreamsChanged: (_ ecgActive: Bool, _ accActive: Bool) -> Void
 }
 
 final class PolarH10Manager: NSObject {
@@ -44,6 +45,7 @@ final class PolarH10Manager: NSObject {
     private var accTask: Task<Void, Never>?
     private var hrTask: Task<Void, Never>?
     private var ecgHasReceivedData: Bool = false
+    private var accHasReceivedData: Bool = false
 
     // Per-stream clock offset fallback if H10 RTC is not synced to wall-clock time
     private var ecgClockOffset: Double?
@@ -168,6 +170,8 @@ final class PolarH10Manager: NSObject {
                 self.accTask?.cancel()
                 self.accTask = nil
                 self.setECGHasReceivedData(false)
+                self.setACCHasReceivedData(false)
+                self.notifyActiveStreamsChanged()
                 self.resetClockOffsets()
                 if self.getConnected() {
                     self.callbacks.onECGStatus("Stromsparmodus aktiv (1 Hz HR/RR)")
@@ -182,6 +186,21 @@ final class PolarH10Manager: NSObject {
                    self.ecgTask == nil {
                     self.startECGAndACCStreams(deviceId: deviceId)
                 }
+            }
+        }
+    }
+
+    /// Queries the latest battery level from the Battery Service if connected.
+    func refreshBatteryLevel() {
+        bleQueue.async { [weak self] in
+            guard let self = self else { return }
+            guard self.getConnected(),
+                  let deviceId = self.getCurrentDeviceId(),
+                  self.api.isFeatureReady(deviceId, feature: .feature_battery_info) else {
+                return
+            }
+            if let level = try? self.api.getBatteryLevel(identifier: deviceId), level >= 0 {
+                self.callbacks.onBatteryLevel(level)
             }
         }
     }
@@ -352,6 +371,8 @@ final class PolarH10Manager: NSObject {
         accTask?.cancel()
         accTask = nil
         setECGHasReceivedData(false)
+        setACCHasReceivedData(false)
+        notifyActiveStreamsChanged()
 
         guard getECGStreamingEnabled() else {
             callbacks.onECGStatus("Stromsparmodus aktiv (1 Hz HR/RR)")
@@ -422,6 +443,7 @@ final class PolarH10Manager: NSObject {
                     guard !ecgData.isEmpty else { continue }
                     if !self.getECGHasReceivedData() {
                         self.setECGHasReceivedData(true)
+                        self.notifyActiveStreamsChanged()
                         self.callbacks.onECGStatus(nil)
                     }
                     let converted = self.convertECGSamples(ecgData)
@@ -456,6 +478,10 @@ final class PolarH10Manager: NSObject {
                         for try await accData in self.api.startAccStreaming(deviceId, settings: chosen) {
                             if Task.isCancelled { break }
                             guard !accData.isEmpty else { continue }
+                            if !self.getACCHasReceivedData() {
+                                self.setACCHasReceivedData(true)
+                                self.notifyActiveStreamsChanged()
+                            }
                             let converted = self.convertACCSamples(accData)
                             if !converted.isEmpty {
                                 self.callbacks.onACC(converted)
@@ -651,6 +677,8 @@ final class PolarH10Manager: NSObject {
         hrTask?.cancel()
         hrTask = nil
         setECGHasReceivedData(false)
+        setACCHasReceivedData(false)
+        notifyActiveStreamsChanged()
     }
 
     private func setECGHasReceivedData(_ value: Bool) {
@@ -663,6 +691,22 @@ final class PolarH10Manager: NSObject {
         stateLock.lock()
         defer { stateLock.unlock() }
         return ecgHasReceivedData
+    }
+
+    private func setACCHasReceivedData(_ value: Bool) {
+        stateLock.lock()
+        accHasReceivedData = value
+        stateLock.unlock()
+    }
+
+    private func getACCHasReceivedData() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return accHasReceivedData
+    }
+
+    private func notifyActiveStreamsChanged() {
+        callbacks.onActiveStreamsChanged(getECGHasReceivedData(), getACCHasReceivedData())
     }
 
     private func resetClockOffsets() {
@@ -765,6 +809,8 @@ extension PolarH10Manager: PolarBleApiObserver {
         hrTask?.cancel()
         hrTask = nil
         setECGHasReceivedData(false)
+        setACCHasReceivedData(false)
+        notifyActiveStreamsChanged()
         callbacks.onECGStatus(nil)
         setConnected(false)
         resetClockOffsets()

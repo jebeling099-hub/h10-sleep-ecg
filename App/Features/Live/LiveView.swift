@@ -18,6 +18,7 @@ struct LiveView: View {
     @State private var pausedHR: Int?
     @State private var pausedRR: Double?
     @State private var pausedRMSSD: Double?
+    @State private var showPowerSheet = false
 
     private let pointsPerMM: CGFloat = 4.0
 
@@ -39,6 +40,9 @@ struct LiveView: View {
             }
             .navigationTitle("Live")
             .background(Color(.systemGroupedBackground))
+            .sheet(isPresented: $showPowerSheet) {
+                SensorPowerSheet()
+            }
         }
     }
 
@@ -64,10 +68,13 @@ struct LiveView: View {
                         .lineLimit(1)
                 }
 
-                if let battery = engine.batteryLevel {
-                    Label("\(battery) %", systemImage: UIStyle.batteryIconName(for: battery))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(battery <= 15 ? .red : .secondary)
+                if engine.preciseBatteryPercent != nil || engine.batteryLevel != nil || engine.sensorCurrentDrawMA > 0 {
+                    Button {
+                        showPowerSheet = true
+                    } label: {
+                        powerStatusPill
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 
@@ -119,6 +126,38 @@ struct LiveView: View {
         }
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var powerStatusPill: some View {
+        let pct = engine.preciseBatteryPercent ?? engine.batteryLevel.map { Double($0) }
+        let battColor: Color = {
+            guard let pct else { return .secondary }
+            if pct < 25 { return .red }
+            if pct < 45 { return .orange }
+            return .secondary
+        }()
+        let iconLevel = Int((pct ?? 0).rounded())
+        let drawMA = engine.sensorCurrentDrawMA
+
+        return HStack(spacing: 6) {
+            if let pct {
+                let text = String(format: "%.1f %%", pct).replacingOccurrences(of: ".", with: ",")
+                Label(text, systemImage: UIStyle.batteryIconName(for: iconLevel))
+                    .foregroundStyle(battColor)
+            }
+            if drawMA > 0 {
+                let drawText = String(format: "%.1f mA", drawMA).replacingOccurrences(of: ".", with: ",")
+                HStack(spacing: 2) {
+                    Image(systemName: "bolt.fill")
+                    Text(drawText)
+                }
+                .foregroundStyle(drawMA >= 1.0 ? .orange : .green)
+            }
+        }
+        .font(.caption2.weight(.semibold).monospacedDigit())
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
     }
 
     // MARK: - Banners

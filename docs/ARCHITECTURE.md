@@ -159,6 +159,14 @@ var estimatedMaxHR: Double { get }                  // HeartRateZone.estimatedMa
 // Stromsparmodus (130 Hz EKG an/aus; wenn aus, wird der BLE-EKG-Stream am H10 gestoppt, HR/RR 1 Hz läuft weiter)
 var isECGStreamEnabled: Bool                        // persisted in UserDefaults, default true
 
+// Sensor-Energie & genauere Akku-Anzeige (CR2025 = 165 mAh Modell + BLE-BAS-Anker)
+private(set) var preciseBatteryPercent: Double?     // 0.0...100.0 (BAS-Anker minus integrierter mAh-Verbrauch im Korridor [raw-9.5, raw])
+private(set) var sensorCurrentDrawMA: Double        // geschätzter aktueller Stromverbrauch des H10 in mA (0.0 wenn getrennt)
+private(set) var estimatedRemainingHours: Double?   // geschätzte Restlaufzeit in Stunden bei aktuellem Modus
+private(set) var isECGStreamActuallyActive: Bool    // true sobald ECG-Stream läuft
+private(set) var isACCStreamActuallyActive: Bool    // true sobald ACC-Stream läuft
+private(set) var isOfflineBackupActive: Bool        // true während Nacht-Backup-Aufzeichnung im H10
+
 // Aktivitäts-Modus (kann nicht gleichzeitig mit Schlaf aktiv sein)
 private(set) var activeActivity: ActivitySessionRecord?
 private(set) var activeActivityDuration: TimeInterval
