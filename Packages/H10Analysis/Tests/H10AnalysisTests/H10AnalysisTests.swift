@@ -1178,4 +1178,69 @@ final class H10AnalysisTests: XCTestCase {
         )
         XCTAssertEqual(withFuture, withEmpty, "Future nights must never affect historical re-analysis")
     }
+
+    // MARK: - SmartAlarmEvaluator Tests
+
+    func testSmartAlarmEvaluatorWindowDeepArousalAndFallback() {
+        let target: Timestamp = 1_700_025_200.0 // e.g. 07:00
+        let windowMin = 30
+        let medHR = 60.0
+        let medRMSSD = 45.0
+
+        func makeEpoch(endAt t: Timestamp, hr: Double, act: Double, rmssd: Double = 45.0) -> EpochSummary {
+            EpochSummary(
+                start: t - 30.0, duration: 30.0,
+                meanHR: hr, minHR: hr - 1.0, rmssd: rmssd,
+                activity: act, respirationRate: 14.0,
+                vesCount: 0, svesCount: 0, artifactFraction: 0, source: .stream
+            )
+        }
+
+        // 1. Before wake window (06:20) -> never trigger even with movement
+        let before = target - 40.0 * 60.0
+        let decBefore = SmartAlarmEvaluator.evaluate(
+            now: before, targetTime: target, windowMinutes: windowMin,
+            recentEpochs: [makeEpoch(endAt: before, hr: 75.0, act: 40.0)],
+            nightMedianHR: medHR, nightMedianRMSSD: medRMSSD
+        )
+        XCTAssertFalse(decBefore.shouldTrigger)
+
+        // 2. Inside window (06:40) in deep sleep (very still, low HR) -> must NOT trigger
+        let inDeepTime = target - 20.0 * 60.0
+        let decDeep = SmartAlarmEvaluator.evaluate(
+            now: inDeepTime, targetTime: target, windowMinutes: windowMin,
+            recentEpochs: [makeEpoch(endAt: inDeepTime, hr: 56.0, act: 2.0)],
+            nightMedianHR: medHR, nightMedianRMSSD: medRMSSD
+        )
+        XCTAssertFalse(decDeep.shouldTrigger)
+
+        // 3. Inside window (06:45) with micro-arousal (movement >= 25) -> immediate trigger
+        let arousalTime = target - 15.0 * 60.0
+        let decArousal = SmartAlarmEvaluator.evaluate(
+            now: arousalTime, targetTime: target, windowMinutes: windowMin,
+            recentEpochs: [makeEpoch(endAt: arousalTime, hr: 63.0, act: 32.0)],
+            nightMedianHR: medHR, nightMedianRMSSD: medRMSSD
+        )
+        XCTAssertTrue(decArousal.shouldTrigger)
+        XCTAssertEqual(decArousal.reason, .microArousal)
+
+        // 4. Hard fallback at target time even with empty epochs (e.g. BLE disconnected)
+        let decFallback = SmartAlarmEvaluator.evaluate(
+            now: target, targetTime: target, windowMinutes: windowMin,
+            recentEpochs: [], nightMedianHR: medHR, nightMedianRMSSD: medRMSSD
+        )
+        XCTAssertTrue(decFallback.shouldTrigger)
+        XCTAssertEqual(decFallback.reason, .targetTimeFallback)
+
+        // 5. Smart Snooze: grace period < 120 s does not trigger early; >= 120 s with HR drop triggers early
+        let snoozeStart = target
+        XCTAssertFalse(SmartAlarmEvaluator.shouldEndSnoozeEarly(
+            now: snoozeStart + 60.0, snoozeStart: snoozeStart,
+            snoozeDurationSeconds: 420.0, currentHR: 55.0, nightMedianHR: medHR
+        ))
+        XCTAssertTrue(SmartAlarmEvaluator.shouldEndSnoozeEarly(
+            now: snoozeStart + 150.0, snoozeStart: snoozeStart,
+            snoozeDurationSeconds: 420.0, currentHR: 56.0, nightMedianHR: medHR
+        ))
+    }
 }

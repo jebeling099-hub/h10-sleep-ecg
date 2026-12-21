@@ -29,6 +29,7 @@ targets:
         NSBluetoothAlwaysUsageDescription: "H10 Sleep & ECG benötigt Bluetooth, um sich mit deinem Polar H10 Brustgurt zu verbinden und EKG-, Herzfrequenz-, HRV- und Bewegungsdaten auch im Hintergrund aufzuzeichnen."
         UIBackgroundModes:
           - bluetooth-central
+          - audio
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

@@ -165,6 +165,19 @@ struct SleepReportView: View {
                             .font(.caption)
                             .foregroundStyle(.indigo)
                     }
+
+                    if let wakeAt = record.smartAlarmTriggeredAt {
+                        let timeStr = AppFormatters.time(wakeAt)
+                        let reasonText = record.smartAlarmReason?.displayName ?? "Sanfter Wecker"
+                        let earlyMin: Int = {
+                            guard let target = record.smartAlarmTargetTime else { return 0 }
+                            return max(0, Int(round(target.timeIntervalSince(wakeAt) / 60.0)))
+                        }()
+                        let earlySuffix = earlyMin > 0 ? " · \(earlyMin) Min. vor Ziel" : ""
+                        Label("Geweckt \(timeStr) (\(reasonText)\(earlySuffix))", systemImage: "sun.horizon.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
                 }
 
                 Spacer()

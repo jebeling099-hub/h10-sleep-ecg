@@ -6,9 +6,33 @@ struct SleepView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \SleepSessionRecord.startDate, order: .reverse) private var sessions: [SleepSessionRecord]
 
-    private let engine = AppEngine.shared
+    @Bindable private var engine = AppEngine.shared
     @State private var openedSession: SleepSessionRecord?
     @State private var aiContext: AIAnalysisContext?
+    @State private var showNightstand = false
+
+    private static let alarmTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private var alarmTargetDateBinding: Binding<Date> {
+        Binding(
+            get: {
+                var comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+                comps.hour = engine.smartAlarmConfig.targetHour
+                comps.minute = engine.smartAlarmConfig.targetMinute
+                return Calendar.current.date(from: comps) ?? Date()
+            },
+            set: { newDate in
+                let comps = Calendar.current.dateComponents([.hour, .minute], from: newDate)
+                engine.smartAlarmConfig.targetHour = comps.hour ?? 7
+                engine.smartAlarmConfig.targetMinute = comps.minute ?? 0
+            }
+        )
+    }
 
     var body: some View {
         List {
@@ -70,6 +94,13 @@ struct SleepView: View {
         .sheet(item: $aiContext) { ctx in
             AIAnalysisSheet(context: ctx)
         }
+        .fullScreenCover(isPresented: $showNightstand) {
+            NightstandModeView { finishedID in
+                if let id = finishedID {
+                    openSession(withID: id)
+                }
+            }
+        }
     }
 
     // MARK: - Night Control Card
@@ -123,20 +154,101 @@ struct SleepView: View {
 
                 hintsBox
 
-                Button {
-                    Task {
-                        if let finishedID = await engine.stopNight() {
-                            openSession(withID: finishedID)
+                if engine.isSmartAlarmRinging {
+                    VStack(spacing: 10) {
+                        HStack {
+                            Label("Sanfter Wecker aktiv", systemImage: "alarm.waves.left.and.right.fill")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.orange)
+                            Spacer()
+                            if let reason = engine.smartAlarmTriggerReason {
+                                Text(reason.displayName)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                engine.snoozeSmartAlarm()
+                            } label: {
+                                Label("Schlummern (\(engine.smartAlarmConfig.snoozeMinutes)m)", systemImage: "zzz")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.orange)
+
+                            Button {
+                                Task {
+                                    if let finishedID = await engine.dismissSmartAlarm(stopNightAndAnalyze: true) {
+                                        openSession(withID: finishedID)
+                                    }
+                                }
+                            } label: {
+                                Label("Wach & Auswerten", systemImage: "sun.max.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
                         }
                     }
-                } label: {
-                    Label("Aufwachen", systemImage: "sun.max.fill")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+                    .padding(12)
+                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                } else if engine.isSmartAlarmSnoozing, let until = engine.smartAlarmSnoozeUntil {
+                    HStack(spacing: 8) {
+                        Image(systemName: "zzz")
+                            .foregroundStyle(.orange)
+                        Text("Schlummert bis \(Self.alarmTimeFormatter.string(from: until))\(engine.smartAlarmConfig.smartSnoozeEnabled ? " · Smart-Snooze" : "")")
+                            .font(.caption.weight(.medium))
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                } else if engine.isSmartAlarmArmed, let target = engine.smartAlarmTargetDate {
+                    let winStart = target.addingTimeInterval(-Double(engine.smartAlarmConfig.windowMinutes) * 60.0)
+                    HStack(spacing: 8) {
+                        Image(systemName: "alarm.fill")
+                            .foregroundStyle(.indigo)
+                        Text("Weckfenster: \(Self.alarmTimeFormatter.string(from: winStart)) – \(Self.alarmTimeFormatter.string(from: target))")
+                            .font(.caption.weight(.medium).monospacedDigit())
+                        Spacer()
+                        Text(engine.smartAlarmConfig.sound.displayName)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(10)
+                    .background(Color.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.orange)
+
+                Button {
+                    showNightstand = true
+                } label: {
+                    Label("Nachttisch-Modus öffnen", systemImage: "moon.haze.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.bordered)
+                .tint(.indigo)
+
+                if !engine.isSmartAlarmRinging {
+                    Button {
+                        Task {
+                            if let finishedID = await engine.stopNight() {
+                                openSession(withID: finishedID)
+                            }
+                        }
+                    } label: {
+                        Label("Aufwachen", systemImage: "sun.max.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                }
             } else {
                 HStack {
                     Label("Bereit für die Nacht", systemImage: "moon.stars.fill")
@@ -165,6 +277,8 @@ struct SleepView: View {
                     }
                 }
 
+                smartAlarmSetupCard
+
                 hintsBox
 
                 Button {
@@ -182,6 +296,96 @@ struct SleepView: View {
         }
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: - Smart Alarm Setup Card
+
+    private var smartAlarmSetupCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: $engine.smartAlarmConfig.isEnabled) {
+                Label("Sanfter Wecker (Smart Alarm)", systemImage: "sun.horizon.fill")
+                    .font(.subheadline.weight(.semibold))
+            }
+            .tint(.orange)
+
+            if engine.smartAlarmConfig.isEnabled {
+                Divider()
+
+                HStack {
+                    Text("Späteste Weckzeit")
+                        .font(.subheadline)
+                    Spacer()
+                    DatePicker(
+                        "Weckzeit",
+                        selection: alarmTargetDateBinding,
+                        displayedComponents: .hourAndMinute
+                    )
+                    .labelsHidden()
+                }
+
+                HStack {
+                    Text("Weckfenster")
+                        .font(.subheadline)
+                    Spacer()
+                    Picker("Weckfenster", selection: $engine.smartAlarmConfig.windowMinutes) {
+                        Text("15 Min.").tag(15)
+                        Text("20 Min.").tag(20)
+                        Text("30 Min.").tag(30)
+                        Text("45 Min.").tag(45)
+                    }
+                    .pickerStyle(.menu)
+                }
+
+                HStack {
+                    Text("Weckklang")
+                        .font(.subheadline)
+                    Spacer()
+                    Picker("Klang", selection: $engine.smartAlarmConfig.sound) {
+                        ForEach(SmartAlarmSound.allCases) { sound in
+                            Label(sound.displayName, systemImage: sound.iconName).tag(sound)
+                        }
+                    }
+                    .pickerStyle(.menu)
+
+                    Button {
+                        engine.previewSmartAlarmSound(engine.smartAlarmConfig.sound)
+                    } label: {
+                        Image(systemName: "play.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Klang testen")
+                }
+
+                HStack {
+                    Text("Fade-In")
+                        .font(.subheadline)
+                    Spacer()
+                    Picker("Fade-In", selection: $engine.smartAlarmConfig.fadeInSeconds) {
+                        Text("30 s").tag(30)
+                        Text("60 s").tag(60)
+                        Text("90 s").tag(90)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 180)
+                }
+
+                Toggle("Sonnenaufgang im Nachttisch-Modus", isOn: $engine.smartAlarmConfig.sunriseEnabled)
+                    .font(.caption)
+                    .tint(.orange)
+
+                Toggle("Smart-Snooze (\(engine.smartAlarmConfig.snoozeMinutes) Min. · Puls-Schutz)", isOn: $engine.smartAlarmConfig.smartSnoozeEnabled)
+                    .font(.caption)
+                    .tint(.orange)
+
+                Text("Weckt dich im gewählten Fenster bei Leichtschlaf oder Mikro-Arousal mit langsamem Fade-In. iOS-Backup-Wecker sichert die späteste Zielzeit zusätzlich ab.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var hintsBox: some View {

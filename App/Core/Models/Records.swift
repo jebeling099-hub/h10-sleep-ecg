@@ -76,6 +76,10 @@ final class SleepSessionRecord {
     var subjectiveRecovery: Int?
     /// Comma-separated `SleepContextTag.rawValue` entries for validation anchor.
     var contextTagsRaw: String?
+    /// Smart Alarm metadata (optional for lightweight SwiftData migration).
+    var smartAlarmTriggeredAt: Date?
+    var smartAlarmReasonRaw: String?
+    var smartAlarmTargetTime: Date?
 
     init(id: UUID = UUID(), startDate: Date) {
         self.id = id
@@ -90,6 +94,9 @@ final class SleepSessionRecord {
         self.rawRRData = nil
         self.subjectiveRecovery = nil
         self.contextTagsRaw = nil
+        self.smartAlarmTriggeredAt = nil
+        self.smartAlarmReasonRaw = nil
+        self.smartAlarmTargetTime = nil
     }
 
     var result: SleepAnalysisResult? {
@@ -116,6 +123,10 @@ final class SleepSessionRecord {
             let sorted = newValue.map(\.rawValue).sorted()
             contextTagsRaw = sorted.isEmpty ? nil : sorted.joined(separator: ",")
         }
+    }
+
+    var smartAlarmReason: SmartAlarmTriggerReason? {
+        smartAlarmReasonRaw.flatMap { SmartAlarmTriggerReason(rawValue: $0) }
     }
 }
 

@@ -34,9 +34,30 @@ final class AppEngine {
     private(set) var todayCounts: [RhythmEventType: Int] = [:]
     private(set) var ecgStatusMessage: String?
 
-    // MARK: - Nacht
+    // MARK: - Nacht & Sanfter Wecker
     private(set) var activeSession: SleepSessionRecord?
     private(set) var isFinishingSession: Bool = false
+    private(set) var isSmartAlarmArmed: Bool = false
+    private(set) var smartAlarmTargetDate: Date?
+    private(set) var isSmartAlarmRinging: Bool = false
+    private(set) var isSmartAlarmSnoozing: Bool = false
+    private(set) var smartAlarmSnoozeUntil: Date?
+    private(set) var smartAlarmTriggerReason: SmartAlarmTriggerReason?
+    private(set) var smartAlarmFadeProgress: Double = 0.0
+
+    var smartAlarmConfig: SmartAlarmConfig {
+        didSet {
+            guard smartAlarmConfig != oldValue else { return }
+            persistSmartAlarmConfig(smartAlarmConfig)
+            if activeSession != nil {
+                if smartAlarmConfig.isEnabled {
+                    armSmartAlarm(from: Date())
+                } else {
+                    disarmSmartAlarm()
+                }
+            }
+        }
+    }
 
     // MARK: - Aktivitäts-Modus (kann nicht gleichzeitig mit Schlaf aktiv sein)
     private(set) var activeActivity: ActivitySessionRecord?
@@ -112,10 +133,17 @@ final class AppEngine {
         static let ecgStreamEnabled = "h10.ecgStreamEnabled"
         static let lastRawBattery = "h10.lastRawBattery"
         static let consumedSinceRawMAh = "h10.consumedSinceRawMAh"
+        static let smartAlarmConfig = "h10.smartAlarmConfig"
+        static let smartAlarmTargetTimestamp = "h10.smartAlarmTargetTimestamp"
     }
 
     @ObservationIgnored private let userDefaults: UserDefaults = .standard
     @ObservationIgnored private let alertNotifier = AlertNotifier()
+    @ObservationIgnored private let alarmAudio = SmartAlarmAudioEngine()
+    @ObservationIgnored private let alarmScheduler = SmartAlarmScheduler()
+    @ObservationIgnored private var alarmTimer: Timer?
+    @ObservationIgnored private var alarmRingStartedAt: Date?
+    @ObservationIgnored private var alarmSnoozeStartedAt: Date?
     @ObservationIgnored private var pipeline: AnalysisPipeline!
     @ObservationIgnored private var bleManager: PolarH10Manager!
 
@@ -165,6 +193,7 @@ final class AppEngine {
 
         let loadedConfig = Self.loadConfig(from: .standard)
         self.config = loadedConfig
+        self.smartAlarmConfig = Self.loadSmartAlarmConfig(from: .standard)
         self.alertsEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.alertsEnabled)
         let initialECGEnabled: Bool = UserDefaults.standard.object(forKey: DefaultsKey.ecgStreamEnabled) == nil
             ? true
@@ -282,6 +311,12 @@ final class AppEngine {
 
         pipeline.startNight(discardPriorEpochs: true)
 
+        if smartAlarmConfig.isEnabled {
+            armSmartAlarm(from: now)
+        } else {
+            disarmSmartAlarm()
+        }
+
         Task { [weak self] in
             guard let self = self else { return }
             let started = await self.bleManager.startH10RRRecording(exerciseId: exerciseId)
@@ -294,6 +329,8 @@ final class AppEngine {
         guard let session = activeSession, !isFinishingSession else { return nil }
         isFinishingSession = true
         defer { isFinishingSession = false }
+
+        disarmSmartAlarm()
 
         let sessionID = session.id
         let sessionStartDate = session.startDate
@@ -413,6 +450,190 @@ final class AppEngine {
                 avgRMSSD: res?.avgRMSSD
             )
         }
+    }
+
+    // MARK: - Smart Alarm API
+
+    func previewSmartAlarmSound(_ sound: SmartAlarmSound) {
+        alarmAudio.preview(sound: sound)
+    }
+
+    func stopSmartAlarmPreview() {
+        if !isSmartAlarmRinging {
+            alarmAudio.stop()
+        }
+    }
+
+    func snoozeSmartAlarm() {
+        guard isSmartAlarmRinging else { return }
+        alarmAudio.stop()
+        let now = Date()
+        let duration = TimeInterval(max(1, smartAlarmConfig.snoozeMinutes) * 60)
+        let until = now.addingTimeInterval(duration)
+
+        isSmartAlarmRinging = false
+        isSmartAlarmSnoozing = true
+        alarmSnoozeStartedAt = now
+        smartAlarmSnoozeUntil = until
+        alarmRingStartedAt = nil
+        smartAlarmFadeProgress = 0.0
+
+        alarmScheduler.scheduleBackupAlarms(for: until)
+    }
+
+    func dismissSmartAlarm(stopNightAndAnalyze: Bool) async -> UUID? {
+        disarmSmartAlarm()
+        if stopNightAndAnalyze {
+            return await stopNight()
+        }
+        return nil
+    }
+
+    private func armSmartAlarm(from referenceDate: Date, restoredTarget: Date? = nil) {
+        let target = restoredTarget ?? SmartAlarmEvaluator.nextTargetDate(
+            hour: smartAlarmConfig.targetHour,
+            minute: smartAlarmConfig.targetMinute,
+            from: referenceDate
+        )
+        smartAlarmTargetDate = target
+        isSmartAlarmArmed = true
+        isSmartAlarmRinging = false
+        isSmartAlarmSnoozing = false
+        smartAlarmSnoozeUntil = nil
+        smartAlarmTriggerReason = nil
+        smartAlarmFadeProgress = 0.0
+        alarmRingStartedAt = nil
+        alarmSnoozeStartedAt = nil
+
+        userDefaults.set(target.timeIntervalSince1970, forKey: DefaultsKey.smartAlarmTargetTimestamp)
+        alarmScheduler.scheduleBackupAlarms(for: target)
+
+        alarmTimer?.invalidate()
+        alarmTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.tickSmartAlarm()
+            }
+        }
+    }
+
+    private func disarmSmartAlarm() {
+        alarmTimer?.invalidate()
+        alarmTimer = nil
+        alarmAudio.stop()
+        alarmScheduler.cancelBackupAlarms()
+        isSmartAlarmArmed = false
+        isSmartAlarmRinging = false
+        isSmartAlarmSnoozing = false
+        smartAlarmSnoozeUntil = nil
+        smartAlarmTargetDate = nil
+        smartAlarmFadeProgress = 0.0
+        alarmRingStartedAt = nil
+        alarmSnoozeStartedAt = nil
+        userDefaults.removeObject(forKey: DefaultsKey.smartAlarmTargetTimestamp)
+    }
+
+    private func tickSmartAlarm() {
+        guard activeSession != nil, isSmartAlarmArmed else { return }
+        let now = Date()
+
+        if isSmartAlarmRinging {
+            let fadeSec = Double(max(5, smartAlarmConfig.fadeInSeconds))
+            let elapsed = now.timeIntervalSince(alarmRingStartedAt ?? now)
+            smartAlarmFadeProgress = min(1.0, max(0.05, elapsed / fadeSec))
+            return
+        }
+
+        if isSmartAlarmSnoozing, let snoozeStart = alarmSnoozeStartedAt {
+            let snoozeDur = Double(max(1, smartAlarmConfig.snoozeMinutes) * 60)
+            let medHR = currentNightMedianHR()
+            let currentHRDouble = heartRate.map { Double($0) }
+            let elapsed = now.timeIntervalSince(snoozeStart)
+
+            if smartAlarmConfig.smartSnoozeEnabled {
+                if SmartAlarmEvaluator.shouldEndSnoozeEarly(
+                    now: now.timeIntervalSince1970,
+                    snoozeStart: snoozeStart.timeIntervalSince1970,
+                    snoozeDurationSeconds: snoozeDur,
+                    currentHR: currentHRDouble,
+                    nightMedianHR: medHR
+                ) {
+                    let early = elapsed < snoozeDur - 1.0
+                    triggerSmartAlarm(reason: early ? .smartSnoozeRelapse : (smartAlarmTriggerReason ?? .targetTimeFallback))
+                }
+            } else if elapsed >= snoozeDur {
+                triggerSmartAlarm(reason: smartAlarmTriggerReason ?? .targetTimeFallback)
+            }
+            return
+        }
+
+        guard let target = smartAlarmTargetDate else { return }
+
+        // Pre-sunrise warm glow in Nightstand mode during final 3 minutes before target
+        if smartAlarmConfig.sunriseEnabled {
+            let remaining = target.timeIntervalSince(now)
+            if remaining <= 180.0 && remaining > 0 {
+                smartAlarmFadeProgress = max(smartAlarmFadeProgress, min(0.35, (180.0 - remaining) / 180.0 * 0.35))
+            }
+        }
+
+        let decision = SmartAlarmEvaluator.evaluate(
+            now: now.timeIntervalSince1970,
+            targetTime: target.timeIntervalSince1970,
+            windowMinutes: smartAlarmConfig.windowMinutes,
+            recentEpochs: sessionEpochs,
+            nightMedianHR: currentNightMedianHR(),
+            nightMedianRMSSD: currentNightMedianRMSSD()
+        )
+        if decision.shouldTrigger, let reason = decision.reason {
+            triggerSmartAlarm(reason: reason)
+        }
+    }
+
+    private func triggerSmartAlarm(reason: SmartAlarmTriggerReason) {
+        let now = Date()
+        isSmartAlarmRinging = true
+        isSmartAlarmSnoozing = false
+        smartAlarmSnoozeUntil = nil
+        alarmSnoozeStartedAt = nil
+        alarmRingStartedAt = now
+        smartAlarmTriggerReason = reason
+        smartAlarmFadeProgress = max(smartAlarmFadeProgress, 0.08)
+
+        alarmScheduler.cancelBackupAlarms()
+        alarmAudio.startAlarm(sound: smartAlarmConfig.sound, fadeInSeconds: smartAlarmConfig.fadeInSeconds)
+
+        if let session = activeSession, session.smartAlarmTriggeredAt == nil {
+            session.smartAlarmTriggeredAt = now
+            session.smartAlarmReasonRaw = reason.rawValue
+            session.smartAlarmTargetTime = smartAlarmTargetDate
+            try? modelContainer.mainContext.save()
+        }
+    }
+
+    private func currentNightMedianHR() -> Double? {
+        let hrs = sessionEpochs.compactMap(\.meanHR).filter { $0.isFinite && $0 > 30 && $0 < 180 }.sorted()
+        guard !hrs.isEmpty else { return nil }
+        return hrs[hrs.count / 2]
+    }
+
+    private func currentNightMedianRMSSD() -> Double? {
+        let vals = sessionEpochs.compactMap(\.rmssd).filter { $0.isFinite && $0 > 0 && $0 <= 180 }.sorted()
+        guard !vals.isEmpty else { return nil }
+        return vals[vals.count / 2]
+    }
+
+    private func persistSmartAlarmConfig(_ cfg: SmartAlarmConfig) {
+        if let data = try? JSONEncoder().encode(cfg) {
+            userDefaults.set(data, forKey: DefaultsKey.smartAlarmConfig)
+        }
+    }
+
+    private static func loadSmartAlarmConfig(from defaults: UserDefaults) -> SmartAlarmConfig {
+        guard let data = defaults.data(forKey: DefaultsKey.smartAlarmConfig),
+              let decoded = try? JSONDecoder().decode(SmartAlarmConfig.self, from: data) else {
+            return .default
+        }
+        return decoded
     }
 
     // MARK: - Activity Session API
@@ -855,6 +1076,13 @@ final class AppEngine {
         }
         lastEpochPersistDate = Date()
         pipeline.startNight(discardPriorEpochs: false)
+
+        if smartAlarmConfig.isEnabled {
+            let savedTs = userDefaults.double(forKey: DefaultsKey.smartAlarmTargetTimestamp)
+            if savedTs > 0 {
+                armSmartAlarm(from: Date(), restoredTarget: Date(timeIntervalSince1970: savedTs))
+            }
+        }
     }
 
     private func closeStaleUnfinishedActivities() {
