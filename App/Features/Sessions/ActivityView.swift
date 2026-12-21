@@ -322,8 +322,8 @@ struct ActivityView: View {
                                 .font(.subheadline.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(
                                     engine.activeActivityDFAIsStale
-                                        ? .secondary
-                                        : (dfa >= 0.75 ? .green : (dfa >= 0.50 ? .orange : .red))
+                                        ? Color.secondary
+                                        : (dfa >= 0.75 ? Color.green : (dfa >= 0.50 ? Color.orange : Color.red))
                                 )
                         }
                     } else {
