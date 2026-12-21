@@ -34,15 +34,43 @@ public struct SmartAlarmDecision: Sendable, Equatable {
 public enum SmartAlarmEvaluator {
     /// Computes the next upcoming Date for `(hour, minute)` strictly after `now`.
     public static func nextTargetDate(hour: Int, minute: Int, from now: Date, calendar: Calendar = .current) -> Date {
-        var comps = calendar.dateComponents([.year, .month, .day], from: now)
-        comps.hour = hour
-        comps.minute = minute
-        comps.second = 0
-        let todayCandidate = calendar.date(from: comps) ?? now.addingTimeInterval(3600)
-        if todayCandidate.timeIntervalSince(now) > 60.0 {
-            return todayCandidate
+        nextTargetDate(
+            weekdayHour: hour,
+            weekdayMinute: minute,
+            weekendHour: hour,
+            weekendMinute: minute,
+            weekendEnabled: false,
+            from: now,
+            calendar: calendar
+        )
+    }
+
+    /// Computes the next upcoming wake Date, optionally using a separate schedule for Saturday/Sunday mornings.
+    public static func nextTargetDate(
+        weekdayHour: Int,
+        weekdayMinute: Int,
+        weekendHour: Int,
+        weekendMinute: Int,
+        weekendEnabled: Bool,
+        from now: Date,
+        calendar: Calendar = .current
+    ) -> Date {
+        for dayOffset in 0...2 {
+            guard let dayDate = calendar.date(byAdding: .day, value: dayOffset, to: now) else { continue }
+            let wd = calendar.component(.weekday, from: dayDate) // 1 = Sun, 7 = Sat
+            let isWeekend = (wd == 1 || wd == 7)
+            let h = (weekendEnabled && isWeekend) ? weekendHour : weekdayHour
+            let m = (weekendEnabled && isWeekend) ? weekendMinute : weekdayMinute
+
+            var comps = calendar.dateComponents([.year, .month, .day], from: dayDate)
+            comps.hour = h
+            comps.minute = m
+            comps.second = 0
+            if let candidate = calendar.date(from: comps), candidate.timeIntervalSince(now) > 60.0 {
+                return candidate
+            }
         }
-        return calendar.date(byAdding: .day, value: 1, to: todayCandidate) ?? todayCandidate.addingTimeInterval(86_400)
+        return now.addingTimeInterval(8 * 3600)
     }
 
     /// Evaluates whether the smart alarm should trigger right now.
@@ -78,9 +106,22 @@ public enum SmartAlarmEvaluator {
         let latestAct = latest.activity
         let latestHR = latest.meanHR
 
-        // 3. Stage 1: Immediate trigger on clear movement / micro-arousal / HR surge
-        if let act = latestAct, act >= 25.0 {
-            return SmartAlarmDecision(shouldTrigger: true, reason: .microArousal, windowProgress: progress)
+        // 3. Stage 1: Immediate trigger on clear awakening / micro-arousal
+        // Strong movement (>= 40) always triggers; moderate movement (>= 25) requires >= +4 bpm HR lift
+        // early in the window so a harmless single turn in bed does not wake you 28 min early.
+        if let act = latestAct {
+            if act >= 40.0 {
+                return SmartAlarmDecision(shouldTrigger: true, reason: .microArousal, windowProgress: progress)
+            }
+            if act >= 25.0 {
+                let hasHRLift: Bool = {
+                    guard let hr = latestHR, let medHR = nightMedianHR else { return true }
+                    return hr >= medHR + 4.0
+                }()
+                if hasHRLift || progress >= 0.70 {
+                    return SmartAlarmDecision(shouldTrigger: true, reason: .microArousal, windowProgress: progress)
+                }
+            }
         }
         if let hr = latestHR, let medHR = nightMedianHR, hr >= medHR + 8.0 {
             return SmartAlarmDecision(shouldTrigger: true, reason: .microArousal, windowProgress: progress)

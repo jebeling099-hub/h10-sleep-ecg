@@ -1214,11 +1214,20 @@ final class H10AnalysisTests: XCTestCase {
         )
         XCTAssertFalse(decDeep.shouldTrigger)
 
-        // 3. Inside window (06:45) with micro-arousal (movement >= 25) -> immediate trigger
+        // 3a. Harmless single turn in bed (act=30, HR=+1 bpm < +4 bpm) early in window -> must NOT trigger microArousal
+        let earlyTurnTime = target - 25.0 * 60.0
+        let decTurn = SmartAlarmEvaluator.evaluate(
+            now: earlyTurnTime, targetTime: target, windowMinutes: windowMin,
+            recentEpochs: [makeEpoch(endAt: earlyTurnTime, hr: 61.0, act: 30.0)],
+            nightMedianHR: medHR, nightMedianRMSSD: medRMSSD
+        )
+        XCTAssertNotEqual(decTurn.reason, .microArousal, "Moderate turn without +4 bpm HR lift should not trigger immediate microArousal")
+
+        // 3b. Inside window (06:45) with true micro-arousal (movement >= 25 AND HR >= medHR + 4 bpm) -> immediate trigger
         let arousalTime = target - 15.0 * 60.0
         let decArousal = SmartAlarmEvaluator.evaluate(
             now: arousalTime, targetTime: target, windowMinutes: windowMin,
-            recentEpochs: [makeEpoch(endAt: arousalTime, hr: 63.0, act: 32.0)],
+            recentEpochs: [makeEpoch(endAt: arousalTime, hr: 65.0, act: 32.0)],
             nightMedianHR: medHR, nightMedianRMSSD: medRMSSD
         )
         XCTAssertTrue(decArousal.shouldTrigger)

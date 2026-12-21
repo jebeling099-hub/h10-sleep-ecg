@@ -1,12 +1,14 @@
 import Foundation
 import UserNotifications
+import H10Analysis
 
-/// Schedules staggered local iOS backup alarm notifications at the latest target wake time.
-/// Guarantees the user is still woken up on time even if iOS suspends/terminates the app
-/// or the Polar H10 disconnects overnight. Automatically cancelled when the live smart alarm fires.
+/// Schedules staggered local iOS backup alarm notifications at the latest target wake time,
+/// and fires an immediate `timeSensitive` notification when an early smart trigger occurs
+/// while the app is in the background (fallback in case iOS blocks background audio activation).
 @MainActor
 final class SmartAlarmScheduler {
     private static let idPrefix = "h10.smartalarm.backup."
+    private static let immediateID = "h10.smartalarm.immediate"
     private static let backupOffsetsSeconds: [TimeInterval] = [0, 60, 120]
 
     func requestAuthorizationIfNeeded() {
@@ -43,8 +45,26 @@ final class SmartAlarmScheduler {
         }
     }
 
+    /// Fires an immediate time-sensitive notification when the live smart alarm triggers
+    /// while the app is not in the foreground.
+    func fireImmediateWakeNotification(reason: SmartAlarmTriggerReason) {
+        let content = UNMutableNotificationContent()
+        content.title = "Guten Morgen – Sanfter Wecker"
+        content.body = "\(reason.displayName) erkannt. Tippe zum Aufwachen und Auswerten deiner Nacht."
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
+
+        let request = UNNotificationRequest(
+            identifier: Self.immediateID,
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request) { _ in }
+    }
+
     func cancelBackupAlarms() {
-        let ids = Self.backupOffsetsSeconds.indices.map { "\(Self.idPrefix)\($0)" }
+        var ids = Self.backupOffsetsSeconds.indices.map { "\(Self.idPrefix)\($0)" }
+        ids.append(Self.immediateID)
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: ids)
         center.removeDeliveredNotifications(withIdentifiers: ids)

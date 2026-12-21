@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftData
+import UIKit
 import H10Analysis
 
 @MainActor
@@ -44,6 +45,7 @@ final class AppEngine {
     private(set) var smartAlarmSnoozeUntil: Date?
     private(set) var smartAlarmTriggerReason: SmartAlarmTriggerReason?
     private(set) var smartAlarmFadeProgress: Double = 0.0
+    private(set) var isSmartAlarmDemoActive: Bool = false
 
     var smartAlarmConfig: SmartAlarmConfig {
         didSet {
@@ -464,6 +466,40 @@ final class AppEngine {
         }
     }
 
+    /// Runs a fast 8-second demo of sunrise brightness + synthesized fade-in alarm inside Nightstand mode
+    /// without affecting any real sleep session.
+    func startSmartAlarmDemo() {
+        guard activeSession == nil else { return }
+        stopSmartAlarmDemo()
+        isSmartAlarmDemoActive = true
+        isSmartAlarmRinging = true
+        smartAlarmTriggerReason = .lightSleepTransition
+        smartAlarmFadeProgress = 0.02
+        alarmRingStartedAt = Date()
+        alarmAudio.startAlarm(sound: smartAlarmConfig.sound, fadeInSeconds: 8)
+
+        alarmTimer?.invalidate()
+        alarmTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isSmartAlarmDemoActive else { return }
+                let elapsed = Date().timeIntervalSince(self.alarmRingStartedAt ?? Date())
+                self.smartAlarmFadeProgress = min(1.0, max(0.02, elapsed / 8.0))
+            }
+        }
+    }
+
+    func stopSmartAlarmDemo() {
+        guard isSmartAlarmDemoActive else { return }
+        alarmTimer?.invalidate()
+        alarmTimer = nil
+        alarmAudio.stop()
+        isSmartAlarmDemoActive = false
+        isSmartAlarmRinging = false
+        smartAlarmTriggerReason = nil
+        smartAlarmFadeProgress = 0.0
+        alarmRingStartedAt = nil
+    }
+
     func snoozeSmartAlarm() {
         guard isSmartAlarmRinging else { return }
         alarmAudio.stop()
@@ -491,8 +527,11 @@ final class AppEngine {
 
     private func armSmartAlarm(from referenceDate: Date, restoredTarget: Date? = nil) {
         let target = restoredTarget ?? SmartAlarmEvaluator.nextTargetDate(
-            hour: smartAlarmConfig.targetHour,
-            minute: smartAlarmConfig.targetMinute,
+            weekdayHour: smartAlarmConfig.targetHour,
+            weekdayMinute: smartAlarmConfig.targetMinute,
+            weekendHour: smartAlarmConfig.weekendHour,
+            weekendMinute: smartAlarmConfig.weekendMinute,
+            weekendEnabled: smartAlarmConfig.weekendScheduleEnabled,
             from: referenceDate
         )
         smartAlarmTargetDate = target
@@ -601,6 +640,9 @@ final class AppEngine {
 
         alarmScheduler.cancelBackupAlarms()
         alarmAudio.startAlarm(sound: smartAlarmConfig.sound, fadeInSeconds: smartAlarmConfig.fadeInSeconds)
+        if UIApplication.shared.applicationState != .active {
+            alarmScheduler.fireImmediateWakeNotification(reason: reason)
+        }
 
         if let session = activeSession, session.smartAlarmTriggeredAt == nil {
             session.smartAlarmTriggeredAt = now

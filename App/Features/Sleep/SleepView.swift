@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import AVFoundation
 import H10Analysis
 
 struct SleepView: View {
@@ -10,6 +11,7 @@ struct SleepView: View {
     @State private var openedSession: SleepSessionRecord?
     @State private var aiContext: AIAnalysisContext?
     @State private var showNightstand = false
+    @State private var currentOutputVolume: Float = AVAudioSession.sharedInstance().outputVolume
 
     private static let alarmTimeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -30,6 +32,22 @@ struct SleepView: View {
                 let comps = Calendar.current.dateComponents([.hour, .minute], from: newDate)
                 engine.smartAlarmConfig.targetHour = comps.hour ?? 7
                 engine.smartAlarmConfig.targetMinute = comps.minute ?? 0
+            }
+        )
+    }
+
+    private var weekendTargetDateBinding: Binding<Date> {
+        Binding(
+            get: {
+                var comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+                comps.hour = engine.smartAlarmConfig.weekendHour
+                comps.minute = engine.smartAlarmConfig.weekendMinute
+                return Calendar.current.date(from: comps) ?? Date()
+            },
+            set: { newDate in
+                let comps = Calendar.current.dateComponents([.hour, .minute], from: newDate)
+                engine.smartAlarmConfig.weekendHour = comps.hour ?? 8
+                engine.smartAlarmConfig.weekendMinute = comps.minute ?? 30
             }
         )
     }
@@ -100,6 +118,9 @@ struct SleepView: View {
                     openSession(withID: id)
                 }
             }
+        }
+        .onAppear {
+            currentOutputVolume = AVAudioSession.sharedInstance().outputVolume
         }
     }
 
@@ -283,6 +304,9 @@ struct SleepView: View {
 
                 Button {
                     engine.startNight()
+                    if engine.smartAlarmConfig.isEnabled && engine.smartAlarmConfig.autoOpenNightstand {
+                        showNightstand = true
+                    }
                 } label: {
                     Label("Schlaf starten", systemImage: "moon.fill")
                         .font(.headline)
@@ -312,7 +336,7 @@ struct SleepView: View {
                 Divider()
 
                 HStack {
-                    Text("Späteste Weckzeit")
+                    Text(engine.smartAlarmConfig.weekendScheduleEnabled ? "Mo – Fr (spätestens)" : "Späteste Weckzeit")
                         .font(.subheadline)
                     Spacer()
                     DatePicker(
@@ -321,6 +345,50 @@ struct SleepView: View {
                         displayedComponents: .hourAndMinute
                     )
                     .labelsHidden()
+                }
+
+                Toggle("Abweichende Zeit am Wochenende (Sa/So)", isOn: $engine.smartAlarmConfig.weekendScheduleEnabled)
+                    .font(.caption)
+                    .tint(.orange)
+
+                if engine.smartAlarmConfig.weekendScheduleEnabled {
+                    HStack {
+                        Text("Sa – So (spätestens)")
+                            .font(.subheadline)
+                        Spacer()
+                        DatePicker(
+                            "Wochenend-Weckzeit",
+                            selection: weekendTargetDateBinding,
+                            displayedComponents: .hourAndMinute
+                        )
+                        .labelsHidden()
+                    }
+                }
+
+                if currentOutputVolume < 0.30 {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "speaker.slash.fill")
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Medien-Lautstärke sehr niedrig (\(Int((currentOutputVolume * 100).rounded())) %)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.orange)
+                            Text("Stelle die Lautstärke am Gerät höher, damit du den sanften Fade-In-Klang morgens sicher hörst.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button {
+                            currentOutputVolume = AVAudioSession.sharedInstance().outputVolume
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(8)
+                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
                 }
 
                 HStack {
@@ -371,15 +439,46 @@ struct SleepView: View {
                     .frame(maxWidth: 180)
                 }
 
-                Toggle("Sonnenaufgang im Nachttisch-Modus", isOn: $engine.smartAlarmConfig.sunriseEnabled)
+                Toggle("Sonnenaufgang (0 % → 95 % Helligkeit)", isOn: $engine.smartAlarmConfig.sunriseEnabled)
                     .font(.caption)
                     .tint(.orange)
 
-                Toggle("Smart-Snooze (\(engine.smartAlarmConfig.snoozeMinutes) Min. · Puls-Schutz)", isOn: $engine.smartAlarmConfig.smartSnoozeEnabled)
+                Toggle("Nachttisch-Modus beim Schlafstart öffnen", isOn: $engine.smartAlarmConfig.autoOpenNightstand)
                     .font(.caption)
                     .tint(.orange)
 
-                Text("Weckt dich im gewählten Fenster bei Leichtschlaf oder Mikro-Arousal mit langsamem Fade-In. iOS-Backup-Wecker sichert die späteste Zielzeit zusätzlich ab.")
+                Toggle("Smart-Snooze (Puls-Überwachung)", isOn: $engine.smartAlarmConfig.smartSnoozeEnabled)
+                    .font(.caption)
+                    .tint(.orange)
+
+                HStack {
+                    Text("Schlummerdauer")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("Schlummern", selection: $engine.smartAlarmConfig.snoozeMinutes) {
+                        Text("5 Min.").tag(5)
+                        Text("7 Min.").tag(7)
+                        Text("9 Min.").tag(9)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 190)
+                }
+
+                Button {
+                    currentOutputVolume = AVAudioSession.sharedInstance().outputVolume
+                    engine.startSmartAlarmDemo()
+                    showNightstand = true
+                } label: {
+                    Label("Wecker & Sonnenaufgang testen (8 s)", systemImage: "sun.max.trianglebadge.exclamationmark")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.bordered)
+                .tint(.orange)
+
+                Text("Weckt dich im gewählten Fenster bei Leichtschlaf oder Mikro-Arousal (+4 bpm) mit langsamem Fade-In. iOS-Backup-Wecker sichert die Zielzeit zusätzlich ab.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

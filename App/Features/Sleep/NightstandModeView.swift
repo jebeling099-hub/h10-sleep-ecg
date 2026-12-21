@@ -8,6 +8,7 @@ import H10Analysis
 struct NightstandModeView: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable private var engine = AppEngine.shared
+    @State private var originalBrightness: CGFloat?
 
     let onFinishNight: (UUID?) -> Void
 
@@ -47,6 +48,9 @@ struct NightstandModeView: View {
                     Spacer()
 
                     Button {
+                        if engine.isSmartAlarmDemoActive {
+                            engine.stopSmartAlarmDemo()
+                        }
                         dismiss()
                     } label: {
                         Label("Schließen", systemImage: "xmark.circle.fill")
@@ -74,7 +78,33 @@ struct NightstandModeView: View {
                 Spacer()
 
                 // Action controls
-                if engine.isSmartAlarmRinging {
+                if engine.isSmartAlarmDemoActive {
+                    VStack(spacing: 14) {
+                        Label("Wecker-Test (Sonnenaufgang 0 % → 95 %)", systemImage: "sun.max.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(
+                                (isBright ? Color.black.opacity(0.12) : Color.orange.opacity(0.25)),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(isBright ? .black : .orange)
+
+                        Button {
+                            engine.stopSmartAlarmDemo()
+                            dismiss()
+                        } label: {
+                            Label("Test beenden", systemImage: "checkmark.circle.fill")
+                                .font(.title3.bold())
+                                .frame(maxWidth: 420)
+                                .padding(.vertical, 16)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 32)
+                } else if engine.isSmartAlarmRinging {
                     VStack(spacing: 14) {
                         if let reason = engine.smartAlarmTriggerReason {
                             Label(reason.displayName, systemImage: "sun.horizon.fill")
@@ -153,9 +183,31 @@ struct NightstandModeView: View {
         .statusBarHidden(true)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            originalBrightness = UIScreen.main.brightness
+            applyBrightness(for: fade)
+        }
+        .onChange(of: fade) { _, newFade in
+            applyBrightness(for: newFade)
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            if let orig = originalBrightness {
+                UIScreen.main.brightness = orig
+                originalBrightness = nil
+            }
+            if engine.isSmartAlarmDemoActive {
+                engine.stopSmartAlarmDemo()
+            }
+        }
+    }
+
+    private func applyBrightness(for fadeProgress: Double) {
+        if engine.smartAlarmConfig.sunriseEnabled {
+            // 0% brightness overnight (black LCD), ramping smoothly up to 95% on sunrise wake
+            let p = min(1.0, max(0.0, fadeProgress))
+            UIScreen.main.brightness = CGFloat(p * 0.95)
+        } else {
+            UIScreen.main.brightness = 0.0
         }
     }
 

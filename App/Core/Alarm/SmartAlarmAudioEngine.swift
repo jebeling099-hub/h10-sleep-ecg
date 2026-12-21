@@ -29,18 +29,51 @@ struct SmartAlarmConfig: Codable, Equatable, Sendable {
     var isEnabled: Bool = false
     var targetHour: Int = 7
     var targetMinute: Int = 0
+    /// Separate weekend (Sat/Sun) wake schedule.
+    var weekendScheduleEnabled: Bool = false
+    var weekendHour: Int = 8
+    var weekendMinute: Int = 30
     /// Wake window before target time in minutes (15, 20, 30, 45).
     var windowMinutes: Int = 30
     var sound: SmartAlarmSound = .gentleChimes
     /// Fade-in duration in seconds (30, 60, 90).
     var fadeInSeconds: Int = 60
-    /// Gradual warm sunrise glow on screen in nightstand mode.
+    /// Gradual warm sunrise glow + screen brightness ramp (0% -> 95%) in nightstand mode.
     var sunriseEnabled: Bool = true
+    /// Automatically open Nightstand mode when starting sleep.
+    var autoOpenNightstand: Bool = false
     /// Smart snooze monitors H10 HR and wakes early if HR drops back into deep sleep.
     var smartSnoozeEnabled: Bool = true
     var snoozeMinutes: Int = 7
 
     static let `default` = SmartAlarmConfig()
+
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled, targetHour, targetMinute
+        case weekendScheduleEnabled, weekendHour, weekendMinute
+        case windowMinutes, sound, fadeInSeconds
+        case sunriseEnabled, autoOpenNightstand
+        case smartSnoozeEnabled, snoozeMinutes
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+        targetHour = try c.decodeIfPresent(Int.self, forKey: .targetHour) ?? 7
+        targetMinute = try c.decodeIfPresent(Int.self, forKey: .targetMinute) ?? 0
+        weekendScheduleEnabled = try c.decodeIfPresent(Bool.self, forKey: .weekendScheduleEnabled) ?? false
+        weekendHour = try c.decodeIfPresent(Int.self, forKey: .weekendHour) ?? 8
+        weekendMinute = try c.decodeIfPresent(Int.self, forKey: .weekendMinute) ?? 30
+        windowMinutes = try c.decodeIfPresent(Int.self, forKey: .windowMinutes) ?? 30
+        sound = try c.decodeIfPresent(SmartAlarmSound.self, forKey: .sound) ?? .gentleChimes
+        fadeInSeconds = try c.decodeIfPresent(Int.self, forKey: .fadeInSeconds) ?? 60
+        sunriseEnabled = try c.decodeIfPresent(Bool.self, forKey: .sunriseEnabled) ?? true
+        autoOpenNightstand = try c.decodeIfPresent(Bool.self, forKey: .autoOpenNightstand) ?? false
+        smartSnoozeEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartSnoozeEnabled) ?? true
+        snoozeMinutes = try c.decodeIfPresent(Int.self, forKey: .snoozeMinutes) ?? 7
+    }
 }
 
 /// Real-time synthesized gentle alarm audio engine with smooth fade-in and playback category
