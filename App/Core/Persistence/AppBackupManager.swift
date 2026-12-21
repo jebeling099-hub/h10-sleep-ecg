@@ -1,0 +1,341 @@
+import Foundation
+import SwiftData
+import H10Analysis
+
+/// Versioned full-database JSON backup & restore (excludes Keychain secrets/API keys).
+/// Essential for sideloaded installations (Sideloadly / 7-day refresh) so no sleep, activity,
+/// ECG event, shoe, or AI memory history is ever lost.
+struct AppBackupPayload: Codable {
+    let schemaVersion: Int
+    let exportedAt: Date
+    let userAge: Int
+    let useCustomMaxHR: Bool
+    let customMaxHR: Int
+    let useKarvonenZones: Bool
+    let manualRestingHR: Int
+    let aiMemory: [AIMemoryItem]
+    let shoes: [ShoeDTO]
+    let sleepSessions: [SleepDTO]
+    let activities: [ActivityDTO]
+    let rhythmEvents: [RhythmEventDTO]
+    let liveSessions: [LiveSessionDTO]
+
+    struct ShoeDTO: Codable {
+        let id: UUID
+        let name: String
+        let maxKm: Double
+        let initialKm: Double
+        let isDefault: Bool
+    }
+
+    struct SleepDTO: Codable {
+        let id: UUID
+        let startDate: Date
+        let endDate: Date?
+        let score: Int?
+        let totalSleepMinutes: Double
+        let vesCount: Int
+        let svesCount: Int
+        let afibSuspectedMinutes: Double
+        let usedBackupRR: Bool
+        let resultData: Data?
+        let epochsData: Data?
+        let rawRRData: Data?
+        let subjectiveRecovery: Int?
+        let contextTagsRaw: String?
+        let smartAlarmTriggeredAt: Date?
+        let smartAlarmReasonRaw: String?
+        let smartAlarmTargetTime: Date?
+        let savedAIAnalysis: String?
+        let savedAIAnalysisDate: Date?
+    }
+
+    struct ActivityDTO: Codable {
+        let id: UUID
+        let activityTypeRaw: String
+        let startDate: Date
+        let endDate: Date?
+        let durationSeconds: Double
+        let avgHR: Double?
+        let maxHR: Int?
+        let minHR: Int?
+        let avgRMSSD: Double?
+        let vesCount: Int
+        let svesCount: Int
+        let zone1Seconds: Double
+        let zone2Seconds: Double
+        let zone3Seconds: Double
+        let zone4Seconds: Double
+        let zone5Seconds: Double
+        let highFrequencyECG: Bool
+        let gpsEnabled: Bool
+        let distanceMeters: Double
+        let movingSeconds: Double
+        let elevationGainMeters: Double
+        let elevationLossMeters: Double
+        let cardiacDriftPercent: Double?
+        let hrr1MinDrop: Int?
+        let hrr2MinDrop: Int?
+        let avgDFAAlpha1: Double?
+        let avgCadenceSPM: Double?
+        let avgVerticalOscillationCm: Double?
+        let trimpScore: Double?
+        let rpeRating: Int?
+        let shoeName: String?
+        let notes: String?
+        let stravaUploadID: String?
+        let hrSamplesData: Data?
+        let routeData: Data?
+        let lapsData: Data?
+        let savedAIAnalysis: String?
+        let savedAIAnalysisDate: Date?
+    }
+
+    struct RhythmEventDTO: Codable {
+        let id: UUID
+        let typeRaw: String
+        let start: Date
+        let end: Date
+        let heartRate: Double?
+        let detail: String
+        let snippetData: Data?
+        let sessionID: UUID?
+        let sessionKindRaw: String
+        let savedAIAnalysis: String?
+        let savedAIAnalysisDate: Date?
+    }
+
+    struct LiveSessionDTO: Codable {
+        let id: UUID
+        let startDate: Date
+        let endDate: Date?
+        let deviceName: String?
+    }
+}
+
+struct AppBackupRestoreReport {
+    let importedSleeps: Int
+    let importedActivities: Int
+    let importedEvents: Int
+    let importedShoes: Int
+    let importedMemories: Int
+
+    var summaryText: String {
+        "Wiederhergestellt: \(importedSleeps) Nächte, \(importedActivities) Aktivitäten, \(importedEvents) Ereignisse, \(importedShoes) Schuhe, \(importedMemories) KI-Infos."
+    }
+}
+
+@MainActor
+enum AppBackupManager {
+    static func exportBackupFile(context: ModelContext) throws -> URL {
+        let engine = AppEngine.shared
+        let sleeps = (try? context.fetch(FetchDescriptor<SleepSessionRecord>())) ?? []
+        let acts = (try? context.fetch(FetchDescriptor<ActivitySessionRecord>())) ?? []
+        let events = (try? context.fetch(FetchDescriptor<RhythmEventRecord>())) ?? []
+        let lives = (try? context.fetch(FetchDescriptor<LiveSessionRecord>())) ?? []
+        let shoes = (try? context.fetch(FetchDescriptor<ShoeRecord>())) ?? []
+
+        let payload = AppBackupPayload(
+            schemaVersion: 1,
+            exportedAt: Date(),
+            userAge: engine.userAge,
+            useCustomMaxHR: engine.useCustomMaxHR,
+            customMaxHR: engine.customMaxHR,
+            useKarvonenZones: engine.useKarvonenZones,
+            manualRestingHR: engine.manualRestingHR,
+            aiMemory: AIMemoryStore.shared.items,
+            shoes: shoes.map { .init(id: $0.id, name: $0.name, maxKm: $0.maxKm, initialKm: $0.initialKm, isDefault: $0.isDefault) },
+            sleepSessions: sleeps.map {
+                .init(
+                    id: $0.id, startDate: $0.startDate, endDate: $0.endDate,
+                    score: $0.score, totalSleepMinutes: $0.totalSleepMinutes,
+                    vesCount: $0.vesCount, svesCount: $0.svesCount,
+                    afibSuspectedMinutes: $0.afibSuspectedMinutes, usedBackupRR: $0.usedBackupRR,
+                    resultData: $0.resultData, epochsData: $0.epochsData, rawRRData: $0.rawRRData,
+                    subjectiveRecovery: $0.subjectiveRecovery, contextTagsRaw: $0.contextTagsRaw,
+                    smartAlarmTriggeredAt: $0.smartAlarmTriggeredAt, smartAlarmReasonRaw: $0.smartAlarmReasonRaw,
+                    smartAlarmTargetTime: $0.smartAlarmTargetTime,
+                    savedAIAnalysis: $0.savedAIAnalysis, savedAIAnalysisDate: $0.savedAIAnalysisDate
+                )
+            },
+            activities: acts.map {
+                .init(
+                    id: $0.id, activityTypeRaw: $0.activityTypeRaw, startDate: $0.startDate, endDate: $0.endDate,
+                    durationSeconds: $0.durationSeconds, avgHR: $0.avgHR, maxHR: $0.maxHR, minHR: $0.minHR,
+                    avgRMSSD: $0.avgRMSSD, vesCount: $0.vesCount, svesCount: $0.svesCount,
+                    zone1Seconds: $0.zone1Seconds, zone2Seconds: $0.zone2Seconds, zone3Seconds: $0.zone3Seconds,
+                    zone4Seconds: $0.zone4Seconds, zone5Seconds: $0.zone5Seconds,
+                    highFrequencyECG: $0.highFrequencyECG, gpsEnabled: $0.gpsEnabled,
+                    distanceMeters: $0.distanceMeters, movingSeconds: $0.movingSeconds,
+                    elevationGainMeters: $0.elevationGainMeters, elevationLossMeters: $0.elevationLossMeters,
+                    cardiacDriftPercent: $0.cardiacDriftPercent, hrr1MinDrop: $0.hrr1MinDrop, hrr2MinDrop: $0.hrr2MinDrop,
+                    avgDFAAlpha1: $0.avgDFAAlpha1, avgCadenceSPM: $0.avgCadenceSPM,
+                    avgVerticalOscillationCm: $0.avgVerticalOscillationCm,
+                    trimpScore: $0.trimpScore, rpeRating: $0.rpeRating, shoeName: $0.shoeName,
+                    notes: $0.notes, stravaUploadID: $0.stravaUploadID,
+                    hrSamplesData: $0.hrSamplesData, routeData: $0.routeData, lapsData: $0.lapsData,
+                    savedAIAnalysis: $0.savedAIAnalysis, savedAIAnalysisDate: $0.savedAIAnalysisDate
+                )
+            },
+            rhythmEvents: events.map {
+                .init(
+                    id: $0.id, typeRaw: $0.typeRaw, start: $0.start, end: $0.end,
+                    heartRate: $0.heartRate, detail: $0.detail, snippetData: $0.snippetData,
+                    sessionID: $0.sessionID, sessionKindRaw: $0.sessionKindRaw,
+                    savedAIAnalysis: $0.savedAIAnalysis, savedAIAnalysisDate: $0.savedAIAnalysisDate
+                )
+            },
+            liveSessions: lives.map {
+                .init(id: $0.id, startDate: $0.startDate, endDate: $0.endDate, deviceName: $0.deviceName)
+            }
+        )
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(payload)
+
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd_HHmm"
+        let filename = "H10_Backup_\(df.string(from: Date())).json"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+
+    static func importBackup(from data: Data, context: ModelContext) throws -> AppBackupRestoreReport {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let payload = try decoder.decode(AppBackupPayload.self, from: data)
+
+        // Restore profile & zone preferences
+        let engine = AppEngine.shared
+        engine.userAge = payload.userAge
+        engine.useCustomMaxHR = payload.useCustomMaxHR
+        engine.customMaxHR = payload.customMaxHR
+        engine.useKarvonenZones = payload.useKarvonenZones
+        engine.manualRestingHR = payload.manualRestingHR
+
+        // Existing IDs for safe, duplicate-free merge
+        let existingSleepIDs = Set(((try? context.fetch(FetchDescriptor<SleepSessionRecord>())) ?? []).map(\.id))
+        let existingActIDs = Set(((try? context.fetch(FetchDescriptor<ActivitySessionRecord>())) ?? []).map(\.id))
+        let existingEventIDs = Set(((try? context.fetch(FetchDescriptor<RhythmEventRecord>())) ?? []).map(\.id))
+        let existingLiveIDs = Set(((try? context.fetch(FetchDescriptor<LiveSessionRecord>())) ?? []).map(\.id))
+        let existingShoeIDs = Set(((try? context.fetch(FetchDescriptor<ShoeRecord>())) ?? []).map(\.id))
+
+        var impSleeps = 0
+        for s in payload.sleepSessions where !existingSleepIDs.contains(s.id) {
+            let rec = SleepSessionRecord(id: s.id, startDate: s.startDate)
+            rec.endDate = s.endDate
+            rec.score = s.score
+            rec.totalSleepMinutes = s.totalSleepMinutes
+            rec.vesCount = s.vesCount
+            rec.svesCount = s.svesCount
+            rec.afibSuspectedMinutes = s.afibSuspectedMinutes
+            rec.usedBackupRR = s.usedBackupRR
+            rec.resultData = s.resultData
+            rec.epochsData = s.epochsData
+            rec.rawRRData = s.rawRRData
+            rec.subjectiveRecovery = s.subjectiveRecovery
+            rec.contextTagsRaw = s.contextTagsRaw
+            rec.smartAlarmTriggeredAt = s.smartAlarmTriggeredAt
+            rec.smartAlarmReasonRaw = s.smartAlarmReasonRaw
+            rec.smartAlarmTargetTime = s.smartAlarmTargetTime
+            rec.savedAIAnalysis = s.savedAIAnalysis
+            rec.savedAIAnalysisDate = s.savedAIAnalysisDate
+            context.insert(rec)
+            impSleeps += 1
+        }
+
+        var impActs = 0
+        for a in payload.activities where !existingActIDs.contains(a.id) {
+            let type = ActivityType(rawValue: a.activityTypeRaw) ?? .other
+            let rec = ActivitySessionRecord(id: a.id, activityType: type, startDate: a.startDate, highFrequencyECG: a.highFrequencyECG, gpsEnabled: a.gpsEnabled)
+            rec.endDate = a.endDate
+            rec.durationSeconds = a.durationSeconds
+            rec.avgHR = a.avgHR
+            rec.maxHR = a.maxHR
+            rec.minHR = a.minHR
+            rec.avgRMSSD = a.avgRMSSD
+            rec.vesCount = a.vesCount
+            rec.svesCount = a.svesCount
+            rec.zone1Seconds = a.zone1Seconds
+            rec.zone2Seconds = a.zone2Seconds
+            rec.zone3Seconds = a.zone3Seconds
+            rec.zone4Seconds = a.zone4Seconds
+            rec.zone5Seconds = a.zone5Seconds
+            rec.distanceMeters = a.distanceMeters
+            rec.movingSeconds = a.movingSeconds
+            rec.elevationGainMeters = a.elevationGainMeters
+            rec.elevationLossMeters = a.elevationLossMeters
+            rec.cardiacDriftPercent = a.cardiacDriftPercent
+            rec.hrr1MinDrop = a.hrr1MinDrop
+            rec.hrr2MinDrop = a.hrr2MinDrop
+            rec.avgDFAAlpha1 = a.avgDFAAlpha1
+            rec.avgCadenceSPM = a.avgCadenceSPM
+            rec.avgVerticalOscillationCm = a.avgVerticalOscillationCm
+            rec.trimpScore = a.trimpScore
+            rec.rpeRating = a.rpeRating
+            rec.shoeName = a.shoeName
+            rec.notes = a.notes
+            rec.stravaUploadID = a.stravaUploadID
+            rec.hrSamplesData = a.hrSamplesData
+            rec.routeData = a.routeData
+            rec.lapsData = a.lapsData
+            rec.savedAIAnalysis = a.savedAIAnalysis
+            rec.savedAIAnalysisDate = a.savedAIAnalysisDate
+            context.insert(rec)
+            impActs += 1
+        }
+
+        var impEvents = 0
+        for e in payload.rhythmEvents where !existingEventIDs.contains(e.id) {
+            let synthetic = RhythmEvent(
+                id: e.id,
+                type: RhythmEventType(rawValue: e.typeRaw) ?? .ves,
+                start: e.start.timeIntervalSince1970,
+                end: e.end.timeIntervalSince1970,
+                heartRate: e.heartRate,
+                detail: e.detail,
+                snippet: nil
+            )
+            let kind = EventSessionKind(rawValue: e.sessionKindRaw) ?? .live
+            let rec = RhythmEventRecord(event: synthetic, sessionID: e.sessionID, sessionKind: kind)
+            rec.snippetData = e.snippetData
+            rec.savedAIAnalysis = e.savedAIAnalysis
+            rec.savedAIAnalysisDate = e.savedAIAnalysisDate
+            context.insert(rec)
+            impEvents += 1
+        }
+
+        for l in payload.liveSessions where !existingLiveIDs.contains(l.id) {
+            let rec = LiveSessionRecord(id: l.id, startDate: l.startDate, deviceName: l.deviceName)
+            rec.endDate = l.endDate
+            context.insert(rec)
+        }
+
+        var impShoes = 0
+        for sh in payload.shoes where !existingShoeIDs.contains(sh.id) {
+            let rec = ShoeRecord(id: sh.id, name: sh.name, maxKm: sh.maxKm, initialKm: sh.initialKm, isDefault: sh.isDefault)
+            context.insert(rec)
+            impShoes += 1
+        }
+
+        try context.save()
+        engine.refreshMeasuredRestingHR()
+
+        var impMemories = 0
+        for m in payload.aiMemory {
+            if AIMemoryStore.shared.add(m.text, category: m.category) {
+                impMemories += 1
+            }
+        }
+
+        return AppBackupRestoreReport(
+            importedSleeps: impSleeps,
+            importedActivities: impActs,
+            importedEvents: impEvents,
+            importedShoes: impShoes,
+            importedMemories: impMemories
+        )
+    }
+}

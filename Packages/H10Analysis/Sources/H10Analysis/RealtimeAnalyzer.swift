@@ -33,6 +33,7 @@ public final class RealtimeAnalyzer {
     private var arrhythmiaDetector: ArrhythmiaDetector
     private var hrvTracker: HRVTracker
     private var respActivity: RespirationActivityAnalyzer
+    private var runningDynamics: RunningDynamicsAnalyzer
     private var epochAggregator: EpochAggregator
 
     // ~65 s ECG ring buffer and beat history for snippet capture & pause gap verification
@@ -67,6 +68,7 @@ public final class RealtimeAnalyzer {
         self.arrhythmiaDetector = ArrhythmiaDetector(config: config)
         self.hrvTracker = HRVTracker()
         self.respActivity = RespirationActivityAnalyzer(sampleRate: config.accSampleRate)
+        self.runningDynamics = RunningDynamicsAnalyzer(sampleRate: config.accSampleRate)
         self.epochAggregator = EpochAggregator(epochDuration: config.epochSeconds)
 
         let ecgBufCap = max(130, Int(ceil(65.0 * config.ecgSampleRate)))
@@ -165,6 +167,7 @@ public final class RealtimeAnalyzer {
         guard !acc.isEmpty else { return }
         for sample in acc {
             let dev = respActivity.process(sample)
+            runningDynamics.process(sample)
             artifactDetector.updateMovement(mg: respActivity.currentMovementMG, at: sample.t)
             epochAggregator.recordActivity(dev, respirationRate: respActivity.currentRespirationRate, at: sample.t)
         }
@@ -227,6 +230,14 @@ public final class RealtimeAnalyzer {
         respActivity.currentRespirationRate
     }
 
+    public var currentCadenceSPM: Double? {
+        runningDynamics.currentCadenceSPM
+    }
+
+    public var currentVerticalOscillationCm: Double? {
+        runningDynamics.currentVerticalOscillationCm
+    }
+
     /// Conditions currently active (e.g. .afibSuspected, .tachycardia) for live display.
     public var ongoingConditions: Set<RhythmEventType> {
         arrhythmiaDetector.ongoingConditions
@@ -245,6 +256,7 @@ public final class RealtimeAnalyzer {
         arrhythmiaDetector.reset()
         hrvTracker.reset()
         respActivity.reset()
+        runningDynamics.reset()
         epochAggregator.reset()
         ecgBuffer.removeAll()
         emgHP.reset()

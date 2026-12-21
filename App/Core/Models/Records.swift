@@ -171,6 +171,8 @@ final class ActivitySessionRecord {
     var hrr1MinDrop: Int?
     var hrr2MinDrop: Int?
     var avgDFAAlpha1: Double?
+    var avgCadenceSPM: Double?
+    var avgVerticalOscillationCm: Double?
     var trimpScore: Double?
     var rpeRating: Int?
     var shoeName: String?
@@ -213,6 +215,8 @@ final class ActivitySessionRecord {
         self.hrr1MinDrop = nil
         self.hrr2MinDrop = nil
         self.avgDFAAlpha1 = nil
+        self.avgCadenceSPM = nil
+        self.avgVerticalOscillationCm = nil
         self.trimpScore = nil
         self.rpeRating = nil
         self.shoeName = nil

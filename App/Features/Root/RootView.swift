@@ -1,48 +1,58 @@
 import SwiftUI
 
 enum AppTab: Hashable {
+    case sleep
+    case activity
+    case trends
     case live
-    case sessions
     case aiCoach
-    case events
-    case settings
 }
 
 struct RootView: View {
     @AppStorage("hasAcceptedDisclaimer") private var hasAcceptedDisclaimer = false
-    @State private var selectedTab: AppTab = .live
+    @Bindable private var router = AppRouter.shared
 
     var body: some View {
-        TabView(selection: $selectedTab) {
+        TabView(selection: $router.selectedTab) {
+            NavigationStack {
+                SleepView()
+            }
+            .tabItem {
+                Label("Schlaf", systemImage: "moon.stars.fill")
+            }
+            .tag(AppTab.sleep)
+
+            NavigationStack {
+                ActivityView()
+            }
+            .tabItem {
+                Label("Aktivität", systemImage: "figure.run")
+            }
+            .tag(AppTab.activity)
+
+            TrendsHubView()
+                .tabItem {
+                    Label("Trends", systemImage: "chart.xyaxis.line")
+                }
+                .tag(AppTab.trends)
+
             LiveView()
                 .tabItem {
-                    Label("Live", systemImage: "waveform.path.ecg")
+                    Label("Live & EKG", systemImage: "waveform.path.ecg")
                 }
                 .tag(AppTab.live)
-
-            SessionsView()
-                .tabItem {
-                    Label("Sessions", systemImage: "figure.run.circle")
-                }
-                .tag(AppTab.sessions)
 
             AICoachHubView()
                 .tabItem {
                     Label("KI-Coach", systemImage: "sparkles")
                 }
                 .tag(AppTab.aiCoach)
-
-            EventsView()
-                .tabItem {
-                    Label("Ereignisse", systemImage: "list.bullet.clipboard")
-                }
-                .tag(AppTab.events)
-
-            SettingsView()
-                .tabItem {
-                    Label("Einstellungen", systemImage: "gearshape.fill")
-                }
-                .tag(AppTab.settings)
+        }
+        .sheet(isPresented: $router.showSettings) {
+            SettingsView(isPresentedInSheet: true)
+        }
+        .sheet(isPresented: $router.showPowerSheet) {
+            SensorPowerSheet()
         }
         .sheet(isPresented: disclaimerPresentedBinding) {
             DisclaimerSheet {
@@ -71,10 +81,15 @@ private struct DisclaimerSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "heart.text.square.fill")
-                            .font(.system(size: 40))
-                            .foregroundStyle(.red)
+                    HStack(spacing: 14) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(AppTheme.liveGradient)
+                                .frame(width: 54, height: 54)
+                            Image(systemName: "heart.text.square.fill")
+                                .font(.system(size: 30))
+                                .foregroundStyle(.red)
+                        }
                         VStack(alignment: .leading, spacing: 4) {
                             Text("H10 Sleep & ECG")
                                 .font(.title2.bold())
@@ -91,18 +106,19 @@ private struct DisclaimerSheet: View {
                         .font(.body)
                         .foregroundStyle(.primary)
 
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 10) {
                         Label("Polar H10 Brustgurt vor dem Anlegen leicht befeuchten.", systemImage: "drop.fill")
                         Label("Alle Daten bleiben lokal auf diesem Gerät.", systemImage: "lock.shield.fill")
                     }
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .padding()
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .appCard(padding: 14)
                 }
+                .ipadReadableContainer(maxWidth: 620)
                 .padding()
             }
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("Hinweis")
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom) {
@@ -113,7 +129,7 @@ private struct DisclaimerSheet: View {
                         .padding(.vertical, 12)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.red)
+                .tint(.indigo)
                 .padding()
                 .background(.ultraThinMaterial)
             }

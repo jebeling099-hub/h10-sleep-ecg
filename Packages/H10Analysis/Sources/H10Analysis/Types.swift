@@ -320,8 +320,22 @@ public struct ActivityHRSample: Sendable, Codable, Equatable {
     public var hr: Int
     public var rmssd: Double?
     public var dfaAlpha1: Double?
-    public init(t: Timestamp, hr: Int, rmssd: Double? = nil, dfaAlpha1: Double? = nil) {
-        self.t = t; self.hr = hr; self.rmssd = rmssd; self.dfaAlpha1 = dfaAlpha1
+    public var cadenceSPM: Double?
+    public var verticalOscillationCm: Double?
+    public init(
+        t: Timestamp,
+        hr: Int,
+        rmssd: Double? = nil,
+        dfaAlpha1: Double? = nil,
+        cadenceSPM: Double? = nil,
+        verticalOscillationCm: Double? = nil
+    ) {
+        self.t = t
+        self.hr = hr
+        self.rmssd = rmssd
+        self.dfaAlpha1 = dfaAlpha1
+        self.cadenceSPM = cadenceSPM
+        self.verticalOscillationCm = verticalOscillationCm
     }
 }
 
@@ -362,14 +376,38 @@ public enum HeartRateZone: Int, Sendable, Codable, CaseIterable, Identifiable {
         return 208.0 - 0.7 * clampedAge
     }
 
-    public static func zone(forHeartRate hr: Double, maxHR: Double) -> HeartRateZone {
+    public static func zone(forHeartRate hr: Double, maxHR: Double, restingHR: Double? = nil) -> HeartRateZone {
         guard maxHR > 0 else { return .zone1 }
-        let pct = hr / maxHR
+        let pct: Double
+        if let rhr = restingHR, rhr >= 30.0, maxHR > rhr + 30.0 {
+            // Karvonen Heart Rate Reserve (HRR) formula
+            pct = (hr - rhr) / (maxHR - rhr)
+        } else {
+            pct = hr / maxHR
+        }
         if pct < 0.60 { return .zone1 }
         if pct < 0.70 { return .zone2 }
         if pct < 0.80 { return .zone3 }
         if pct < 0.90 { return .zone4 }
         return .zone5
+    }
+
+    public func bpmRange(maxHR: Double, restingHR: Double? = nil) -> ClosedRange<Int> {
+        let lowPct = percentRange.lowerBound
+        let highPct = percentRange.upperBound
+        let low: Double
+        let high: Double
+        if let rhr = restingHR, rhr >= 30.0, maxHR > rhr + 30.0 {
+            let reserve = maxHR - rhr
+            low = rhr + lowPct * reserve
+            high = rhr + highPct * reserve
+        } else {
+            low = lowPct * maxHR
+            high = highPct * maxHR
+        }
+        let loInt = max(30, Int(low.rounded()))
+        let hiInt = max(loInt, Int(high.rounded()))
+        return loInt...hiInt
     }
 }
 

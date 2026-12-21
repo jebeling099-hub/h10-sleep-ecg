@@ -102,8 +102,8 @@ enum GeminiModelStore {
     }
 }
 
-struct AIChatMessage: Identifiable, Equatable, Sendable {
-    enum Role: String, Sendable {
+struct AIChatMessage: Identifiable, Equatable, Codable, Sendable {
+    enum Role: String, Codable, Sendable {
         case user
         case model
     }

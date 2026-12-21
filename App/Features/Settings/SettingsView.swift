@@ -1,15 +1,23 @@
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 import H10Analysis
 
 struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
     @Query(sort: \ShoeRecord.name) private var shoes: [ShoeRecord]
     @Query private var allActivities: [ActivitySessionRecord]
+
+    var isPresentedInSheet: Bool = false
 
     @Bindable private var engine = AppEngine.shared
     @State private var showForgetAlert = false
     @State private var showPowerSheet = false
+    @State private var backupExportURL: URL?
+    @State private var showBackupImporter = false
+    @State private var backupStatusMessage: String?
+    @State private var backupStatusIsError = false
 
     // Strava API Settings (Keychain-backed)
     @State private var stravaClientIDInput: String = StravaAPIClient.shared.clientID ?? ""
@@ -60,10 +68,11 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 deviceSection
+                backupSection
+                profileSection
                 aiSection
                 stravaSection
                 shoesSection
-                profileSection
                 strictnessSection
                 thresholdsSection
                 notificationsSection
@@ -77,10 +86,26 @@ struct SettingsView: View {
                 isStravaConnected = StravaAPIClient.shared.isConnected
                 stravaAthlete = StravaAPIClient.shared.athleteName
                 stravaAutoUpload = StravaAPIClient.shared.autoUploadEnabled
+                engine.refreshMeasuredRestingHR()
             }
             .navigationTitle("Einstellungen")
+            .toolbar {
+                if isPresentedInSheet {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Fertig") { dismiss() }
+                            .fontWeight(.semibold)
+                    }
+                }
+            }
             .sheet(isPresented: $showPowerSheet) {
                 SensorPowerSheet()
+            }
+            .fileImporter(
+                isPresented: $showBackupImporter,
+                allowedContentTypes: [.json],
+                allowsMultipleSelection: false
+            ) { result in
+                handleBackupImport(result)
             }
             .alert("Gerät vergessen?", isPresented: $showForgetAlert) {
                 Button("Abbrechen", role: .cancel) {}
@@ -181,6 +206,71 @@ struct SettingsView: View {
                     showForgetAlert = true
                 }
             }
+        }
+    }
+
+    // MARK: - Backup & Restore Section (Datensicherheit & Alltag)
+
+    private var backupSection: some View {
+        Section {
+            if let url = backupExportURL {
+                ShareLink(item: url) {
+                    Label("Backup-Datei jetzt speichern / teilen", systemImage: "square.and.arrow.up.fill")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.indigo)
+                }
+            }
+
+            Button {
+                do {
+                    let url = try AppBackupManager.exportBackupFile(context: modelContext)
+                    backupExportURL = url
+                    backupStatusIsError = false
+                    backupStatusMessage = "Backup erstellt (\(url.lastPathComponent)). Tippe oben auf „Backup-Datei jetzt speichern / teilen“, um es z. B. in iCloud Drive abzulegen."
+                } catch {
+                    backupStatusIsError = true
+                    backupStatusMessage = "Backup-Fehler: \(error.localizedDescription)"
+                }
+            } label: {
+                Label("Vollständiges Backup erstellen (JSON)", systemImage: "externaldrive.badge.plus")
+            }
+
+            Button {
+                showBackupImporter = true
+            } label: {
+                Label("Backup wiederherstellen (Import)", systemImage: "arrow.down.doc")
+            }
+
+            if let msg = backupStatusMessage {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(backupStatusIsError ? .red : .green)
+            }
+        } header: {
+            Text("Datensicherheit & Backup")
+        } footer: {
+            Text("Sichert alle Nächte, Aktivitäten, EKG-Ereignisse, Laufschuhe, Profileinstellungen und dein KI-Gedächtnis in einer Datei – ideal bei Sideloadly/Gerätewechsel. API-Keys werden aus Sicherheitsgründen nie exportiert.")
+        }
+    }
+
+    private func handleBackupImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case let .success(urls):
+            guard let url = urls.first else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                let report = try AppBackupManager.importBackup(from: data, context: modelContext)
+                backupStatusIsError = false
+                backupStatusMessage = report.summaryText
+            } catch {
+                backupStatusIsError = true
+                backupStatusMessage = "Wiederherstellung fehlgeschlagen: \(error.localizedDescription)"
+            }
+        case let .failure(error):
+            backupStatusIsError = true
+            backupStatusMessage = "Dateiauswahl fehlgeschlagen: \(error.localizedDescription)"
         }
     }
 
@@ -508,7 +598,7 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Profile & Age Section
+    // MARK: - Profile, Max HR & Karvonen Zones Section
 
     private var profileSection: some View {
         Section {
@@ -537,20 +627,38 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Toggle("Karvonen-Zonen (mit Ruhepuls)", isOn: $engine.useKarvonenZones)
+                .tint(.orange)
+
+            if engine.useKarvonenZones {
+                HStack {
+                    Text("Aktiver Ruhepuls")
+                    Spacer()
+                    let src = engine.measuredNocturnalRestingHR != nil ? "14-T-Nacht-Median" : "Manuell"
+                    Text("\(Int(engine.effectiveRestingHR.rounded())) bpm (\(src))")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                if engine.measuredNocturnalRestingHR == nil {
+                    Stepper("Manueller Ruhepuls: \(engine.manualRestingHR) bpm", value: $engine.manualRestingHR, in: 35...100)
+                }
+            }
+
             VStack(alignment: .leading, spacing: 6) {
-                Text("Resultierende Herzfrequenzzonen")
+                Text("Resultierende Herzfrequenzzonen (\(engine.zoneMethodLabel))")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 let maxHR = engine.estimatedMaxHR
+                let zoneRHR = engine.zoneRestingHR
                 ForEach(HeartRateZone.allCases) { zone in
-                    let low = Int((zone.percentRange.lowerBound * maxHR).rounded())
-                    let high = Int((zone.percentRange.upperBound * maxHR).rounded())
+                    let range = zone.bpmRange(maxHR: maxHR, restingHR: zoneRHR)
                     HStack {
                         Text(zone.displayName)
                             .font(.caption)
                             .foregroundStyle(zone.color)
                         Spacer()
-                        Text("\(low)–\(high) bpm")
+                        Text("\(range.lowerBound)–\(range.upperBound) bpm")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -573,9 +681,9 @@ struct SettingsView: View {
                     .foregroundStyle(.green)
             }
         } header: {
-            Text("Profil, Alter & Max-HF")
+            Text("Profil, Max-HF & Trainingszonen")
         } footer: {
-            Text("Deine maximale Herzfrequenz steuert live alle 5 Trainingszonen, den Edwards-TRIMP-Belastungswert, die Kartenfärbung und den KI-Coach. Ohne eigene Eingabe gilt die Tanaka-Formel (208 − 0,7 × Alter = \(Int(engine.tanakaMaxHR.rounded())) bpm).")
+            Text("Mit aktivierten Karvonen-Zonen werden deine 5 Zonen über die Herzfrequenzreserve (Max-HF minus nächtlicher Ruhepuls) berechnet. Ohne eigene Max-HF gilt Tanaka (\(Int(engine.tanakaMaxHR.rounded())) bpm).")
         }
     }
 

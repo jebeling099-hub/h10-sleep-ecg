@@ -97,6 +97,7 @@ struct ActivityReportView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
             }
+            .ipadReadableContainer()
             .padding()
         }
         .background(Color(.systemGroupedBackground))
@@ -148,7 +149,11 @@ struct ActivityReportView: View {
     }
 
     private var hasEnduranceMetrics: Bool {
-        record.cardiacDriftPercent != nil || record.hrr1MinDrop != nil || record.avgDFAAlpha1 != nil || record.trimpScore != nil
+        record.cardiacDriftPercent != nil
+            || record.hrr1MinDrop != nil
+            || record.avgDFAAlpha1 != nil
+            || record.trimpScore != nil
+            || record.avgCadenceSPM != nil
     }
 
     // MARK: - Header & AI CTA
@@ -499,10 +504,25 @@ struct ActivityReportView: View {
                         color: .orange
                     )
                 }
+                if let cad = record.avgCadenceSPM {
+                    statTile(
+                        title: "Ø Kadenz (H10)",
+                        value: "\(Int(cad.rounded())) spm",
+                        icon: "figure.run",
+                        color: .indigo
+                    )
+                }
+                if let bounce = record.avgVerticalOscillationCm {
+                    statTile(
+                        title: "Ø Bounce (Vert.)",
+                        value: String(format: "%.1f cm", bounce).replacingOccurrences(of: ".", with: ","),
+                        icon: "arrow.up.and.down",
+                        color: .purple
+                    )
+                }
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     private func statTile(title: String, value: String, icon: String, color: Color) -> some View {
@@ -560,6 +580,10 @@ struct ActivityReportView: View {
         let dfaPoints: [MetricPoint] = decodedSamples.enumerated().compactMap { idx, s in
             guard let d = s.dfaAlpha1, d.isFinite, d > 0.1, d <= 2.5 else { return nil }
             return MetricPoint(id: idx, date: Date(timeIntervalSince1970: s.t), value: d)
+        }
+        let cadencePoints: [MetricPoint] = decodedSamples.enumerated().compactMap { idx, s in
+            guard let c = s.cadenceSPM, c.isFinite, c >= 85.0, c <= 230.0 else { return nil }
+            return MetricPoint(id: idx, date: Date(timeIntervalSince1970: s.t), value: c)
         }
 
         return VStack(alignment: .leading, spacing: 16) {
@@ -622,9 +646,30 @@ struct ActivityReportView: View {
                     .frame(height: 140)
                 }
             }
+
+            if cadencePoints.count >= 2 {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Laufdynamik: Kadenz-Verlauf (spm)")
+                            .font(.headline)
+                        Spacer()
+                        Text("H10 25-Hz-ACC")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Chart(cadencePoints) { pt in
+                        LineMark(x: .value("Zeit", pt.date), y: .value("Kadenz", pt.value))
+                            .foregroundStyle(.orange)
+                            .lineStyle(StrokeStyle(lineWidth: 1.8))
+                    }
+                    .chartYScale(domain: 110...210)
+                    .chartXSelection(value: $scrubbedDate)
+                    .frame(height: 120)
+                }
+            }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     // MARK: - Elevation & Speed Curve (with Map Scrubbing)

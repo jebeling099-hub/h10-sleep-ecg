@@ -115,8 +115,7 @@ struct ReadinessCardView: View {
                     }
                 }
             }
-            .padding()
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+            .appCard(accent: color)
         }
     }
 

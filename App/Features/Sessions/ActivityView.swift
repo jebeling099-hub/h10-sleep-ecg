@@ -62,6 +62,11 @@ struct ActivityView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .navigationTitle("Aktivität")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            AppToolbarUtilities()
+        }
         .navigationDestination(item: $openedActivity) { record in
             ActivityReportView(record: record)
         }
@@ -196,8 +201,7 @@ struct ActivityView: View {
                 setupWorkoutContent
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appHeroCard(gradient: AppTheme.activityGradient, accent: .orange)
     }
 
     private func liveWorkoutContent(_ active: ActivitySessionRecord) -> some View {
@@ -361,6 +365,19 @@ struct ActivityView: View {
                 }
             }
 
+            if active.activityType == .running || active.activityType == .walking {
+                HStack(spacing: 12) {
+                    liveMetricTile(
+                        title: "Kadenz (H10-ACC)",
+                        value: engine.cadenceSPM.map { "\(Int($0.rounded())) spm" } ?? "–"
+                    )
+                    liveMetricTile(
+                        title: "Bounce (Oszillation)",
+                        value: engine.verticalOscillationCm.map { String(format: "%.1f cm", $0).replacingOccurrences(of: ".", with: ",") } ?? "–"
+                    )
+                }
+            }
+
             liveZoneBars
 
             HStack(spacing: 12) {
@@ -408,7 +425,7 @@ struct ActivityView: View {
                 Label("Aktivität starten", systemImage: "figure.run")
                     .font(.headline)
                 Spacer()
-                Text("Max-HF \(Int(engine.estimatedMaxHR.rounded())) bpm")
+                Text("Max-HF \(Int(engine.estimatedMaxHR.rounded())) · \(engine.useKarvonenZones ? "Karvonen" : "%Max")")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }

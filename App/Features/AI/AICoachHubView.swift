@@ -3,12 +3,50 @@ import SwiftData
 import UIKit
 import H10Analysis
 
-enum AICoachTarget: Equatable {
+enum AICoachTarget: Equatable, Codable {
     case holisticOverview
     case multiNightTrend
     case sleep(UUID)
     case activity(UUID)
     case rhythmEvent(UUID)
+    case compareActivities(UUID, UUID)
+    case compareSleeps(UUID, UUID)
+}
+
+private struct PersistedAICoachChat: Codable {
+    let target: AICoachTarget
+    let messages: [AIChatMessage]
+    let savedFactsByMessageID: [String: [String]]
+}
+
+private enum AICoachChatStore {
+    private static let key = "h10.aiCoachPersistedChat.v1"
+
+    static func save(target: AICoachTarget, messages: [AIChatMessage], savedFacts: [UUID: [String]]) {
+        let stringMap = Dictionary(uniqueKeysWithValues: savedFacts.map { ($0.key.uuidString, $0.value) })
+        let payload = PersistedAICoachChat(target: target, messages: messages, savedFactsByMessageID: stringMap)
+        if let data = try? JSONEncoder().encode(payload) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    static func load() -> (target: AICoachTarget, messages: [AIChatMessage], savedFacts: [UUID: [String]])? {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let decoded = try? JSONDecoder().decode(PersistedAICoachChat.self, from: data) else {
+            return nil
+        }
+        var uuidMap: [UUID: [String]] = [:]
+        for (k, v) in decoded.savedFactsByMessageID {
+            if let id = UUID(uuidString: k) {
+                uuidMap[id] = v
+            }
+        }
+        return (decoded.target, decoded.messages, uuidMap)
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
 }
 
 struct AICoachHubView: View {
@@ -33,6 +71,7 @@ struct AICoachHubView: View {
     @State private var usedModelID: String = GeminiModelStore.selectedModelID
     @State private var usedFallback: Bool = false
     @State private var copiedMessageID: UUID?
+    @State private var didRestorePersistedChat: Bool = false
 
     @State private var showDataPicker: Bool = false
     @State private var showMemorySheet: Bool = false
@@ -58,28 +97,32 @@ struct AICoachHubView: View {
             .navigationTitle("KI-Coach")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                AppToolbarUtilities()
                 if hasAPIKey {
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        Button {
-                            showMemorySheet = true
-                        } label: {
-                            Label("Gedächtnis (\(memoryStore.items.count))", systemImage: "brain.head.profile")
-                        }
-
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             resetConversation(startAnalysis: false)
                         } label: {
-                            Label("Neuer Chat", systemImage: "arrow.counterclockwise")
+                            Image(systemName: "square.and.pencil")
                         }
                         .disabled(isLoading)
+                        .accessibilityLabel("Neuer Chat")
                     }
                 }
             }
             .onAppear {
                 hasAPIKey = KeychainHelper.hasGeminiAPIKey
                 usedModelID = GeminiModelStore.selectedModelID
-                if activeContext == nil {
-                    rebuildContextForCurrentTarget(loadSaved: true)
+                if !didRestorePersistedChat {
+                    didRestorePersistedChat = true
+                    if let restored = AICoachChatStore.load(), !restored.messages.isEmpty {
+                        selectedTarget = restored.target
+                        rebuildContextForCurrentTarget(loadSaved: false)
+                        messages = restored.messages
+                        newlySavedFactsByMessage = restored.savedFacts
+                    } else {
+                        rebuildContextForCurrentTarget(loadSaved: true)
+                    }
                 }
             }
             .sheet(isPresented: $showDataPicker) {
@@ -92,6 +135,7 @@ struct AICoachHubView: View {
                     selectedTarget = newTarget
                     showDataPicker = false
                     rebuildContextForCurrentTarget(loadSaved: true)
+                    persistChatState()
                 }
             }
             .sheet(isPresented: $showMemorySheet) {
@@ -100,7 +144,7 @@ struct AICoachHubView: View {
         }
     }
 
-    // MARK: - Main Workspace (Centered Max-Width for iPad)
+    // MARK: - Main Workspace
 
     private var coachWorkspaceView: some View {
         VStack(spacing: 0) {
@@ -136,15 +180,14 @@ struct AICoachHubView: View {
                             quickPromptsSection(ctx.quickQuestions)
                         }
 
-                        Text("Ganzheitliche KI-Einordnung (Fitness, Schlaf & Gedächtnis) — kein Ersatz für ärztliche Diagnostik.")
+                        Text("Ganzheitliche KI-Einordnung (Fitness, Schlaf, Trends & Gedächtnis) — Chat wird lokal gespeichert · kein Medizinprodukt.")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .padding(.top, 4)
                             .id("bottom-anchor")
                     }
-                    .frame(maxWidth: 780)
-                    .frame(maxWidth: .infinity)
+                    .ipadReadableContainer(maxWidth: 780)
                     .padding()
                 }
                 .onChange(of: messages.count) { _, _ in
@@ -172,7 +215,7 @@ struct AICoachHubView: View {
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(
                             LinearGradient(
                                 colors: [Color.indigo, Color.purple],
@@ -198,15 +241,14 @@ struct AICoachHubView: View {
                 Spacer(minLength: 8)
             }
 
-            // Context pills (Holistic + Memory + Model)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    contextPill(icon: "figure.run", text: "\(completedActivities.count) Aktivitäten", color: .orange)
-                    contextPill(icon: "moon.zzz.fill", text: "\(completedSleeps.count) Nächte", color: .indigo)
-                    contextPill(icon: "brain.head.profile", text: "\(memoryStore.items.count) gemerkt", color: .teal)
-                    contextPill(
-                        icon: "cpu",
+                    AppBadgePill(text: "\(completedActivities.count) Aktivitäten", icon: "figure.run", color: .orange)
+                    AppBadgePill(text: "\(completedSleeps.count) Nächte", icon: "moon.zzz.fill", color: .indigo)
+                    AppBadgePill(text: "\(memoryStore.items.count) gemerkt", icon: "brain.head.profile", color: .teal)
+                    AppBadgePill(
                         text: GeminiModelStore.displayName(for: usedModelID) + (usedFallback ? " (Fallback)" : ""),
+                        icon: "cpu",
                         color: .secondary
                     )
                 }
@@ -216,9 +258,9 @@ struct AICoachHubView: View {
                 Image(uiImage: uiImg)
                     .resizable()
                     .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 10)
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
                     )
             }
@@ -227,7 +269,7 @@ struct AICoachHubView: View {
                 Button {
                     showDataPicker = true
                 } label: {
-                    Label("Daten wählen", systemImage: "doc.text.magnifyingglass")
+                    Label("Daten / Vergleich wählen", systemImage: "doc.text.magnifyingglass")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
@@ -238,7 +280,7 @@ struct AICoachHubView: View {
                 Button {
                     showMemorySheet = true
                 } label: {
-                    Label("Gedächtnis", systemImage: "brain")
+                    Label("Gedächtnis (\(memoryStore.items.count))", systemImage: "brain")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
@@ -247,36 +289,16 @@ struct AICoachHubView: View {
                 .tint(.teal)
             }
         }
-        .padding(16)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18)
-                .stroke(Color.indigo.opacity(0.2), lineWidth: 1)
-        )
-    }
-
-    private func contextPill(icon: String, text: String, color: Color) -> some View {
-        Label(text, systemImage: icon)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(color.opacity(0.12), in: Capsule())
+        .appHeroCard(gradient: AppTheme.coachGradient, accent: .indigo)
     }
 
     // MARK: - Empty Start Card
 
     private var emptyStartCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles")
-                    .font(.title3)
-                    .foregroundStyle(.indigo)
-                Text("Bereit zur Analyse")
-                    .font(.headline)
-            }
+            AppSectionHeader(title: "Bereit zur Analyse", icon: "sparkles", color: .indigo)
 
-            Text("Gemini berücksichtigt automatisch deine letzten 14 Tage Schlaf & Training, deine aktive Max-HF (\(Int(engine.estimatedMaxHR.rounded())) bpm) sowie dein gespeichertes KI-Gedächtnis. Du kannst die Analyse starten oder direkt unten eine eigene Frage stellen.")
+            Text("Gemini berücksichtigt automatisch deine letzten 14 Tage Schlaf & Training (inkl. CTL/ATL/ACWR), deine aktive Max-HF (\(Int(engine.estimatedMaxHR.rounded())) bpm, \(engine.zoneMethodLabel)) sowie dein KI-Gedächtnis. Du kannst auch zwei Sessions direkt vergleichen.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
@@ -291,14 +313,12 @@ struct AICoachHubView: View {
             .buttonStyle(.borderedProminent)
             .tint(.indigo)
         }
-        .padding(16)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+        .appCard()
     }
 
     // MARK: - Messages
 
     private var visibleMessages: [AIChatMessage] {
-        // Hide only the auto-generated initial analysis prompt if it equals activeContext?.initialPrompt
         guard let first = messages.first,
               first.role == .user,
               first.text == activeContext?.initialPrompt else {
@@ -345,11 +365,11 @@ struct AICoachHubView: View {
                 isUser
                     ? AnyShapeStyle(LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
                     : AnyShapeStyle(Color(.secondarySystemGroupedBackground)),
-                in: RoundedRectangle(cornerRadius: 16)
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16)
-                    .stroke(isUser ? Color.clear : Color.secondary.opacity(0.16), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(isUser ? Color.clear : Color.primary.opacity(0.06), lineWidth: 1)
             )
             .foregroundStyle(isUser ? .white : .primary)
 
@@ -376,7 +396,7 @@ struct AICoachHubView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Color.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var loadingCard: some View {
@@ -392,8 +412,7 @@ struct AICoachHubView: View {
             }
             Spacer()
         }
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard(padding: 14)
     }
 
     private func errorCard(_ err: String) -> some View {
@@ -413,7 +432,7 @@ struct AICoachHubView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func quickPromptsSection(_ prompts: [String]) -> some View {
@@ -449,7 +468,7 @@ struct AICoachHubView: View {
                 .lineLimit(1...4)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .disabled(isLoading)
 
             Button {
@@ -464,8 +483,7 @@ struct AICoachHubView: View {
             }
             .disabled(!canSend)
         }
-        .frame(maxWidth: 780)
-        .frame(maxWidth: .infinity)
+        .ipadReadableContainer(maxWidth: 780)
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background(Color(.systemBackground))
@@ -482,7 +500,7 @@ struct AICoachHubView: View {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 14) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 14)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .fill(LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
                             .frame(width: 54, height: 54)
                         Image(systemName: "sparkles")
@@ -498,7 +516,7 @@ struct AICoachHubView: View {
                     }
                 }
 
-                Text("Analysiere Schlafberichte, Aktivitäten und EKG-Ereignisse zentral an einem Ort – immer im Kontext deiner gesamten Fitness, deines Schlafs und deines persönlichen KI-Gedächtnisses.")
+                Text("Analysiere Schlafberichte, Aktivitäten, 2-Session-Vergleiche und EKG-Ereignisse zentral an einem Ort – immer im Kontext deiner gesamten Fitness, deines Schlafs und deines persönlichen KI-Gedächtnisses.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
 
@@ -519,7 +537,7 @@ struct AICoachHubView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .padding(12)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
                 Button {
@@ -540,13 +558,12 @@ struct AICoachHubView: View {
                 .tint(.indigo)
                 .disabled(inlineAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .frame(maxWidth: 640)
-            .frame(maxWidth: .infinity)
+            .ipadReadableContainer(maxWidth: 640)
             .padding(20)
         }
     }
 
-    // MARK: - Context Building & Networking
+    // MARK: - Context Building & Persistence
 
     private func buildCurrentHolisticBlock() -> String {
         AIContextBuilder.buildHolisticSnapshot(
@@ -554,7 +571,7 @@ struct AICoachHubView: View {
             activities: completedActivities,
             userAge: engine.userAge,
             maxHR: engine.estimatedMaxHR,
-            maxHRSourceLabel: engine.maxHRSourceLabel,
+            maxHRSourceLabel: "\(engine.maxHRSourceLabel), \(engine.zoneMethodLabel)",
             memoryPromptBlock: memoryStore.formattedForPrompt()
         )
     }
@@ -622,6 +639,37 @@ struct AICoachHubView: View {
                 rebuildContextForCurrentTarget(loadSaved: false)
                 return
             }
+        case let .compareActivities(idA, idB):
+            if let a = completedActivities.first(where: { $0.id == idA }),
+               let b = completedActivities.first(where: { $0.id == idB }) {
+                ctx = AIContextBuilder.forActivityComparison(
+                    first: a,
+                    second: b,
+                    userAge: engine.userAge,
+                    maxHR: engine.estimatedMaxHR,
+                    maxHRSourceLabel: engine.maxHRSourceLabel,
+                    holisticContext: holistic
+                )
+            } else {
+                selectedTarget = .holisticOverview
+                rebuildContextForCurrentTarget(loadSaved: false)
+                return
+            }
+        case let .compareSleeps(idA, idB):
+            if let a = completedSleeps.first(where: { $0.id == idA }),
+               let b = completedSleeps.first(where: { $0.id == idB }) {
+                ctx = AIContextBuilder.forSleepComparison(
+                    first: a,
+                    second: b,
+                    allSessions: completedSleeps,
+                    userAge: engine.userAge,
+                    holisticContext: holistic
+                )
+            } else {
+                selectedTarget = .holisticOverview
+                rebuildContextForCurrentTarget(loadSaved: false)
+                return
+            }
         }
 
         activeContext = ctx
@@ -638,7 +686,20 @@ struct AICoachHubView: View {
         }
     }
 
+    private func persistChatState() {
+        if messages.isEmpty {
+            AICoachChatStore.clear()
+        } else {
+            AICoachChatStore.save(
+                target: selectedTarget,
+                messages: messages,
+                savedFacts: newlySavedFactsByMessage
+            )
+        }
+    }
+
     private func resetConversation(startAnalysis: Bool) {
+        AICoachChatStore.clear()
         rebuildContextForCurrentTarget(loadSaved: false)
         if startAnalysis {
             Task { await runInitialAnalysis() }
@@ -657,6 +718,7 @@ struct AICoachHubView: View {
             rebuildContextForCurrentTarget(loadSaved: false)
         }
         messages.append(AIChatMessage(role: .user, text: text))
+        persistChatState()
         Task { await performSend(persistAsRecordAnalysis: false) }
     }
 
@@ -666,13 +728,7 @@ struct AICoachHubView: View {
 
     private func performSend(persistAsRecordAnalysis: Bool) async {
         guard let ctx = activeContext else { return }
-        // Refresh holistic context with latest memory before each call
-        let freshSummary: String
-        if selectedTarget == .holisticOverview {
-            freshSummary = buildCurrentHolisticBlock()
-        } else {
-            freshSummary = ctx.dataSummary
-        }
+        let freshSummary: String = (selectedTarget == .holisticOverview) ? buildCurrentHolisticBlock() : ctx.dataSummary
 
         isLoading = true
         errorMessage = nil
@@ -707,6 +763,7 @@ struct AICoachHubView: View {
             if persistAsRecordAnalysis {
                 saveAnalysisToSelectedRecord(msg.text)
             }
+            persistChatState()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -733,7 +790,7 @@ struct AICoachHubView: View {
                 rec.savedAIAnalysisDate = Date()
                 try? modelContext.save()
             }
-        case .holisticOverview, .multiNightTrend:
+        case .holisticOverview, .multiNightTrend, .compareActivities, .compareSleeps:
             break
         }
     }
@@ -755,7 +812,7 @@ struct AICoachHubView: View {
     private func targetDisplayInfo(for target: AICoachTarget) -> (icon: String, title: String, subtitle: String) {
         switch target {
         case .holisticOverview:
-            return ("sparkles", "Gesamt-Überblick", "Fitness, Schlaf & KI-Gedächtnis kombiniert")
+            return ("sparkles", "Gesamt-Überblick", "Fitness, Schlaf, Trends & KI-Gedächtnis kombiniert")
         case .multiNightTrend:
             return ("chart.line.uptrend.xyaxis", "Mehr-Tage-Schlaftrend", "Letzte \(min(30, completedSleeps.count)) Nächte im Gesamtkontext")
         case let .sleep(id):
@@ -777,6 +834,16 @@ struct AICoachHubView: View {
                 return ("waveform.path.ecg", e.type?.displayName ?? "EKG-Ereignis", "\(AppFormatters.shortDateTime(e.start)) · inkl. EKG-Bild & Gesamtkontext")
             }
             return ("waveform.path.ecg", "EKG-Ereignis", "")
+        case let .compareActivities(idA, idB):
+            let a = completedActivities.first(where: { $0.id == idA })
+            let b = completedActivities.first(where: { $0.id == idB })
+            let sub = "\(a?.activityType.displayName ?? "A") vs. \(b?.activityType.displayName ?? "B") · Direktvergleich"
+            return ("arrow.left.arrow.right", "2 Aktivitäten vergleichen", sub)
+        case let .compareSleeps(idA, idB):
+            let a = completedSleeps.first(where: { $0.id == idA })
+            let b = completedSleeps.first(where: { $0.id == idB })
+            let sub = "\(a.map { AppFormatters.nightRowDate($0.startDate) } ?? "A") vs. \(b.map { AppFormatters.nightRowDate($0.startDate) } ?? "B")"
+            return ("arrow.left.arrow.right", "2 Nächte vergleichen", sub)
         }
     }
 
@@ -793,7 +860,19 @@ struct AICoachHubView: View {
     }
 }
 
-// MARK: - Data Picker Sheet
+// MARK: - Data & Comparison Picker Sheet
+
+private enum PickerMode: String, CaseIterable, Identifiable {
+    case single = "Einzelanalyse"
+    case compare = "2 Sessions vergleichen"
+    var id: String { rawValue }
+}
+
+private enum CompareDomain: String, CaseIterable, Identifiable {
+    case activities = "Aktivitäten"
+    case sleeps = "Nächte"
+    var id: String { rawValue }
+}
 
 private struct AIDataPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -804,101 +883,30 @@ private struct AIDataPickerSheet: View {
     let events: [RhythmEventRecord]
     let onSelect: (AICoachTarget) -> Void
 
+    @State private var mode: PickerMode = .single
+    @State private var compareDomain: CompareDomain = .activities
+    @State private var compareFirstID: UUID?
+    @State private var compareSecondID: UUID?
+
     var body: some View {
         NavigationStack {
-            List {
-                Section("Überblick & Trends") {
-                    pickerRow(
-                        icon: "sparkles",
-                        color: .indigo,
-                        title: "Gesamt-Überblick (Fitness & Schlaf)",
-                        subtitle: "Analysiert die letzten 14 Tage Training, Schlaf & dein Gedächtnis",
-                        isSelected: selectedTarget == .holisticOverview
-                    ) {
-                        onSelect(.holisticOverview)
-                    }
-
-                    if !sleeps.isEmpty {
-                        pickerRow(
-                            icon: "chart.line.uptrend.xyaxis",
-                            color: .purple,
-                            title: "Mehr-Tage-Schlaftrend (7–30 Nächte)",
-                            subtitle: "Vergleicht \(min(30, sleeps.count)) Nächte inkl. HRV, Ruhepuls & Check-in",
-                            isSelected: selectedTarget == .multiNightTrend
-                        ) {
-                            onSelect(.multiNightTrend)
-                        }
+            VStack(spacing: 0) {
+                Picker("Modus", selection: $mode) {
+                    ForEach(PickerMode.allCases) { m in
+                        Text(m.rawValue).tag(m)
                     }
                 }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .padding(.vertical, 10)
 
-                Section("Aktivitäten (\(activities.count))") {
-                    if activities.isEmpty {
-                        Text("Noch keine abgeschlossenen Aktivitäten vorhanden.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(activities.prefix(25)) { act in
-                            let kmStr = act.distanceMeters >= 50
-                                ? String(format: "%.2f km · ", act.distanceMeters / 1000.0).replacingOccurrences(of: ".", with: ",")
-                                : ""
-                            let trimpStr = act.trimpScore.map { " · TRIMP \(Int($0.rounded()))" } ?? ""
-                            pickerRow(
-                                icon: act.activityType.iconName,
-                                color: .orange,
-                                title: "\(act.activityType.displayName) · \(AppFormatters.shortDateTime(act.startDate))",
-                                subtitle: "\(kmStr)\(AppFormatters.timer(seconds: act.durationSeconds))\(trimpStr)",
-                                isSelected: selectedTarget == .activity(act.id)
-                            ) {
-                                onSelect(.activity(act.id))
-                            }
-                        }
-                    }
-                }
-
-                Section("Schlafberichte (\(sleeps.count))") {
-                    if sleeps.isEmpty {
-                        Text("Noch keine abgeschlossenen Nächte vorhanden.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(sleeps.prefix(25)) { sleep in
-                            let scoreStr = sleep.score.map { "Score \($0)" } ?? "–"
-                            let rhrStr = sleep.result?.restingHR.map { " · RHR \(Int($0.rounded())) bpm" } ?? ""
-                            pickerRow(
-                                icon: "moon.zzz.fill",
-                                color: .indigo,
-                                title: AppFormatters.nightRowDate(sleep.startDate),
-                                subtitle: "\(scoreStr) · \(AppFormatters.duration(minutes: sleep.totalSleepMinutes))\(rhrStr)",
-                                isSelected: selectedTarget == .sleep(sleep.id)
-                            ) {
-                                onSelect(.sleep(sleep.id))
-                            }
-                        }
-                    }
-                }
-
-                Section("Herzrhythmus-Ereignisse (\(events.count))") {
-                    if events.isEmpty {
-                        Text("Keine Rhythmus-Ereignisse gespeichert.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(events) { ev in
-                            let hasImg = ev.snippetData != nil ? " · EKG-Bild" : ""
-                            pickerRow(
-                                icon: ev.type?.iconName ?? "waveform.path.ecg",
-                                color: ev.type?.color ?? .red,
-                                title: "\(ev.type?.displayName ?? ev.typeRaw) · \(AppFormatters.shortDateTime(ev.start))",
-                                subtitle: "\(ev.sessionKind.displayName)\(hasImg)",
-                                isSelected: selectedTarget == .rhythmEvent(ev.id)
-                            ) {
-                                onSelect(.rhythmEvent(ev.id))
-                            }
-                        }
-                    }
+                if mode == .single {
+                    singlePickerList
+                } else {
+                    comparePickerList
                 }
             }
-            .listStyle(.insetGrouped)
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("Daten zur Analyse wählen")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -909,21 +917,248 @@ private struct AIDataPickerSheet: View {
         }
     }
 
-    private func pickerRow(
-        icon: String,
-        color: Color,
-        title: String,
-        subtitle: String,
-        isSelected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
+    private var singlePickerList: some View {
+        List {
+            Section("Überblick & Trends") {
+                pickerRow(
+                    icon: "sparkles",
+                    color: .indigo,
+                    title: "Gesamt-Überblick (Fitness & Schlaf)",
+                    subtitle: "Letzte 14 Tage Training, Schlaf, CTL/ATL & Gedächtnis",
+                    isSelected: selectedTarget == .holisticOverview
+                ) {
+                    onSelect(.holisticOverview)
+                }
+
+                if !sleeps.isEmpty {
+                    pickerRow(
+                        icon: "chart.line.uptrend.xyaxis",
+                        color: .purple,
+                        title: "Mehr-Tage-Schlaftrend (7–30 Nächte)",
+                        subtitle: "Vergleicht \(min(30, sleeps.count)) Nächte inkl. HRV, Ruhepuls & Check-in",
+                        isSelected: selectedTarget == .multiNightTrend
+                    ) {
+                        onSelect(.multiNightTrend)
+                    }
+                }
+            }
+
+            Section("Aktivitäten (\(activities.count))") {
+                if activities.isEmpty {
+                    Text("Noch keine abgeschlossenen Aktivitäten vorhanden.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(activities.prefix(25)) { act in
+                        let kmStr = act.distanceMeters >= 50
+                            ? String(format: "%.2f km · ", act.distanceMeters / 1000.0).replacingOccurrences(of: ".", with: ",")
+                            : ""
+                        let trimpStr = act.trimpScore.map { " · TRIMP \(Int($0.rounded()))" } ?? ""
+                        pickerRow(
+                            icon: act.activityType.iconName,
+                            color: .orange,
+                            title: "\(act.activityType.displayName) · \(AppFormatters.shortDateTime(act.startDate))",
+                            subtitle: "\(kmStr)\(AppFormatters.timer(seconds: act.durationSeconds))\(trimpStr)",
+                            isSelected: selectedTarget == .activity(act.id)
+                        ) {
+                            onSelect(.activity(act.id))
+                        }
+                    }
+                }
+            }
+
+            Section("Schlafberichte (\(sleeps.count))") {
+                if sleeps.isEmpty {
+                    Text("Noch keine abgeschlossenen Nächte vorhanden.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(sleeps.prefix(25)) { sleep in
+                        let scoreStr = sleep.score.map { "Score \($0)" } ?? "–"
+                        let rhrStr = sleep.result?.restingHR.map { " · RHR \(Int($0.rounded())) bpm" } ?? ""
+                        pickerRow(
+                            icon: "moon.zzz.fill",
+                            color: .indigo,
+                            title: AppFormatters.nightRowDate(sleep.startDate),
+                            subtitle: "\(scoreStr) · \(AppFormatters.duration(minutes: sleep.totalSleepMinutes))\(rhrStr)",
+                            isSelected: selectedTarget == .sleep(sleep.id)
+                        ) {
+                            onSelect(.sleep(sleep.id))
+                        }
+                    }
+                }
+            }
+
+            Section("Herzrhythmus-Ereignisse (\(events.count))") {
+                if events.isEmpty {
+                    Text("Keine Rhythmus-Ereignisse gespeichert.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(events) { ev in
+                        let hasImg = ev.snippetData != nil ? " · EKG-Bild" : ""
+                        pickerRow(
+                            icon: ev.type?.iconName ?? "waveform.path.ecg",
+                            color: ev.type?.color ?? .red,
+                            title: "\(ev.type?.displayName ?? ev.typeRaw) · \(AppFormatters.shortDateTime(ev.start))",
+                            subtitle: "\(ev.sessionKind.displayName)\(hasImg)",
+                            isSelected: selectedTarget == .rhythmEvent(ev.id)
+                        ) {
+                            onSelect(.rhythmEvent(ev.id))
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+    }
+
+    private var comparePickerList: some View {
+        VStack(spacing: 0) {
+            Picker("Bereich", selection: $compareDomain) {
+                ForEach(CompareDomain.allCases) { d in
+                    Text(d.rawValue).tag(d)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+            .onChange(of: compareDomain) { _, _ in
+                compareFirstID = nil
+                compareSecondID = nil
+            }
+
+            List {
+                Section("Tippe genau 2 Einträge an (A & B)") {
+                    if compareDomain == .activities {
+                        if activities.count < 2 {
+                            Text("Für einen Vergleich werden mindestens 2 abgeschlossene Aktivitäten benötigt.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(activities.prefix(25)) { act in
+                                let badge = compareBadge(for: act.id)
+                                let kmStr = act.distanceMeters >= 50
+                                    ? String(format: "%.2f km · ", act.distanceMeters / 1000.0).replacingOccurrences(of: ".", with: ",")
+                                    : ""
+                                compareRow(
+                                    icon: act.activityType.iconName,
+                                    color: .orange,
+                                    title: "\(act.activityType.displayName) · \(AppFormatters.shortDateTime(act.startDate))",
+                                    subtitle: "\(kmStr)\(AppFormatters.timer(seconds: act.durationSeconds))",
+                                    badge: badge
+                                ) {
+                                    toggleCompareSelection(act.id)
+                                }
+                            }
+                        }
+                    } else {
+                        if sleeps.count < 2 {
+                            Text("Für einen Vergleich werden mindestens 2 abgeschlossene Nächte benötigt.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(sleeps.prefix(25)) { sleep in
+                                let badge = compareBadge(for: sleep.id)
+                                let scoreStr = sleep.score.map { "Score \($0)" } ?? "–"
+                                compareRow(
+                                    icon: "moon.zzz.fill",
+                                    color: .indigo,
+                                    title: AppFormatters.nightRowDate(sleep.startDate),
+                                    subtitle: "\(scoreStr) · \(AppFormatters.duration(minutes: sleep.totalSleepMinutes))",
+                                    badge: badge
+                                ) {
+                                    toggleCompareSelection(sleep.id)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+
+            if let idA = compareFirstID, let idB = compareSecondID {
+                Button {
+                    if compareDomain == .activities {
+                        onSelect(.compareActivities(idA, idB))
+                    } else {
+                        onSelect(.compareSleeps(idA, idB))
+                    }
+                } label: {
+                    Label("Vergleich (A vs. B) übernehmen", systemImage: "arrow.left.arrow.right")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.indigo)
+                .padding()
+                .background(.ultraThinMaterial)
+            }
+        }
+    }
+
+    private func compareBadge(for id: UUID) -> String? {
+        if compareFirstID == id { return "A" }
+        if compareSecondID == id { return "B" }
+        return nil
+    }
+
+    private func toggleCompareSelection(_ id: UUID) {
+        if compareFirstID == id {
+            compareFirstID = compareSecondID
+            compareSecondID = nil
+        } else if compareSecondID == id {
+            compareSecondID = nil
+        } else if compareFirstID == nil {
+            compareFirstID = id
+        } else if compareSecondID == nil {
+            compareSecondID = id
+        } else {
+            compareFirstID = compareSecondID
+            compareSecondID = id
+        }
+    }
+
+    private func compareRow(icon: String, color: Color, title: String, subtitle: String, badge: String?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: icon)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(color)
                     .frame(width: 34, height: 34)
-                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let b = badge {
+                    Text(b)
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .frame(width: 28, height: 28)
+                        .background(b == "A" ? Color.indigo : Color.purple, in: Circle())
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func pickerRow(icon: String, color: Color, title: String, subtitle: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(color)
+                    .frame(width: 34, height: 34)
+                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)

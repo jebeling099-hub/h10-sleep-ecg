@@ -28,6 +28,8 @@ final class AppEngine {
     private(set) var hrv: HRVMetrics?
     private(set) var signalQuality: SignalQuality = .noContact
     private(set) var respirationRate: Double?
+    private(set) var cadenceSPM: Double?
+    private(set) var verticalOscillationCm: Double?
     private(set) var rrHistory: [RRInterval] = []
     private(set) var recentBeats: [Beat] = []
     private(set) var ongoingConditions: Set<RhythmEventType> = []
@@ -146,6 +148,40 @@ final class AppEngine {
         useCustomMaxHR ? "Persönlich" : "Tanaka-Formel"
     }
 
+    var useKarvonenZones: Bool {
+        didSet {
+            guard useKarvonenZones != oldValue else { return }
+            userDefaults.set(useKarvonenZones, forKey: DefaultsKey.useKarvonenZones)
+        }
+    }
+
+    var manualRestingHR: Int {
+        didSet {
+            let clamped = min(100, max(35, manualRestingHR))
+            if manualRestingHR != clamped {
+                manualRestingHR = clamped
+                return
+            }
+            guard manualRestingHR != oldValue else { return }
+            userDefaults.set(manualRestingHR, forKey: DefaultsKey.manualRestingHR)
+        }
+    }
+
+    private(set) var measuredNocturnalRestingHR: Double?
+
+    var effectiveRestingHR: Double {
+        measuredNocturnalRestingHR ?? Double(manualRestingHR)
+    }
+
+    /// Passed to `HeartRateZone.zone(...)` and `bpmRange(...)`; `nil` when classic %MaxHR mode is selected.
+    var zoneRestingHR: Double? {
+        useKarvonenZones ? effectiveRestingHR : nil
+    }
+
+    var zoneMethodLabel: String {
+        useKarvonenZones ? "Karvonen (HF-Reserve)" : "% der Max-HF"
+    }
+
     // MARK: - Einstellungen (persisted in UserDefaults)
     var config: AnalyzerConfig {
         didSet {
@@ -188,6 +224,8 @@ final class AppEngine {
         static let userAge = "h10.userAge"
         static let useCustomMaxHR = "h10.useCustomMaxHR"
         static let customMaxHR = "h10.customMaxHR"
+        static let useKarvonenZones = "h10.useKarvonenZones"
+        static let manualRestingHR = "h10.manualRestingHR"
         static let ecgStreamEnabled = "h10.ecgStreamEnabled"
         static let lastRawBattery = "h10.lastRawBattery"
         static let consumedSinceRawMAh = "h10.consumedSinceRawMAh"
@@ -225,6 +263,10 @@ final class AppEngine {
     @ObservationIgnored private var activityRMSSDCount: Int = 0
     @ObservationIgnored private var activityDFASum: Double = 0
     @ObservationIgnored private var activityDFACount: Int = 0
+    @ObservationIgnored private var activityCadenceSum: Double = 0
+    @ObservationIgnored private var activityCadenceCount: Int = 0
+    @ObservationIgnored private var activityBounceSum: Double = 0
+    @ObservationIgnored private var activityBounceCount: Int = 0
     @ObservationIgnored private var lastDFAComputeDate: Date = .distantPast
     @ObservationIgnored private var lastValidDFADate: Date = .distantPast
     @ObservationIgnored private var activityVoiceCoachEnabled: Bool = false
@@ -282,6 +324,9 @@ final class AppEngine {
         let defaultMaxHR = Int(HeartRateZone.estimatedMaxHR(age: min(90, max(15, savedAge))).rounded())
         let savedCustomMaxHR = UserDefaults.standard.object(forKey: DefaultsKey.customMaxHR) as? Int ?? defaultMaxHR
         self.customMaxHR = min(230, max(120, savedCustomMaxHR))
+        self.useKarvonenZones = UserDefaults.standard.bool(forKey: DefaultsKey.useKarvonenZones)
+        let savedManualRHR = UserDefaults.standard.object(forKey: DefaultsKey.manualRestingHR) as? Int ?? 58
+        self.manualRestingHR = min(100, max(35, savedManualRHR))
         self.deviceId = UserDefaults.standard.string(forKey: DefaultsKey.deviceId)
         self.deviceName = UserDefaults.standard.string(forKey: DefaultsKey.deviceName)
         self.activeExerciseId = UserDefaults.standard.string(forKey: DefaultsKey.activeExerciseId)
@@ -333,6 +378,7 @@ final class AppEngine {
         ))
 
         loadTodayCounts()
+        refreshMeasuredRestingHR()
         restoreUnfinishedSessionIfNeeded()
         closeStaleUnfinishedActivities()
         setupLocationCallbacks()
@@ -469,6 +515,7 @@ final class AppEngine {
         session.usedBackupRR = usedBackup
 
         try? modelContainer.mainContext.save()
+        refreshMeasuredRestingHR()
 
         activeSession = nil
         sessionEpochs = []
@@ -819,6 +866,10 @@ final class AppEngine {
         activityRMSSDCount = 0
         activityDFASum = 0
         activityDFACount = 0
+        activityCadenceSum = 0
+        activityCadenceCount = 0
+        activityBounceSum = 0
+        activityBounceCount = 0
         lastDFAComputeDate = .distantPast
         lastValidDFADate = .distantPast
         activityVoiceCoachEnabled = voiceCoachEnabled
@@ -921,6 +972,8 @@ final class AppEngine {
             zone1Sec: z1, zone2Sec: z2, zone3Sec: z3, zone4Sec: z4, zone5Sec: z5
         )
         let avgDFA = activityDFACount > 0 ? (activityDFASum / Double(activityDFACount)) : nil
+        let avgCad = activityCadenceCount > 0 ? (activityCadenceSum / Double(activityCadenceCount)) : nil
+        let avgBounce = activityBounceCount > 0 ? (activityBounceSum / Double(activityBounceCount)) : nil
 
         activity.endDate = now
         activity.durationSeconds = duration
@@ -930,6 +983,8 @@ final class AppEngine {
         activity.elevationLossMeters = activeActivityElevationLoss
         activity.cardiacDriftPercent = drift
         activity.avgDFAAlpha1 = avgDFA
+        activity.avgCadenceSPM = avgCad
+        activity.avgVerticalOscillationCm = avgBounce
         activity.trimpScore = trimp
         activity.avgHR = activeActivityAvgHR
         activity.maxHR = activeActivityMaxHR
@@ -1135,7 +1190,8 @@ final class AppEngine {
         guard let breakdown = WorkoutAnalytics.recomputeZonesAndTRIMP(
             samples: samples,
             totalDurationSeconds: record.durationSeconds,
-            maxHR: estimatedMaxHR
+            maxHR: estimatedMaxHR,
+            restingHR: zoneRestingHR
         ) else {
             return false
         }
@@ -1160,6 +1216,25 @@ final class AppEngine {
             }
         }
         return updated
+    }
+
+    func refreshMeasuredRestingHR() {
+        var desc = FetchDescriptor<SleepSessionRecord>(
+            sortBy: [SortDescriptor(\.startDate, order: .reverse)]
+        )
+        desc.fetchLimit = 20
+        guard let recent = try? modelContainer.mainContext.fetch(desc) else { return }
+        let rhrs = recent
+            .filter { $0.endDate != nil && $0.totalSleepMinutes >= 180.0 }
+            .prefix(14)
+            .compactMap { $0.result?.restingHR }
+            .filter { $0.isFinite && $0 >= 32.0 && $0 <= 105.0 }
+            .sorted()
+        guard !rhrs.isEmpty else {
+            measuredNocturnalRestingHR = nil
+            return
+        }
+        measuredNocturnalRestingHR = rhrs[rhrs.count / 2]
     }
 
     // MARK: - Strava Upload
@@ -1206,6 +1281,7 @@ final class AppEngine {
             guard let self = self, self.activeActivity != nil else { return }
             var pt = update.point
             pt.hr = self.heartRate
+            pt.cadence = self.cadenceSPM
             pt.dfaAlpha1 = self.activeActivityCurrentDFAAlpha1
 
             self.activeActivityDistanceMeters = update.totalDistanceMeters
@@ -1307,7 +1383,7 @@ final class AppEngine {
             activeActivityMaxHR = max(activeActivityMaxHR ?? hr, hr)
             activeActivityMinHR = min(activeActivityMinHR ?? hr, hr)
 
-            let zone = HeartRateZone.zone(forHeartRate: Double(hr), maxHR: estimatedMaxHR)
+            let zone = HeartRateZone.zone(forHeartRate: Double(hr), maxHR: estimatedMaxHR, restingHR: zoneRestingHR)
             activeActivityZone = zone
             if !activeActivityIsAutoPaused {
                 activeActivityZoneSeconds[zone, default: 0] += 1.0
@@ -1322,14 +1398,29 @@ final class AppEngine {
                 activityRMSSDCount += 1
             }
 
+            if !activeActivityIsAutoPaused,
+               (activity.activityType == .running || activity.activityType == .walking) {
+                if let cad = cadenceSPM, cad.isFinite, cad >= 88 && cad <= 225 {
+                    activityCadenceSum += cad
+                    activityCadenceCount += 1
+                }
+                if let bounce = verticalOscillationCm, bounce.isFinite, bounce >= 2 && bounce <= 18 {
+                    activityBounceSum += bounce
+                    activityBounceCount += 1
+                }
+            }
+
             if now.timeIntervalSince(lastActivitySampleDate) >= 3.0 {
                 if activityHRSamples.count < maxActivityHRSamples {
+                    let isFootActivity = (activity.activityType == .running || activity.activityType == .walking)
                     activityHRSamples.append(
                         ActivityHRSample(
                             t: now.timeIntervalSince1970,
                             hr: hr,
                             rmssd: hrv?.rmssd60,
-                            dfaAlpha1: activeActivityCurrentDFAAlpha1
+                            dfaAlpha1: activeActivityCurrentDFAAlpha1,
+                            cadenceSPM: isFootActivity ? cadenceSPM : nil,
+                            verticalOscillationCm: isFootActivity ? verticalOscillationCm : nil
                         )
                     )
                 }
@@ -1452,6 +1543,8 @@ final class AppEngine {
         hrv = snapshot.hrv
         signalQuality = snapshot.signalQuality
         respirationRate = snapshot.respirationRate
+        cadenceSPM = snapshot.cadenceSPM
+        verticalOscillationCm = snapshot.verticalOscillationCm
         ongoingConditions = snapshot.ongoingConditions
 
         if hrrStartDate != nil {
@@ -1550,6 +1643,8 @@ final class AppEngine {
             heartRate = nil
             signalQuality = .noContact
             respirationRate = nil
+            cadenceSPM = nil
+            verticalOscillationCm = nil
             ongoingConditions = []
             ecgStatusMessage = nil
             isECGStreamActuallyActive = false

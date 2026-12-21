@@ -30,17 +30,21 @@ struct LiveView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: 18) {
                     headerCard
-                    ReadinessCardView()
                     bannersSection
                     ecgSection
-                    todayCountsCard
                     HRVPanelView(hrv: engine.hrv, rrHistory: engine.rrHistory)
+                    todayCountsCard
                 }
+                .ipadReadableContainer()
                 .padding()
             }
-            .navigationTitle("Live")
+            .navigationTitle("Live & EKG")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                AppToolbarUtilities()
+            }
             .background(Color(.systemGroupedBackground))
             .sheet(isPresented: $showPowerSheet) {
                 SensorPowerSheet()
@@ -129,8 +133,7 @@ struct LiveView: View {
                 .tint(.red)
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appHeroCard(gradient: AppTheme.liveGradient, accent: .red)
     }
 
     private var powerStatusPill: some View {
@@ -451,8 +454,7 @@ struct LiveView: View {
                 .font(.caption)
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
         .onChange(of: engine.isECGStreamEnabled) { _, newValue in
             if !newValue {
                 isPaused = false
@@ -536,21 +538,27 @@ struct LiveView: View {
         }
     }
 
-    // MARK: - Today's Counts
+    // MARK: - Subordinate Rhythm Events Card (with link to full archive)
 
     private var todayCountsCard: some View {
         let nonZeroTypes = RhythmEventType.allCases.filter { (engine.todayCounts[$0] ?? 0) > 0 }
 
-        return VStack(alignment: .leading, spacing: 10) {
-            Text("Heute erkannte Ereignisse")
-                .font(.headline)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                AppSectionHeader(
+                    title: "Herzrhythmus-Ereignisse",
+                    icon: "list.bullet.clipboard",
+                    color: .red,
+                    subtitle: "Heute erkannte Hinweise & Sitzungs-Archiv"
+                )
+            }
 
             if nonZeroTypes.isEmpty {
                 Text("Heute bisher keine Auffälligkeiten registriert.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 125), spacing: 10)], spacing: 10) {
                     ForEach(nonZeroTypes, id: \.self) { type in
                         HStack(spacing: 6) {
                             Image(systemName: type.iconName)
@@ -565,13 +573,28 @@ struct LiveView: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 }
             }
+
+            NavigationLink {
+                EventsView(embedded: true)
+            } label: {
+                HStack {
+                    Label("Alle Rhythmus-Ereignisse & EKG-Streifen öffnen", systemImage: "waveform.path.ecg")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 }

@@ -295,18 +295,19 @@ public enum WorkoutAnalytics {
     }
 
     /// Recomputes HR zone durations (Z1–Z5) and Edwards TRIMP from stored `ActivityHRSample`s
-    /// whenever the user updates their personal Maximum Heart Rate.
+    /// whenever the user updates their personal Maximum Heart Rate or Karvonen zone mode.
     public static func recomputeZonesAndTRIMP(
         samples: [ActivityHRSample],
         totalDurationSeconds: Double,
-        maxHR: Double
+        maxHR: Double,
+        restingHR: Double? = nil
     ) -> ActivityZoneBreakdown? {
         guard !samples.isEmpty, maxHR > 80.0 else { return nil }
         let sorted = samples.sorted { $0.t < $1.t }
         var z: [HeartRateZone: Double] = [:]
 
         if sorted.count == 1 {
-            let zone = HeartRateZone.zone(forHeartRate: Double(sorted[0].hr), maxHR: maxHR)
+            let zone = HeartRateZone.zone(forHeartRate: Double(sorted[0].hr), maxHR: maxHR, restingHR: restingHR)
             z[zone] = max(0, totalDurationSeconds)
         } else {
             var measuredSum = 0.0
@@ -317,7 +318,7 @@ public enum WorkoutAnalytics {
                 } else {
                     dt = min(15.0, max(1.0, sorted[i].t - sorted[i - 1].t))
                 }
-                let zone = HeartRateZone.zone(forHeartRate: Double(sorted[i].hr), maxHR: maxHR)
+                let zone = HeartRateZone.zone(forHeartRate: Double(sorted[i].hr), maxHR: maxHR, restingHR: restingHR)
                 z[zone, default: 0] += dt
                 measuredSum += dt
             }
@@ -469,7 +470,7 @@ public enum WorkoutAnalytics {
                             maxHR ?? 0,
                             avgRMSSD ?? 0,
                             avgDFAAlpha1 ?? 0))
-        lines.append("Timestamp_UTC;Relativ_s;Herzfrequenz_bpm;HRV_RMSSD_ms;DFA_Alpha1;Latitude;Longitude;Hoehe_m;Tempo_kmh")
+        lines.append("Timestamp_UTC;Relativ_s;Herzfrequenz_bpm;HRV_RMSSD_ms;DFA_Alpha1;Kadenz_spm;Bounce_cm;Latitude;Longitude;Hoehe_m;Tempo_kmh")
 
         let startTs = startDate.timeIntervalSince1970
         let sortedRoute = routePoints.sorted { $0.t < $1.t }
@@ -490,12 +491,14 @@ public enum WorkoutAnalytics {
                 let rel = max(0.0, s.t - startTs)
                 let rmssdStr = s.rmssd.map { String(format: "%.1f", $0) } ?? ""
                 let dfaStr = s.dfaAlpha1.map { String(format: "%.3f", $0) } ?? ""
+                let cadStr = s.cadenceSPM.map { String(format: "%.0f", $0) } ?? ""
+                let bounceStr = s.verticalOscillationCm.map { String(format: "%.1f", $0) } ?? ""
                 let latStr = matchedRoute.map { String(format: "%.6f", $0.lat) } ?? ""
                 let lonStr = matchedRoute.map { String(format: "%.6f", $0.lon) } ?? ""
                 let altStr = matchedRoute.map { String(format: "%.1f", $0.alt) } ?? ""
                 let spdStr = matchedRoute.map { String(format: "%.2f", $0.speed * 3.6) } ?? ""
 
-                lines.append("\(tIso);\(Int(rel.rounded()));\(s.hr);\(rmssdStr);\(dfaStr);\(latStr);\(lonStr);\(altStr);\(spdStr)")
+                lines.append("\(tIso);\(Int(rel.rounded()));\(s.hr);\(rmssdStr);\(dfaStr);\(cadStr);\(bounceStr);\(latStr);\(lonStr);\(altStr);\(spdStr)")
             }
         } else {
             for pt in sortedRoute {
@@ -503,7 +506,8 @@ public enum WorkoutAnalytics {
                 let rel = max(0.0, pt.t - startTs)
                 let hrStr = pt.hr.map(String.init) ?? ""
                 let dfaStr = pt.dfaAlpha1.map { String(format: "%.3f", $0) } ?? ""
-                lines.append("\(tIso);\(Int(rel.rounded()));\(hrStr);;\(dfaStr);\(String(format: "%.6f", pt.lat));\(String(format: "%.6f", pt.lon));\(String(format: "%.1f", pt.alt));\(String(format: "%.2f", pt.speed * 3.6))")
+                let cadStr = pt.cadence.map { String(format: "%.0f", $0) } ?? ""
+                lines.append("\(tIso);\(Int(rel.rounded()));\(hrStr);;\(dfaStr);\(cadStr);;\(String(format: "%.6f", pt.lat));\(String(format: "%.6f", pt.lon));\(String(format: "%.1f", pt.alt));\(String(format: "%.2f", pt.speed * 3.6))")
             }
         }
 

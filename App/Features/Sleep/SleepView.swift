@@ -86,6 +86,11 @@ struct SleepView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .navigationTitle("Schlaf")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            AppToolbarUtilities()
+        }
         .navigationDestination(item: $openedSession) { record in
             SleepReportView(record: record)
         }
@@ -300,8 +305,7 @@ struct SleepView: View {
                 .disabled(engine.activeActivity != nil)
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appHeroCard(gradient: AppTheme.sleepGradient, accent: .indigo)
     }
 
     // MARK: - Smart Alarm Setup Card
@@ -516,11 +520,16 @@ private struct SleepSessionRow: View {
 
                 HStack(spacing: 10) {
                     Label(AppFormatters.duration(minutes: record.totalSleepMinutes), systemImage: "bed.double.fill")
-                    if record.vesCount > 0 || record.svesCount > 0 {
-                        Text("VES \(record.vesCount) · SVES \(record.svesCount)")
+                    if let rhr = record.result?.restingHR {
+                        Text("RHR \(Int(rhr.rounded()))")
+                            .foregroundStyle(.red)
+                    }
+                    if let rmssd = record.result?.avgRMSSD {
+                        Text("HRV \(Int(rmssd.rounded())) ms")
+                            .foregroundStyle(.green)
                     }
                 }
-                .font(.caption)
+                .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
             }
 

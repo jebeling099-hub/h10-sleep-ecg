@@ -8,6 +8,8 @@ struct EventsView: View {
     @Query(sort: \ActivitySessionRecord.startDate, order: .reverse) private var activitySessions: [ActivitySessionRecord]
     @Query(sort: \LiveSessionRecord.startDate, order: .reverse) private var liveSessions: [LiveSessionRecord]
 
+    var embedded: Bool = false
+
     @State private var selectedKind: EventSessionKind? = nil
 
     private struct EventSessionGroup: Identifiable {
@@ -148,44 +150,54 @@ struct EventsView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                kindFilterBar
-                Divider()
-
-                if sessionGroups.isEmpty {
-                    ContentUnavailableView {
-                        Label("Keine Ereignisse", systemImage: "heart.text.square")
-                    } description: {
-                        Text(selectedKind == nil
-                             ? "Sobald der Polar H10 verbunden ist, werden erkannte Rhythmus-Ereignisse hier nach Sitzungen gruppiert."
-                             : "Keine Ereignisse in der Kategorie „\(selectedKind?.displayName ?? "")“ vorhanden.")
-                    }
-                    .frame(maxHeight: .infinity)
-                } else {
-                    List {
-                        ForEach(sessionGroups) { group in
-                            NavigationLink {
-                                SessionEventsView(
-                                    title: group.title,
-                                    subtitle: group.subtitle,
-                                    events: group.events
-                                )
-                            } label: {
-                                sessionCardRow(group)
-                            }
-                        }
-
-                        Section {
-                            Text(DisclaimerCopy.shortNotice)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .listStyle(.insetGrouped)
-                }
+        if embedded {
+            contentView
+                .navigationTitle("Herzrhythmus-Ereignisse")
+                .navigationBarTitleDisplayMode(.inline)
+        } else {
+            NavigationStack {
+                contentView
+                    .navigationTitle("Ereignisse")
             }
-            .navigationTitle("Ereignisse")
+        }
+    }
+
+    private var contentView: some View {
+        VStack(spacing: 0) {
+            kindFilterBar
+            Divider()
+
+            if sessionGroups.isEmpty {
+                ContentUnavailableView {
+                    Label("Keine Ereignisse", systemImage: "heart.text.square")
+                } description: {
+                    Text(selectedKind == nil
+                         ? "Sobald der Polar H10 verbunden ist, werden erkannte Rhythmus-Ereignisse hier nach Sitzungen gruppiert."
+                         : "Keine Ereignisse in der Kategorie „\(selectedKind?.displayName ?? "")“ vorhanden.")
+                }
+                .frame(maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(sessionGroups) { group in
+                        NavigationLink {
+                            SessionEventsView(
+                                title: group.title,
+                                subtitle: group.subtitle,
+                                events: group.events
+                            )
+                        } label: {
+                            sessionCardRow(group)
+                        }
+                    }
+
+                    Section {
+                        Text(DisclaimerCopy.shortNotice)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .listStyle(.insetGrouped)
+            }
         }
     }
 

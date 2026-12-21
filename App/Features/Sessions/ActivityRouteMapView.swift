@@ -98,7 +98,7 @@ struct ActivityReportMapView: View {
             switch colorMode {
             case .hrZone:
                 if let hr = pA.hr, hr > 30 {
-                    color = HeartRateZone.zone(forHeartRate: Double(hr), maxHR: maxHR).color
+                    color = HeartRateZone.zone(forHeartRate: Double(hr), maxHR: maxHR, restingHR: AppEngine.shared.zoneRestingHR).color
                 } else {
                     color = .orange
                 }

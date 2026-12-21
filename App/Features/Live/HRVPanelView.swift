@@ -37,8 +37,7 @@ struct HRVPanelView: View {
             tachogramSection
             poincareSection
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
         .sheet(item: $selectedMetric) { metric in
             HRVMetricDetailView(
                 metric: metric,
@@ -89,8 +88,8 @@ struct HRVPanelView: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
-            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+            .padding(12)
+            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
         }
         .buttonStyle(.plain)
     }

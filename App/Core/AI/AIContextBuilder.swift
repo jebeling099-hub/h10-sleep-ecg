@@ -118,6 +118,15 @@ enum AIContextBuilder {
                 acts7d.count, km7d, trimp7d, recentActs.count, km14d, trimp14d
             ))
 
+            let loadInputs = activities.filter { $0.endDate != nil }.map {
+                TrainingLoadAnalyzer.ActivityLoadInput(date: $0.startDate, trimp: $0.trimpScore ?? 0)
+            }
+            let loadSummary = TrainingLoadAnalyzer.analyze(activities: loadInputs)
+            lines.append(String(
+                format: "Trainingsbelastung: Fitness (CTL) %.0f | Ermüdung (ATL) %.0f | Form (TSB) %+.0f | ACWR %.2f (%@)",
+                loadSummary.currentCTL, loadSummary.currentATL, loadSummary.currentTSB, loadSummary.currentACWR, loadSummary.status.displayName
+            ))
+
             let latestActs = recentActs.prefix(5).map { a -> String in
                 let d = shortDateFormatter.string(from: a.startDate)
                 let kmStr = a.distanceMeters >= 50 ? String(format: "%.1fkm, ", a.distanceMeters / 1000.0) : ""
@@ -205,6 +214,13 @@ enum AIContextBuilder {
         let compStr = result.scoreComponents.map { "\($0.name) \($0.points)/\($0.maxPoints)" }.joined(separator: ", ")
         lines.append("Teilpunkte: \(compStr)")
         lines.append("Ruhepuls (10. Perzentil): \(fmtOpt(result.restingHR, 0, "bpm")) | Ø RMSSD (Median): \(fmtOpt(result.avgRMSSD, 0, "ms")) | Ø Atmung: \(fmtOpt(result.avgRespirationRate, 1, "/min"))")
+        if let hammock = SleepHammockAnalyzer.analyze(result: result, epochs: epochs) {
+            let minClock = timeFormatter.string(from: Date(timeIntervalSince1970: hammock.minHRTimestamp))
+            lines.append(String(
+                format: "Hängematten-Tiefpunkt: %@ Uhr (nach %.1f Std. / %.0f %% der Nacht, Minimum %.0f bpm, Abfall -%.1f bpm -> %@)",
+                minClock, hammock.hoursAfterOnset, hammock.percentOfNight * 100, hammock.minSmoothedHR, hammock.initialDropBPM, hammock.classification.displayName
+            ))
+        }
         lines.append("Herzrhythmus: VES=\(result.vesCount), SVES=\(result.svesCount), AF-Verdacht=\(fmtDuration(record.afibSuspectedMinutes))")
         lines.append("Backup-RR ergänzt: \(record.usedBackupRR ? "Ja" : "Nein") | Epochen: \(epochs.count)")
 
@@ -387,6 +403,10 @@ enum AIContextBuilder {
         if let dfa = record.avgDFAAlpha1 {
             lines.append(String(format: "Ø DFA-α1: %.2f (~0,75 = aerobe Schwelle LT1, ~0,50 = LT2)", dfa))
         }
+        if let cad = record.avgCadenceSPM {
+            let bouncePart = record.avgVerticalOscillationCm.map { String(format: " | Vertikale Oszillation (Bounce): %.1f cm", $0) } ?? ""
+            lines.append(String(format: "Laufdynamik (H10-ACC): Ø Kadenz %.0f spm%@", cad, bouncePart))
+        }
         if let hrr1 = record.hrr1MinDrop {
             let hrr2 = record.hrr2MinDrop.map { ", 2 Min: -\($0) bpm" } ?? ""
             lines.append("Herzfrequenz-Erholung (HRR): 1 Min: -\(hrr1) bpm\(hrr2)")
@@ -504,6 +524,89 @@ enum AIContextBuilder {
                 "Geht meine Erholung hoch oder runter?",
                 "Welche Faktoren stören meinen Schlaf am meisten?",
                 "Wie konstant ist mein Schlafrhythmus?"
+            ]
+        )
+    }
+
+    // MARK: - 5. Side-by-Side Comparison (Two Activities or Two Sleep Nights)
+
+    static func forActivityComparison(
+        first: ActivitySessionRecord,
+        second: ActivitySessionRecord,
+        userAge: Int,
+        maxHR: Double,
+        maxHRSourceLabel: String,
+        holisticContext: String? = nil
+    ) -> AIAnalysisContext {
+        let ctxA = forActivity(
+            record: first,
+            samples: first.hrSamples,
+            userAge: userAge,
+            maxHR: maxHR,
+            maxHRSourceLabel: maxHRSourceLabel,
+            holisticContext: nil
+        )
+        let ctxB = forActivity(
+            record: second,
+            samples: second.hrSamples,
+            userAge: userAge,
+            maxHR: maxHR,
+            maxHRSourceLabel: maxHRSourceLabel,
+            holisticContext: nil
+        )
+        var blocks: [String] = []
+        if let h = holisticContext, !h.isEmpty {
+            blocks.append(h)
+        }
+        blocks.append("=== VERGLEICH: AKTIVITÄT A ===")
+        blocks.append(ctxA.dataSummary)
+        blocks.append("=== VERGLEICH: AKTIVITÄT B ===")
+        blocks.append(ctxB.dataSummary)
+
+        return AIAnalysisContext(
+            title: "KI-Aktivitätsvergleich",
+            subtitle: "\(first.activityType.displayName) (\(shortDateFormatter.string(from: first.startDate))) vs. \(second.activityType.displayName) (\(shortDateFormatter.string(from: second.startDate)))",
+            dataSummary: blocks.joined(separator: "\n\n"),
+            initialPrompt: "Vergleiche Aktivität A und Aktivität B direkt miteinander: 1) Effizienz (Pace/Tempo vs. Puls, Cardiac Drift, DFA-α1, Laufdynamik), 2) Zonenverteilung & TRIMP-Belastung, 3) Mögliche Ursachen für Unterschiede (inkl. Schlaf- und Trainingskontext), 4) Fazit & konkrete Empfehlung.",
+            quickQuestions: [
+                "Bei welcher Einheit war meine Laufökonomie besser?",
+                "Warum war mein Puls unterschiedlich hoch?",
+                "Welche Schlüsse ziehst du für die nächste Woche?"
+            ]
+        )
+    }
+
+    static func forSleepComparison(
+        first: SleepSessionRecord,
+        second: SleepSessionRecord,
+        allSessions: [SleepSessionRecord],
+        userAge: Int,
+        holisticContext: String? = nil
+    ) -> AIAnalysisContext {
+        var blocks: [String] = []
+        if let h = holisticContext, !h.isEmpty {
+            blocks.append(h)
+        }
+        if let r1 = first.result {
+            let ctxA = forSleep(record: first, result: r1, epochs: first.epochs, recentSessions: allSessions, userAge: userAge, holisticContext: nil)
+            blocks.append("=== VERGLEICH: NACHT A ===")
+            blocks.append(ctxA.dataSummary)
+        }
+        if let r2 = second.result {
+            let ctxB = forSleep(record: second, result: r2, epochs: second.epochs, recentSessions: allSessions, userAge: userAge, holisticContext: nil)
+            blocks.append("=== VERGLEICH: NACHT B ===")
+            blocks.append(ctxB.dataSummary)
+        }
+
+        return AIAnalysisContext(
+            title: "KI-Schlafvergleich",
+            subtitle: "\(shortDateFormatter.string(from: first.startDate)) vs. \(shortDateFormatter.string(from: second.startDate))",
+            dataSummary: blocks.joined(separator: "\n\n"),
+            initialPrompt: "Vergleiche Nacht A und Nacht B direkt miteinander: 1) Unterschiede bei Score, Dauer, Tief-/REM-Schlaf und Hängematten-Erholungszeitpunkt, 2) Vegetative Erholung (Ruhepuls, RMSSD, Atmung), 3) Einfluss von Training/Tags, 4) Was hat die bessere Nacht ausgemacht?",
+            quickQuestions: [
+                "Warum war eine Nacht erholsamer?",
+                "Hat das Training davor den Unterschied gemacht?",
+                "Was kann ich von der besseren Nacht wiederholen?"
             ]
         )
     }

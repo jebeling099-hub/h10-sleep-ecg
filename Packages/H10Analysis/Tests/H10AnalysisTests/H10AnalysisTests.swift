@@ -1430,5 +1430,164 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertNotNil(lowerMax)
         XCTAssertEqual(lowerMax?.zone4Seconds ?? 0, 1800.0, accuracy: 1.0)
         XCTAssertEqual(lowerMax?.trimpScore ?? 0, 120.0, accuracy: 1.0)
+
+        // With Karvonen (Max HR = 200, Resting HR = 60 -> reserve = 140):
+        // 150 bpm -> (150 - 60) / 140 = 64.3% -> Zone 2 (weight 2 -> 30 min * 2 = 60 TRIMP)
+        let karvonen = WorkoutAnalytics.recomputeZonesAndTRIMP(samples: samples, totalDurationSeconds: 1800, maxHR: 200.0, restingHR: 60.0)
+        XCTAssertNotNil(karvonen)
+        XCTAssertEqual(karvonen?.zone2Seconds ?? 0, 1800.0, accuracy: 1.0)
+        XCTAssertEqual(karvonen?.trimpScore ?? 0, 60.0, accuracy: 1.0)
+    }
+
+    func testRunningDynamicsCadenceAndBounceFrom25HzChestACC() {
+        var analyzer = RunningDynamicsAnalyzer(sampleRate: 25.0)
+        let fs = 25.0
+        let stepFreqHz = 174.0 / 60.0 // 2.90 Hz = 174 spm
+        let omega = 2.0 * Double.pi * stepFreqHz
+        // Target 8 cm peak-to-peak vertical oscillation -> A = 0.04 m -> peak acc = omega^2 * A ≈ 13.28 m/s^2 ≈ 1354 mG
+        let ampMG = (omega * omega * 0.04 / 9.80665) * 1000.0
+
+        for i in 0..<(10 * 25) {
+            let t = Double(i) / fs
+            let zDyn = ampMG * sin(omega * t)
+            let sample = ACCSample(t: t, x: 50, y: -30, z: Int32((1000.0 + zDyn).rounded()))
+            analyzer.process(sample)
+        }
+
+        XCTAssertNotNil(analyzer.currentCadenceSPM, "Should detect running cadence from 25 Hz chest ACC")
+        XCTAssertNotNil(analyzer.currentVerticalOscillationCm, "Should detect vertical oscillation from 25 Hz chest ACC")
+        if let cad = analyzer.currentCadenceSPM {
+            XCTAssertEqual(cad, 174.0, accuracy: 6.0)
+        }
+        if let bounce = analyzer.currentVerticalOscillationCm {
+            XCTAssertGreaterThan(bounce, 4.0)
+            XCTAssertLessThan(bounce, 14.0)
+        }
+
+        // Stillness must clear cadence/bounce
+        for i in (10 * 25)..<(16 * 25) {
+            let t = Double(i) / fs
+            analyzer.process(ACCSample(t: t, x: 0, y: 0, z: 1000))
+        }
+        XCTAssertNil(analyzer.currentCadenceSPM)
+    }
+
+    func testSleepHammockRecoveryClassification() {
+        let onset: Timestamp = 1_700_000_000.0
+        let totalEpochs = 800 // 400 min (~6h 40m)
+        var epochsOptimal: [EpochSummary] = []
+        var epochsLate: [EpochSummary] = []
+        let stages = Array(repeating: SleepStage.light, count: totalEpochs)
+
+        for i in 0..<totalEpochs {
+            let t = onset + Double(i) * 30.0
+            let frac = Double(i) / Double(totalEpochs)
+            // Optimal hammock: dips from 68 bpm down to 54 bpm around frac = 0.40, then rises gently
+            let hrOpt = 54.0 + 14.0 * pow((frac - 0.40) / 0.40, 2.0)
+            // Late drop: stays elevated at 68 bpm until frac = 0.80, drops to 56 bpm near morning
+            let hrLate = 68.0 - 12.0 * min(1.0, max(0.0, (frac - 0.55) / 0.30))
+
+            epochsOptimal.append(EpochSummary(start: t, duration: 30, meanHR: hrOpt, minHR: hrOpt - 1, rmssd: 45, activity: 2, respirationRate: 14, vesCount: 0, svesCount: 0, artifactFraction: 0, source: .stream))
+            epochsLate.append(EpochSummary(start: t, duration: 30, meanHR: hrLate, minHR: hrLate - 1, rmssd: 35, activity: 2, respirationRate: 14, vesCount: 0, svesCount: 0, artifactFraction: 0, source: .stream))
+        }
+
+        let res = SleepAnalysisResult(
+            stages: stages,
+            score: 82,
+            scoreComponents: [],
+            sleepOnset: onset,
+            wakeTime: onset + Double(totalEpochs) * 30.0,
+            totalSleepMinutes: 400,
+            deepMinutes: 90,
+            remMinutes: 90,
+            lightMinutes: 220,
+            awakeMinutes: 0,
+            sleepEfficiency: 0.95,
+            restingHR: 55,
+            avgRMSSD: 45,
+            avgRespirationRate: 14,
+            vesCount: 0,
+            svesCount: 0
+        )
+
+        let opt = SleepHammockAnalyzer.analyze(result: res, epochs: epochsOptimal)
+        XCTAssertEqual(opt?.classification, .optimalHammock)
+
+        let late = SleepHammockAnalyzer.analyze(result: res, epochs: epochsLate)
+        XCTAssertEqual(late?.classification, .lateDrop)
+    }
+
+    func testTrainingLoadThresholdVO2SynergyAndRegularity() {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+
+        // 1. Training Load CTL / ATL / ACWR
+        var loadInputs: [TrainingLoadAnalyzer.ActivityLoadInput] = []
+        for dayOffset in stride(from: 45, through: 1, by: -2) {
+            if let d = cal.date(byAdding: .day, value: -dayOffset, to: today) {
+                loadInputs.append(.init(date: d, trimp: 75.0))
+            }
+        }
+        let load = TrainingLoadAnalyzer.analyze(activities: loadInputs, days: 42, now: today, calendar: cal)
+        XCTAssertGreaterThan(load.currentCTL, 20.0)
+        XCTAssertGreaterThan(load.currentATL, 20.0)
+        XCTAssertGreaterThan(load.trimp7Days, 150.0)
+
+        // 2. Automatic LT1 from DFA-alpha1 & VO2max trend
+        let samples1 = (0..<12).map { i in
+            ActivityHRSample(t: Double(i * 15), hr: 148 + (i % 3), rmssd: 22, dfaAlpha1: 0.74 + Double(i % 2) * 0.02)
+        }
+        let w1 = ThresholdAndVO2Analyzer.WorkoutInput(
+            id: UUID(),
+            date: today.addingTimeInterval(-10 * 86_400),
+            activityType: .running,
+            distanceMeters: 6000,
+            movingSeconds: 1800, // 5:00/km = 200 m/min
+            avgHR: 155,
+            samples: samples1
+        )
+        let w2 = ThresholdAndVO2Analyzer.WorkoutInput(
+            id: UUID(),
+            date: today.addingTimeInterval(-2 * 86_400),
+            activityType: .running,
+            distanceMeters: 6200,
+            movingSeconds: 1800,
+            avgHR: 152,
+            samples: samples1
+        )
+        let thr = ThresholdAndVO2Analyzer.analyze(workouts: [w1, w2], maxHR: 192.0, restingHR: 54.0)
+        XCTAssertEqual(Double(thr.lt1HeartRateBPM ?? 0), 149.0, accuracy: 3.0)
+        XCTAssertEqual(thr.vo2Trend.count, 2)
+        XCTAssertNotNil(thr.latestVO2max)
+        XCTAssertGreaterThan(thr.vo2Delta30Days ?? -10, 0.0, "Faster pace at lower HR should increase VO2max")
+
+        // 3. Training-to-Sleep Synergy (Rest vs Evening Training)
+        let restNightStart = cal.date(bySettingHour: 23, minute: 0, second: 0, of: today.addingTimeInterval(-3 * 86_400))!
+        let eveNightStart = cal.date(bySettingHour: 23, minute: 0, second: 0, of: today.addingTimeInterval(-1 * 86_400))!
+        let eveWorkoutEnd = cal.date(bySettingHour: 20, minute: 15, second: 0, of: today.addingTimeInterval(-1 * 86_400))!
+
+        let synergy = TrainingSleepSynergyAnalyzer.analyze(
+            nights: [
+                .init(startDate: restNightStart, score: 86, restingHR: 52, avgRMSSD: 58, deepPercent: 22, hammockHoursAfterOnset: 2.5),
+                .init(startDate: eveNightStart, score: 74, restingHR: 59, avgRMSSD: 42, deepPercent: 16, hammockHoursAfterOnset: 4.3)
+            ],
+            workouts: [
+                .init(startDate: eveWorkoutEnd.addingTimeInterval(-3600), endDate: eveWorkoutEnd, trimp: 110, highZoneMinutes: 20)
+            ],
+            calendar: cal
+        )
+        XCTAssertGreaterThanOrEqual(synergy.buckets.count, 2)
+        XCTAssertFalse(synergy.insights.isEmpty)
+
+        // 4. Sleep Regularity
+        let reg = SleepRegularityAnalyzer.analyze(
+            nights: [
+                .init(id: UUID(), date: restNightStart, onset: restNightStart, wake: restNightStart.addingTimeInterval(7.5 * 3600)),
+                .init(id: UUID(), date: eveNightStart, onset: eveNightStart.addingTimeInterval(600), wake: eveNightStart.addingTimeInterval(7.6 * 3600))
+            ],
+            calendar: cal
+        )
+        XCTAssertNotNil(reg)
+        XCTAssertGreaterThan(reg?.regularityScore ?? 0, 85)
     }
 }

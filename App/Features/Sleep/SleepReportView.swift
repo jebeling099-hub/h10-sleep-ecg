@@ -41,8 +41,12 @@ struct SleepReportView: View {
             VStack(alignment: .leading, spacing: 16) {
                 if let result = decodedResult {
                     let insights = buildInsights(for: result)
+                    let hammock = SleepHammockAnalyzer.analyze(result: result, epochs: decodedEpochs)
                     scoreCard(result: result, insights: insights)
                     overviewStatsCard(result: result, insights: insights)
+                    if let hammock {
+                        hammockRecoveryCard(hammock)
+                    }
                     nightInsightsCard(insights: insights)
                     morningCheckInCard
                     stagesCard(result: result, insights: insights)
@@ -67,6 +71,7 @@ struct SleepReportView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
             }
+            .ipadReadableContainer()
             .padding()
         }
         .background(Color(.systemGroupedBackground))
@@ -229,6 +234,78 @@ struct SleepReportView: View {
             statTile(title: "Ø RMSSD", value: AppFormatters.value(result.avgRMSSD, decimals: 0, unit: "ms"), icon: "waveform.path.ecg", color: .green)
             statTile(title: "Ø Atmung", value: AppFormatters.value(result.avgRespirationRate, decimals: 1, unit: "/min"), icon: "lungs.fill", color: .teal)
         }
+    }
+
+    // MARK: - Nocturnal Hammock Recovery Timing Card
+
+    private func hammockRecoveryCard(_ hammock: SleepHammockAnalysis) -> some View {
+        let color: Color = {
+            switch hammock.classification {
+            case .optimalHammock, .earlyRecovery: return .green
+            case .lateDrop: return .orange
+            case .flatCurve: return .red
+            }
+        }()
+        let minClock = AppFormatters.time(Date(timeIntervalSince1970: hammock.minHRTimestamp))
+        let hoursStr = String(format: "%.1f Std.", hammock.hoursAfterOnset).replacingOccurrences(of: ".", with: ",")
+        let dropStr = String(format: "-%.1f bpm", max(0, hammock.initialDropBPM)).replacingOccurrences(of: ".", with: ",")
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                AppSectionHeader(
+                    title: "Hängematten-Erholungszeitpunkt",
+                    icon: "bed.double.circle.fill",
+                    color: color
+                )
+                AppBadgePill(text: hammock.classification.displayName, color: color)
+            }
+
+            HStack(spacing: 12) {
+                AppMetricTile(title: "Puls-Tiefpunkt", value: "\(minClock) Uhr", icon: "clock.fill", color: color)
+                AppMetricTile(title: "Nach Einschlafen", value: hoursStr, icon: "hourglass", color: .indigo)
+                AppMetricTile(title: "Nacht-Abfall", value: dropStr, icon: "arrow.down.heart.fill", color: .teal)
+            }
+
+            // Visual night timeline showing when the HR minimum occurred (0% = sleep onset, 100% = wake)
+            VStack(alignment: .leading, spacing: 4) {
+                GeometryReader { geo in
+                    let w = geo.size.width
+                    let xPos = min(max(8, CGFloat(hammock.percentOfNight) * w), max(8, w - 8))
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color(.tertiarySystemGroupedBackground))
+                            .frame(height: 10)
+                        // Optimal hammock window (25%–62% of night)
+                        Capsule()
+                            .fill(Color.green.opacity(0.22))
+                            .frame(width: max(8, w * 0.37), height: 10)
+                            .offset(x: w * 0.25)
+                        Circle()
+                            .fill(color)
+                            .frame(width: 16, height: 16)
+                            .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                            .offset(x: xPos - 8)
+                    }
+                }
+                .frame(height: 18)
+
+                HStack {
+                    Text("Einschlafen")
+                    Spacer()
+                    Text("Zielzone (Hängematte)")
+                        .foregroundStyle(.green)
+                    Spacer()
+                    Text("Aufwachen")
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+
+            Text(hammock.classification.explanation)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .appCard(accent: color)
     }
 
     // MARK: - Offline Night Evaluation (Gut / Verbesserbar)

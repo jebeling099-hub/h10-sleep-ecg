@@ -7,6 +7,8 @@ struct AnalysisSnapshot: Sendable {
     let hrv: HRVMetrics?
     let signalQuality: SignalQuality
     let respirationRate: Double?
+    let cadenceSPM: Double?
+    let verticalOscillationCm: Double?
     let ongoingConditions: Set<RhythmEventType>
     let newBeats: [Beat]
     let newRR: [RRInterval]
@@ -226,6 +228,8 @@ final class AnalysisPipeline {
             hrv: analyzer.currentHRV,
             signalQuality: analyzer.signalQuality,
             respirationRate: analyzer.currentRespirationRate,
+            cadenceSPM: analyzer.currentCadenceSPM,
+            verticalOscillationCm: analyzer.currentVerticalOscillationCm,
             ongoingConditions: analyzer.ongoingConditions,
             newBeats: pendingBeats,
             newRR: pendingRR,
