@@ -36,6 +36,9 @@ final class RhythmEventRecord {
     var sessionID: UUID?
     /// Raw `EventSessionKind` ("sleep", "activity", "live"). Defaults to "live" for lightweight migration.
     var sessionKindRaw: String = "live"
+    /// Persisted Gemini AI analysis text & timestamp (optional for lightweight migration).
+    var savedAIAnalysis: String?
+    var savedAIAnalysisDate: Date?
 
     init(event: RhythmEvent, sessionID: UUID?, sessionKind: EventSessionKind = .live) {
         self.id = event.id
@@ -47,6 +50,8 @@ final class RhythmEventRecord {
         self.snippetData = event.snippet.flatMap { try? jsonEncoder.encode($0) }
         self.sessionID = sessionID
         self.sessionKindRaw = sessionKind.rawValue
+        self.savedAIAnalysis = nil
+        self.savedAIAnalysisDate = nil
     }
 
     var type: RhythmEventType? { RhythmEventType(rawValue: typeRaw) }
@@ -80,6 +85,9 @@ final class SleepSessionRecord {
     var smartAlarmTriggeredAt: Date?
     var smartAlarmReasonRaw: String?
     var smartAlarmTargetTime: Date?
+    /// Persisted Gemini AI analysis text & timestamp.
+    var savedAIAnalysis: String?
+    var savedAIAnalysisDate: Date?
 
     init(id: UUID = UUID(), startDate: Date) {
         self.id = id
@@ -97,6 +105,8 @@ final class SleepSessionRecord {
         self.smartAlarmTriggeredAt = nil
         self.smartAlarmReasonRaw = nil
         self.smartAlarmTargetTime = nil
+        self.savedAIAnalysis = nil
+        self.savedAIAnalysisDate = nil
     }
 
     var result: SleepAnalysisResult? {
@@ -153,6 +163,9 @@ final class ActivitySessionRecord {
     var highFrequencyECG: Bool = true
     /// JSON-encoded `[ActivityHRSample]` (sampled ~every 2–5 s for report chart).
     @Attribute(.externalStorage) var hrSamplesData: Data?
+    /// Persisted Gemini AI analysis text & timestamp.
+    var savedAIAnalysis: String?
+    var savedAIAnalysisDate: Date?
 
     init(id: UUID = UUID(), activityType: ActivityType, startDate: Date, highFrequencyECG: Bool = true) {
         self.id = id
@@ -172,6 +185,8 @@ final class ActivitySessionRecord {
         self.zone4Seconds = 0
         self.zone5Seconds = 0
         self.highFrequencyECG = highFrequencyECG
+        self.savedAIAnalysis = nil
+        self.savedAIAnalysisDate = nil
     }
 
     var activityType: ActivityType {

@@ -57,7 +57,11 @@ struct EventDetailView: View {
             Text("Dieses Ereignis und der zugehörige EKG-Ausschnitt werden dauerhaft entfernt.")
         }
         .sheet(item: $aiContext) { ctx in
-            AIAnalysisSheet(context: ctx)
+            AIAnalysisSheet(context: ctx) { savedText in
+                record.savedAIAnalysis = savedText
+                record.savedAIAnalysisDate = Date()
+                try? modelContext.save()
+            }
         }
         .onAppear {
             if decodedSnippet == nil {

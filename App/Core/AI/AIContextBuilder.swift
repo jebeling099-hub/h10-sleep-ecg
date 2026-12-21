@@ -8,6 +8,29 @@ struct AIAnalysisContext: Identifiable, Sendable {
     let dataSummary: String
     let initialPrompt: String
     let quickQuestions: [String]
+    let imagePNGData: Data?
+    let savedAnalysis: String?
+    let savedAnalysisDate: Date?
+
+    init(
+        title: String,
+        subtitle: String,
+        dataSummary: String,
+        initialPrompt: String,
+        quickQuestions: [String],
+        imagePNGData: Data? = nil,
+        savedAnalysis: String? = nil,
+        savedAnalysisDate: Date? = nil
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.dataSummary = dataSummary
+        self.initialPrompt = initialPrompt
+        self.quickQuestions = quickQuestions
+        self.imagePNGData = imagePNGData
+        self.savedAnalysis = savedAnalysis
+        self.savedAnalysisDate = savedAnalysisDate
+    }
 }
 
 /// Builds structured, compact German data summaries for Gemini analysis across all app scopes.
@@ -141,7 +164,9 @@ enum AIContextBuilder {
                 "Gibt es Hinweise auf Messartefakte?",
                 "Wie war mein erster Tiefschlafzyklus?",
                 "Was sollte ich heute Abend optimieren?"
-            ]
+            ],
+            savedAnalysis: record.savedAIAnalysis,
+            savedAnalysisDate: record.savedAIAnalysisDate
         )
     }
 
@@ -180,16 +205,24 @@ enum AIContextBuilder {
             lines.append("EKG-Ausschnitt: nicht gespeichert (nur RR/HR-Daten)")
         }
 
+        let renderedPNG = snippet.flatMap { ECGSnippetRenderer.renderPNG(snippet: $0) }
+        let visualNote = renderedPNG != nil
+            ? " Ein gerendertes Bild des 1-Kanal-EKG-Streifens (25 mm/s, 10 mm/mV) liegt bei — beurteile bitte auch visuell P-Wellen, QRS-Breite, T-Wellen und Grundlinien-Stabilität."
+            : ""
+
         return AIAnalysisContext(
             title: "KI-Rhythmusanalyse",
             subtitle: record.type?.displayName ?? "Ereignis",
             dataSummary: lines.joined(separator: "\n"),
-            initialPrompt: "Ordne dieses Herzrhythmus-Ereignis ein: 1) Was wurde erkannt und was bedeuten die RR-/HF-Werte? 2) Wie plausibel ist das Ereignis im 1-Kanal-EKG (vs. mögliches Bewegungs-/Kontaktartefakt oder Atem-Sinusarrhythmie)? 3) Worauf sollte man achten?",
+            initialPrompt: "Ordne dieses Herzrhythmus-Ereignis ein: 1) Was wurde erkannt und was bedeuten die RR-/HF-Werte? 2) Wie plausibel ist das Ereignis im 1-Kanal-EKG (vs. mögliches Bewegungs-/Kontaktartefakt oder Atem-Sinusarrhythmie)? 3) Worauf sollte man achten?\(visualNote)",
             quickQuestions: [
                 "Könnte das ein Fehlalarm sein?",
-                "Was bedeuten die RR-Abstände genau?",
+                "Siehst du P-Wellen oder breite QRS?",
                 "Wann sollte man sowas ärztlich abklären?"
-            ]
+            ],
+            imagePNGData: renderedPNG,
+            savedAnalysis: record.savedAIAnalysis,
+            savedAnalysisDate: record.savedAIAnalysisDate
         )
     }
 
@@ -238,7 +271,9 @@ enum AIContextBuilder {
                 "War die Intensität gut verteilt?",
                 "Wie viel Regeneration empfiehlst du?",
                 "Wie ordnest du die VES/SVES beim Sport ein?"
-            ]
+            ],
+            savedAnalysis: record.savedAIAnalysis,
+            savedAnalysisDate: record.savedAIAnalysisDate
         )
     }
 

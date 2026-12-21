@@ -41,11 +41,13 @@ struct SleepReportView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if let result = decodedResult {
-                    scoreCard(result: result)
+                    let insights = buildInsights(for: result)
+                    scoreCard(result: result, insights: insights)
                     aiAnalyzeButton(result: result)
-                    overviewStatsCard(result: result)
+                    overviewStatsCard(result: result, insights: insights)
+                    nightInsightsCard(insights: insights)
                     morningCheckInCard
-                    stagesCard(result: result)
+                    stagesCard(result: result, insights: insights)
                     hypnogramCard(result: result)
                     overnightCurvesCard
                     rhythmSummaryCard(result: result)
@@ -114,7 +116,11 @@ struct SleepReportView: View {
             Text("Dieser Schlafbericht wird dauerhaft gelöscht.")
         }
         .sheet(item: $aiContext) { ctx in
-            AIAnalysisSheet(context: ctx)
+            AIAnalysisSheet(context: ctx) { savedText in
+                record.savedAIAnalysis = savedText
+                record.savedAIAnalysisDate = Date()
+                try? modelContext.save()
+            }
         }
         .onAppear {
             if !didLoad {
@@ -127,9 +133,31 @@ struct SleepReportView: View {
         }
     }
 
+    private func buildInsights(for result: SleepAnalysisResult) -> SleepNightInsights {
+        let priorHistory: [HistoricalNightMetrics] = allSessions
+            .filter { $0.id != record.id && $0.startDate < record.startDate && $0.endDate != nil && $0.totalSleepMinutes >= 240.0 }
+            .prefix(30)
+            .map { rec in
+                HistoricalNightMetrics(
+                    date: rec.startDate.timeIntervalSince1970,
+                    totalSleepMinutes: rec.totalSleepMinutes,
+                    restingHR: rec.result?.restingHR,
+                    avgRMSSD: rec.result?.avgRMSSD
+                )
+            }
+        return SleepInsightsGenerator.generate(
+            recordingStart: record.startDate.timeIntervalSince1970,
+            result: result,
+            epochs: decodedEpochs,
+            history: priorHistory,
+            subjectiveRecovery: subjectiveRecovery,
+            contextTags: selectedTags
+        )
+    }
+
     // MARK: - Score Ring & Components
 
-    private func scoreCard(result: SleepAnalysisResult) -> some View {
+    private func scoreCard(result: SleepAnalysisResult, insights: SleepNightInsights) -> some View {
         let score = max(0, min(100, result.score))
         let color = UIStyle.scoreColor(for: score)
 
@@ -154,7 +182,7 @@ struct SleepReportView: View {
                 .frame(width: 116, height: 116)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(AppFormatters.duration(minutes: result.totalSleepMinutes))
+                    Text(AppFormatters.duration(minutes: Double(insights.displayTotalSleepMinutes)))
                         .font(.title2.bold())
                     Text("Effizienz: \(AppFormatters.percent(result.sleepEfficiency))")
                         .font(.subheadline)
@@ -226,8 +254,17 @@ struct SleepReportView: View {
                 Image(systemName: "sparkles")
                     .font(.headline)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Mit Gemini KI analysieren")
-                        .font(.subheadline.weight(.semibold))
+                    HStack(spacing: 6) {
+                        Text("Mit Gemini KI analysieren")
+                            .font(.subheadline.weight(.semibold))
+                        if record.savedAIAnalysis != nil {
+                            Text("Gespeichert")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.white.opacity(0.22), in: Capsule())
+                        }
+                    }
                     Text("Einordnung von Phasen, HRV, Artefakten & Rückfragen-Chat")
                         .font(.caption2)
                         .opacity(0.85)
@@ -247,14 +284,78 @@ struct SleepReportView: View {
 
     // MARK: - Overview Stats
 
-    private func overviewStatsCard(result: SleepAnalysisResult) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)], spacing: 10) {
+    private func overviewStatsCard(result: SleepAnalysisResult, insights: SleepNightInsights) -> some View {
+        let latencyText = insights.onsetLatencyMinutes.map { "\(Int($0.rounded())) min" } ?? "–"
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)], spacing: 10) {
+            statTile(title: "Im Bett ab", value: AppFormatters.time(record.startDate), icon: "bed.double.fill", color: .purple)
             statTile(title: "Eingeschlafen", value: AppFormatters.time(timestamp: result.sleepOnset), icon: "moon.fill", color: .indigo)
+            statTile(title: "Einschlaflatenz", value: latencyText, icon: "hourglass", color: .cyan)
             statTile(title: "Aufgewacht", value: AppFormatters.time(timestamp: result.wakeTime), icon: "sun.max.fill", color: .orange)
             statTile(title: "Ruhepuls", value: AppFormatters.value(result.restingHR, decimals: 0, unit: "bpm"), icon: "heart.fill", color: .red)
             statTile(title: "Ø RMSSD", value: AppFormatters.value(result.avgRMSSD, decimals: 0, unit: "ms"), icon: "waveform.path.ecg", color: .green)
             statTile(title: "Ø Atmung", value: AppFormatters.value(result.avgRespirationRate, decimals: 1, unit: "/min"), icon: "lungs.fill", color: .teal)
         }
+    }
+
+    // MARK: - Offline Night Evaluation (Gut / Verbesserbar)
+
+    private func nightInsightsCard(insights: SleepNightInsights) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("Bewertung deiner Nacht", systemImage: "text.badge.checkmark")
+                .font(.headline)
+
+            if !insights.strengths.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Was gut war")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.green)
+
+                    ForEach(insights.strengths) { item in
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                                .font(.subheadline)
+                                .padding(.top, 1)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(.subheadline.weight(.medium))
+                                Text(item.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !insights.improvements.isEmpty {
+                if !insights.strengths.isEmpty { Divider() }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Was auffällig / verbesserbar war")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.orange)
+
+                    ForEach(insights.improvements) { item in
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .font(.subheadline)
+                                .padding(.top, 1)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(.subheadline.weight(.medium))
+                                Text(item.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func statTile(title: String, value: String, icon: String, color: Color) -> some View {
@@ -364,14 +465,16 @@ struct SleepReportView: View {
 
     // MARK: - Stages Breakdown
 
-    private func stagesCard(result: SleepAnalysisResult) -> some View {
-        let totalTracked = max(1.0, result.awakeMinutes + result.lightMinutes + result.deepMinutes + result.remMinutes)
+    private func stagesCard(result: SleepAnalysisResult, insights: SleepNightInsights) -> some View {
+        let totalTracked = max(1.0, Double(insights.displayDeepMinutes + insights.displayRemMinutes + insights.displayLightMinutes + insights.displayWasoMinutes))
         let rows: [StageRow] = [
-            StageRow(stage: .deep, minutes: result.deepMinutes),
-            StageRow(stage: .rem, minutes: result.remMinutes),
-            StageRow(stage: .light, minutes: result.lightMinutes),
-            StageRow(stage: .awake, minutes: result.awakeMinutes)
+            StageRow(stage: .deep, minutes: Double(insights.displayDeepMinutes)),
+            StageRow(stage: .rem, minutes: Double(insights.displayRemMinutes)),
+            StageRow(stage: .light, minutes: Double(insights.displayLightMinutes)),
+            StageRow(stage: .awake, minutes: Double(insights.displayWasoMinutes))
         ]
+        let sumSleepStr = AppFormatters.duration(minutes: Double(insights.displayTotalSleepMinutes))
+        let latText = insights.onsetLatencyMinutes.map { " · Einschlaflatenz: \(Int($0.rounded())) min (vor Einschlafen)" } ?? ""
 
         return VStack(alignment: .leading, spacing: 12) {
             Text("Schlafphasen")
@@ -398,7 +501,7 @@ struct SleepReportView: View {
                             .fill(item.stage.color)
                             .frame(width: 10, height: 10)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(item.stage.displayName)
+                            Text(item.stage == .awake ? "Wach (im Schlaf)" : item.stage.displayName)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Text(AppFormatters.duration(minutes: item.minutes))
@@ -410,6 +513,10 @@ struct SleepReportView: View {
                     .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
                 }
             }
+
+            Text("Tief + REM + Leicht = \(sumSleepStr) Gesamtschlaf\(latText)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))

@@ -7,10 +7,13 @@ struct AIAnalysisSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let context: AIAnalysisContext
+    var onSaveAnalysis: ((String) -> Void)? = nil
 
     @State private var hasAPIKey: Bool = KeychainHelper.hasGeminiAPIKey
     @State private var inlineAPIKey: String = ""
     @State private var selectedModelID: String = GeminiModelStore.selectedModelID
+    @State private var usedFallbackModel: Bool = false
+    @State private var loadedFromSaved: Bool = false
 
     @State private var messages: [AIChatMessage] = []
     @State private var inputText: String = ""
@@ -63,9 +66,17 @@ struct AIAnalysisSheet: View {
                 }
             }
             .task {
-                if hasAPIKey && !didStartInitial {
+                if !didStartInitial {
                     didStartInitial = true
-                    await runInitialAnalysis()
+                    if let saved = context.savedAnalysis, !saved.isEmpty {
+                        loadedFromSaved = true
+                        messages = [
+                            AIChatMessage(role: .user, text: context.initialPrompt),
+                            AIChatMessage(role: .model, text: saved, timestamp: context.savedAnalysisDate ?? Date())
+                        ]
+                    } else if hasAPIKey {
+                        await runInitialAnalysis()
+                    }
                 }
             }
         }
@@ -214,17 +225,42 @@ struct AIAnalysisSheet: View {
     }
 
     private var headerBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "sparkles")
-                .foregroundStyle(.indigo)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(context.subtitle)
-                    .font(.subheadline.weight(.semibold))
-                Text("Modell: \(GeminiModelStore.displayName(for: selectedModelID))")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(.indigo)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(context.subtitle)
+                        .font(.subheadline.weight(.semibold))
+                    if loadedFromSaved {
+                        let dateStr = context.savedAnalysisDate.map { AppFormatters.shortDateTime($0) } ?? "gespeichert"
+                        Text("Gespeicherte Analyse (\(dateStr)) · ↻ für neue Analyse")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        let fb = usedFallbackModel ? " (Auto-Fallback)" : ""
+                        Text("Modell: \(GeminiModelStore.displayName(for: selectedModelID))\(fb)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if context.imagePNGData != nil {
+                    Label("EKG-Bild", systemImage: "photo")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.indigo.opacity(0.14), in: Capsule())
+                        .foregroundStyle(.indigo)
+                }
             }
-            Spacer()
+
+            if let png = context.imagePNGData, let uiImg = UIImage(data: png) {
+                Image(uiImage: uiImg)
+                    .resizable()
+                    .scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
         }
         .padding(12)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
@@ -327,8 +363,10 @@ struct AIAnalysisSheet: View {
 
     private func runInitialAnalysis() async {
         selectedModelID = GeminiModelStore.selectedModelID
+        usedFallbackModel = false
+        loadedFromSaved = false
         messages = [AIChatMessage(role: .user, text: context.initialPrompt)]
-        await fetchReply()
+        await fetchReply(saveAsPrimary: true)
     }
 
     private func restartAnalysis() {
@@ -337,8 +375,9 @@ struct AIAnalysisSheet: View {
 
     private func sendFollowUp(_ text: String) {
         guard !isLoading else { return }
+        loadedFromSaved = false
         messages.append(AIChatMessage(role: .user, text: text))
-        Task { await fetchReply() }
+        Task { await fetchReply(saveAsPrimary: false) }
     }
 
     private func retryLastTurn() {
@@ -346,20 +385,26 @@ struct AIAnalysisSheet: View {
         if messages.isEmpty {
             Task { await runInitialAnalysis() }
         } else {
-            Task { await fetchReply() }
+            Task { await fetchReply(saveAsPrimary: messages.count == 1) }
         }
     }
 
-    private func fetchReply() async {
+    private func fetchReply(saveAsPrimary: Bool) async {
         isLoading = true
         errorMessage = nil
         do {
             let reply = try await GeminiAPIClient.sendChat(
                 contextSummary: context.dataSummary,
                 messages: messages,
-                modelID: selectedModelID
+                modelID: selectedModelID,
+                imagePNGData: context.imagePNGData
             )
-            messages.append(AIChatMessage(role: .model, text: reply))
+            selectedModelID = reply.usedModelID
+            usedFallbackModel = reply.usedFallback
+            messages.append(AIChatMessage(role: .model, text: reply.text))
+            if saveAsPrimary {
+                onSaveAnalysis?(reply.text)
+            }
         } catch {
             errorMessage = error.localizedDescription
         }

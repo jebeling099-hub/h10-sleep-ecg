@@ -55,6 +55,12 @@ struct SleepView: View {
     var body: some View {
         List {
             Section {
+                ReadinessCardView()
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+
+            Section {
                 nightControlCard
             }
             .listRowInsets(EdgeInsets())
@@ -144,9 +150,14 @@ struct SleepView: View {
                 .padding(.vertical, 20)
             } else if let active = engine.activeSession {
                 HStack {
-                    Label("Schlafaufzeichnung läuft", systemImage: "moon.zzz.fill")
-                        .font(.headline)
-                        .foregroundStyle(.indigo)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("Schlafaufzeichnung läuft", systemImage: "moon.zzz.fill")
+                            .font(.headline)
+                            .foregroundStyle(.indigo)
+                        Text("Gestartet um \(Self.alarmTimeFormatter.string(from: active.startDate)) Uhr")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Circle()
                         .fill(engine.connection.color)

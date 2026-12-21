@@ -19,6 +19,7 @@ struct LiveView: View {
     @State private var pausedRR: Double?
     @State private var pausedRMSSD: Double?
     @State private var showPowerSheet = false
+    @State private var showECGQuickCheck = false
 
     private let pointsPerMM: CGFloat = 4.0
 
@@ -31,6 +32,7 @@ struct LiveView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     headerCard
+                    ReadinessCardView()
                     bannersSection
                     ecgSection
                     todayCountsCard
@@ -42,6 +44,9 @@ struct LiveView: View {
             .background(Color(.systemGroupedBackground))
             .sheet(isPresented: $showPowerSheet) {
                 SensorPowerSheet()
+            }
+            .sheet(isPresented: $showECGQuickCheck) {
+                ECGQuickCheckSheet()
             }
         }
     }
@@ -248,6 +253,17 @@ struct LiveView: View {
                 }
 
                 Spacer()
+
+                Button {
+                    showECGQuickCheck = true
+                } label: {
+                    Label("30-s-Check", systemImage: "timer")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .controlSize(.small)
+                .disabled(engine.connection != .connected)
 
                 if engine.isECGStreamEnabled {
                     Button {

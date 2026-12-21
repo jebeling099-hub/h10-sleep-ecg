@@ -1252,4 +1252,64 @@ final class H10AnalysisTests: XCTestCase {
             snoozeDurationSeconds: 420.0, currentHR: 56.0, nightMedianHR: medHR
         ))
     }
+
+    // MARK: - ReadinessCalculator & SleepInsightsGenerator Tests
+
+    func testSleepInsightsReconciledTotalsLatencyAndFeedback() {
+        let start: Timestamp = 1_700_000_000.0
+        // 15 min latency (30 awake epochs), then 440 min sleep with 10 min WASO
+        let result = SleepAnalysisResult(
+            sleepOnset: start + 15.0 * 60.0,
+            wakeTime: start + 465.0 * 60.0,
+            totalSleepMinutes: 439.2,
+            sleepEfficiency: 0.94,
+            stages: [],
+            awakeMinutes: 25.0,
+            lightMinutes: 241.4,
+            deepMinutes: 100.4,
+            remMinutes: 97.4,
+            restingHR: 56.0,
+            avgRMSSD: 52.0,
+            avgRespirationRate: 14.0,
+            vesCount: 0,
+            svesCount: 0,
+            score: 88,
+            scoreComponents: []
+        )
+        let insights = SleepInsightsGenerator.generate(
+            recordingStart: start,
+            result: result,
+            epochs: [],
+            history: []
+        )
+        XCTAssertEqual(insights.onsetLatencyMinutes ?? -1, 15.0, accuracy: 0.1)
+        XCTAssertEqual(
+            insights.displayDeepMinutes + insights.displayRemMinutes + insights.displayLightMinutes,
+            insights.displayTotalSleepMinutes,
+            "Displayed sleep stage minutes must sum EXACTLY to displayed total sleep"
+        )
+        XCTAssertFalse(insights.strengths.isEmpty)
+    }
+
+    func testReadinessCalculatorRespondsToSleepAndPriorStrain() {
+        let now: Timestamp = 1_700_000_000.0
+        let goodNight = SleepAnalysisResult(
+            sleepOnset: now, wakeTime: now + 8 * 3600,
+            totalSleepMinutes: 460, sleepEfficiency: 0.94,
+            stages: [], awakeMinutes: 20, lightMinutes: 250, deepMinutes: 105, remMinutes: 105,
+            restingHR: 54, avgRMSSD: 58, avgRespirationRate: 14,
+            vesCount: 0, svesCount: 0, score: 92, scoreComponents: []
+        )
+        let fresh = ReadinessCalculator.calculate(
+            latestNightDate: now, sleepResult: goodNight,
+            history: [], userAge: 32, priorDayHighZoneMinutes: 0, subjectiveRecovery: 5
+        )
+        let fatigued = ReadinessCalculator.calculate(
+            latestNightDate: now, sleepResult: goodNight,
+            history: [], userAge: 32, priorDayHighZoneMinutes: 95, subjectiveRecovery: 2
+        )
+        XCTAssertGreaterThanOrEqual(fresh.score, 80)
+        XCTAssertGreaterThan(fresh.score, fatigued.score)
+        XCTAssertEqual(fresh.factors.count, 4)
+    }
 }

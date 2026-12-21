@@ -1,8 +1,14 @@
 import Foundation
 
 struct GeminiModelOption: Identifiable, Hashable, Codable, Sendable {
-    let id: String          // e.g. "gemini-2.5-flash" or "gemini-3.8-flash"
-    let displayName: String // e.g. "Gemini 2.5 Flash"
+    let id: String          // e.g. "gemini-flash-lite-latest" or "gemini-3.8-flash"
+    let displayName: String // e.g. "Gemini Flash-Lite Latest (Empfohlen)"
+}
+
+struct GeminiReply: Sendable {
+    let text: String
+    let usedModelID: String
+    let usedFallback: Bool
 }
 
 enum GeminiModelStore {
@@ -11,11 +17,10 @@ enum GeminiModelStore {
     private static let cachedModelsKey = "h10.geminiCachedModels"
 
     static let defaultModels: [GeminiModelOption] = [
-        GeminiModelOption(id: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash (Standard)"),
-        GeminiModelOption(id: "gemini-2.5-flash-lite", displayName: "Gemini 2.5 Flash-Lite"),
-        GeminiModelOption(id: "gemini-2.5-pro", displayName: "Gemini 2.5 Pro"),
-        GeminiModelOption(id: "gemini-3.8-flash", displayName: "Gemini 3.8 Flash"),
+        GeminiModelOption(id: "gemini-flash-lite-latest", displayName: "Gemini Flash-Lite Latest (Empfohlen)"),
         GeminiModelOption(id: "gemini-3.5-flash-lite", displayName: "Gemini 3.5 Flash-Lite"),
+        GeminiModelOption(id: "gemini-3.1-flash-lite", displayName: "Gemini 3.1 Flash-Lite"),
+        GeminiModelOption(id: "gemini-3.8-flash", displayName: "Gemini 3.8 Flash"),
         GeminiModelOption(id: "gemini-3.1-pro-preview", displayName: "Gemini 3.1 Pro Preview")
     ]
 
@@ -27,7 +32,7 @@ enum GeminiModelStore {
             if let legacy = UserDefaults.standard.string(forKey: legacySelectedKey), !legacy.isEmpty {
                 return legacy
             }
-            return "gemini-2.5-flash"
+            return "gemini-flash-lite-latest"
         }
         set {
             let trimmed = normalizeModelID(newValue)
@@ -69,6 +74,31 @@ enum GeminiModelStore {
             trimmed = String(trimmed.dropFirst("models/".count))
         }
         return trimmed
+    }
+
+    /// Builds an ordered fallback list starting with `primary` followed by reliable Flash-Lite / Flash models.
+    static func fallbackCandidates(startingWith primary: String) -> [String] {
+        var list: [String] = []
+        var seen: Set<String> = []
+        func add(_ id: String) {
+            let n = normalizeModelID(id)
+            guard !n.isEmpty, !seen.contains(n) else { return }
+            seen.insert(n)
+            list.append(n)
+        }
+
+        add(primary)
+        add("gemini-flash-lite-latest")
+        add("gemini-3.5-flash-lite")
+        add("gemini-3.1-flash-lite")
+        add("gemini-3.8-flash")
+        for m in availableModels where m.id.lowercased().contains("flash-lite") {
+            add(m.id)
+        }
+        for m in availableModels where m.id.lowercased().contains("flash") && !m.id.lowercased().contains("preview") {
+            add(m.id)
+        }
+        return Array(list.prefix(4))
     }
 }
 
@@ -113,7 +143,9 @@ enum GeminiAPIError: LocalizedError {
             case 404:
                 return "Modell nicht gefunden (404): Lade in den Einstellungen über „Verfügbare Modelle laden“ die für deinen Key freigeschalteten Modelle."
             case 429:
-                return "Free-Tier-Limit erreicht (429): Bitte kurz warten oder in den Einstellungen auf ein Flash-Modell wechseln."
+                return "Free-Tier-Limit erreicht (429): Bitte kurz warten."
+            case 503:
+                return "Google-Server derzeit überlastet (503) – auch die Fallback-Modelle waren ausgelastet. Bitte in 1 Minute erneut versuchen."
             default:
                 return "API-Fehler (\(code)): \(msg)"
             }
@@ -125,11 +157,25 @@ enum GeminiAPIError: LocalizedError {
     }
 }
 
-/// Lightweight native URLSession client for the Google Gemini REST API.
+/// Lightweight native URLSession client for the Google Gemini REST API
+/// with multimodal PNG support and automatic 503/429/404 retry & model fallback.
 enum GeminiAPIClient {
     private struct GenerateRequest: Encodable {
+        struct InlineData: Encodable {
+            let mimeType: String
+            let data: String
+        }
         struct Part: Encodable {
-            let text: String
+            let text: String?
+            let inlineData: InlineData?
+            init(text: String) {
+                self.text = text
+                self.inlineData = nil
+            }
+            init(pngData: Data) {
+                self.text = nil
+                self.inlineData = InlineData(mimeType: "image/png", data: pngData.base64EncodedString())
+            }
         }
         struct Content: Encodable {
             let role: String?
@@ -182,11 +228,10 @@ enum GeminiAPIClient {
     - Antworte immer auf Deutsch, klar strukturiert (kurze Überschriften, Stichpunkte, prägnante Einordnung).
     - Berücksichtige die physikalischen Grenzen eines 1-Kanal-Brustgurts (Polar H10, 130 Hz EKG, 25 Hz ACC): Unterscheide sauber zwischen echten physiologischen Mustern und möglichen Messartefakten (Elektrodenkontakt, Umdrehen im Bett, Backup-RR-Lücken, Muskelrauschen/EMG, respiratorische Sinusarrhythmie).
     - Bei Schlafdaten: Ordne Schlafdauer, Effizienz, Schlafphasen-Verteilung (Tiefschlaf im 1. Drittel vs. REM morgens), nächtliche HF-Kurve, RMSSD, Atemfrequenz und den subjektiven Morgen-Check-in gemeinsam ein.
-    - Bei Rhythmus-Ereignissen (VES, SVES, Pause, AF-Verdacht): Prüfe Plausibilität anhand der RR-Intervalle, Herzfrequenz und Signalqualität; weise sachlich darauf hin, wenn es nach einem möglichen Fehlalarm aussieht, und empfiehl bei wiederkehrenden oder symptomatischen Auffälligkeiten eine ärztliche Abklärung (12-Kanal-EKG / Langzeit-EKG).
-    - Stelle niemals verbindliche medizinische Diagnosen und erwähne kurz, dass dies eine Orientierung und kein Ersatz für ärztliche Diagnostik ist, wenn es um Rhythmus-Auffälligkeiten geht.
+    - Bei Rhythmus-Ereignissen (VES, SVES, Pause, AF-Verdacht): Wenn ein EKG-Bild beiliegt, beurteile sichtbar P-Wellen, QRS-Breite, T-Wellen und Grundlinien-Stabilität mit. Weise sachlich auf mögliche Fehlalarme hin und empfiehl bei wiederkehrenden oder symptomatischen Auffälligkeiten eine ärztliche Abklärung.
+    - Stelle niemals verbindliche medizinische Diagnosen und weise kurz darauf hin, dass dies eine Orientierung und kein Medizinprodukt ist.
     """
 
-    /// Fetches all `generateContent`-capable Gemini models currently enabled for the user's API key.
     static func fetchAvailableModels(apiKey: String? = nil) async throws -> [GeminiModelOption] {
         let key = (apiKey ?? KeychainHelper.loadGeminiAPIKey())?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !key.isEmpty else {
@@ -227,7 +272,6 @@ enum GeminiAPIClient {
             guard methods.contains("generateContent") else { continue }
             let id = GeminiModelStore.normalizeModelID(entry.name)
             let lower = id.lowercased()
-            // Keep Gemini text/multimodal chat models; exclude embeddings, image-only, tts, robotics, computer-use
             guard lower.hasPrefix("gemini-") else { continue }
             if lower.contains("embedding") || lower.contains("tts") || lower.contains("image") || lower.contains("imagen") || lower.contains("veo") || lower.contains("aqa") {
                 continue
@@ -239,7 +283,6 @@ enum GeminiAPIClient {
             options.append(GeminiModelOption(id: id, displayName: title))
         }
 
-        // Sort newest generation first (descending lexicographical on id puts gemini-4 > gemini-3 > gemini-2.5)
         options.sort { lhs, rhs in
             lhs.id.localizedStandardCompare(rhs.id) == .orderedDescending
         }
@@ -250,17 +293,71 @@ enum GeminiAPIClient {
         return options
     }
 
+    /// Sends chat with optional multimodal PNG image, automatic 503 backoff retry, and Flash-Lite fallback.
     static func sendChat(
         contextSummary: String,
         messages: [AIChatMessage],
         modelID: String = GeminiModelStore.selectedModelID,
-        apiKey: String? = nil
-    ) async throws -> String {
+        imagePNGData: Data? = nil,
+        apiKey: String? = nil,
+        allowFallback: Bool = true
+    ) async throws -> GeminiReply {
         let key = (apiKey ?? KeychainHelper.loadGeminiAPIKey())?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !key.isEmpty else {
             throw GeminiAPIError.missingAPIKey
         }
 
+        let primary = GeminiModelStore.normalizeModelID(modelID)
+        let candidates = allowFallback
+            ? GeminiModelStore.fallbackCandidates(startingWith: primary)
+            : [primary]
+
+        var lastError: Error = GeminiAPIError.emptyResponse
+
+        for (idx, candidateModel) in candidates.enumerated() {
+            let maxAttempts = (idx == 0) ? 2 : 1 // 1 quick retry on primary 503, then move to fallback
+            for attempt in 0..<maxAttempts {
+                do {
+                    let text = try await executeSingleCall(
+                        contextSummary: contextSummary,
+                        messages: messages,
+                        modelID: candidateModel,
+                        imagePNGData: imagePNGData,
+                        apiKey: key
+                    )
+                    return GeminiReply(
+                        text: text,
+                        usedModelID: candidateModel,
+                        usedFallback: candidateModel != primary
+                    )
+                } catch let err as GeminiAPIError {
+                    lastError = err
+                    switch err {
+                    case let .httpError(code, _) where code == 503 || code == 429 || code == 404:
+                        if code == 503 && attempt + 1 < maxAttempts {
+                            try? await Task.sleep(nanoseconds: 1_800_000_000)
+                            continue
+                        }
+                        break // try next fallback candidate
+                    default:
+                        throw err // 400/401/403/network -> don't retry blindly
+                    }
+                } catch {
+                    throw error
+                }
+            }
+        }
+
+        throw lastError
+    }
+
+    private static func executeSingleCall(
+        contextSummary: String,
+        messages: [AIChatMessage],
+        modelID: String,
+        imagePNGData: Data?,
+        apiKey: String
+    ) async throws -> String {
         let cleanModel = GeminiModelStore.normalizeModelID(modelID)
         guard !cleanModel.isEmpty,
               let encodedModel = cleanModel.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
@@ -272,13 +369,12 @@ enum GeminiAPIClient {
         request.httpMethod = "POST"
         request.timeoutInterval = 45
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
 
         var apiContents: [GenerateRequest.Content] = []
         for (idx, msg) in messages.enumerated() {
-            let text: String
             if idx == 0 && msg.role == .user {
-                text = """
+                let text = """
                 Hier sind die strukturierten Messdaten aus der App:
 
                 \(contextSummary)
@@ -286,10 +382,14 @@ enum GeminiAPIClient {
                 Aufgabe / Frage:
                 \(msg.text)
                 """
+                var parts: [GenerateRequest.Part] = [GenerateRequest.Part(text: text)]
+                if let png = imagePNGData, !png.isEmpty {
+                    parts.append(GenerateRequest.Part(pngData: png))
+                }
+                apiContents.append(.init(role: msg.role.rawValue, parts: parts))
             } else {
-                text = msg.text
+                apiContents.append(.init(role: msg.role.rawValue, parts: [.init(text: msg.text)]))
             }
-            apiContents.append(.init(role: msg.role.rawValue, parts: [.init(text: text)]))
         }
 
         let payload = GenerateRequest(
@@ -332,11 +432,14 @@ enum GeminiAPIClient {
 
     static func testConnection(apiKey: String, modelID: String) async throws -> String {
         let ping = AIChatMessage(role: .user, text: "Antworte nur mit: Verbindung erfolgreich.")
-        return try await sendChat(
+        let reply = try await sendChat(
             contextSummary: "Verbindungstest der H10 Sleep & ECG App.",
             messages: [ping],
             modelID: modelID,
-            apiKey: apiKey
+            imagePNGData: nil,
+            apiKey: apiKey,
+            allowFallback: false
         )
+        return reply.text
     }
 }

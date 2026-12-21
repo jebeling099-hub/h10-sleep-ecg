@@ -72,7 +72,11 @@ struct ActivityReportView: View {
             Text("Dieser Aktivitätsbericht wird dauerhaft gelöscht.")
         }
         .sheet(item: $aiContext) { ctx in
-            AIAnalysisSheet(context: ctx)
+            AIAnalysisSheet(context: ctx) { savedText in
+                record.savedAIAnalysis = savedText
+                record.savedAIAnalysisDate = Date()
+                try? modelContext.save()
+            }
         }
         .onAppear {
             if !didLoad {
