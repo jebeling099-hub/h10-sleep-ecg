@@ -8,3 +8,4 @@ build/
 .swiftpm/
 *.ipa
 Packages/H10Analysis/.build/
+*.pdf
