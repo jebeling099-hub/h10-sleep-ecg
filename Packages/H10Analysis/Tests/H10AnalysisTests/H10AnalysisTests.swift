@@ -939,11 +939,11 @@ final class H10AnalysisTests: XCTestCase {
         analyzer.process(acc: acc)
         XCTAssertNotNil(analyzer.currentRespirationRate, "Subtle chest ACC respiration (2 mg) should be detected")
 
-        // Also verify RSA respiration fallback when ACC is absent
+        // Also verify RSA respiration fallback when ACC is absent (> 30 s so first epoch completes)
         let rrAnalyzer = RealtimeAnalyzer()
         var rrs: [RRInterval] = []
         var t = startTime
-        for _ in 0..<35 {
+        for _ in 0..<45 {
             let breathPhase = sin(2.0 * .pi * 0.25 * (t - startTime))
             let ms = 850.0 + 60.0 * breathPhase
             t += ms / 1000.0
