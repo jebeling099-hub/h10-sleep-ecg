@@ -14,6 +14,7 @@ public final class RealtimeAnalyzer {
     public var config: AnalyzerConfig {
         didSet {
             arrhythmiaDetector.config = config
+            artifactDetector.updatePauseSeconds(config.pauseSeconds)
             epochAggregator.epochDuration = config.epochSeconds
         }
     }

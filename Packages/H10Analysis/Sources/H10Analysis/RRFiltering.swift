@@ -287,8 +287,8 @@ public enum RSARespirationEstimator {
             guard segIdx < filteredSegments.count else { break }
             let seg = filteredSegments[segIdx]
 
-            // Require the epoch itself to lie inside the contiguous gap-free segment
-            guard ep.start >= seg.startTime && (ep.start + ep.duration) <= seg.endTime else {
+            // Require the epoch itself to lie inside the contiguous gap-free segment (2 s edge tolerance for first/last beat)
+            guard ep.start >= seg.startTime - 2.0 && (ep.start + ep.duration) <= seg.endTime + 2.0 else {
                 continue
             }
 

@@ -29,9 +29,9 @@ struct EventsView: View {
     }
 
     private var sessionGroups: [EventSessionGroup] {
-        let sleepMap = Dictionary(uniqueKeysWithValues: sleepSessions.map { ($0.id, $0) })
-        let activityMap = Dictionary(uniqueKeysWithValues: activitySessions.map { ($0.id, $0) })
-        let liveMap = Dictionary(uniqueKeysWithValues: liveSessions.map { ($0.id, $0) })
+        let sleepMap = Dictionary(sleepSessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let activityMap = Dictionary(activitySessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let liveMap = Dictionary(liveSessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         let filtered = selectedKind == nil ? events : events.filter { $0.sessionKind == selectedKind }
         let cal = Calendar.current

@@ -8,9 +8,6 @@ struct H10App: App {
             RootView()
                 .tint(.red)
                 .modelContainer(AppEngine.shared.modelContainer)
-                .onAppear {
-                    AppEngine.shared.connect()
-                }
         }
     }
 }

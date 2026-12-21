@@ -120,6 +120,8 @@ final class AppEngine {
     @ObservationIgnored private var bleManager: PolarH10Manager!
 
     @ObservationIgnored private var sessionEpochs: [EpochSummary] = []
+    @ObservationIgnored private var sessionRawRR: [RawSleepRR] = []
+    @ObservationIgnored private let maxSessionRawRR: Int = 60_000
     @ObservationIgnored private var lastEpochPersistDate: Date = .distantPast
     @ObservationIgnored private var currentCalendarDay: Date = Calendar.current.startOfDay(for: Date())
     @ObservationIgnored private var activeExerciseId: String?
@@ -234,6 +236,7 @@ final class AppEngine {
     // MARK: - Connection API
 
     func connect() {
+        guard !connection.isActiveOrBusy else { return }
         bleManager.connect(rememberedDeviceId: deviceId)
     }
 
@@ -270,6 +273,7 @@ final class AppEngine {
 
         activeSession = session
         sessionEpochs = []
+        sessionRawRR = []
         lastEpochPersistDate = now
 
         let exerciseId = "H10_\(Int(now.timeIntervalSince1970))"
@@ -297,6 +301,10 @@ final class AppEngine {
 
         let flushed = await pipeline.flushAndStopNight()
         sessionEpochs.append(contentsOf: flushed.epochs)
+        if !flushed.rawRR.isEmpty && sessionRawRR.count < maxSessionRawRR {
+            let remaining = maxSessionRawRR - sessionRawRR.count
+            sessionRawRR.append(contentsOf: flushed.rawRR.prefix(remaining))
+        }
 
         // Best-effort stop & fetch H10 internal RR backup recording
         let backupRR = await bleManager.stopAndFetchH10RRRecording(
@@ -319,7 +327,7 @@ final class AppEngine {
         }
 
         let backupRawRR = backupRR.map { RawSleepRR(t: $0.t, ms: $0.ms, source: .backupRR) }
-        let mergedRawRR = RRFiltering.mergeRawRR(stream: flushed.rawRR, backup: backupRawRR)
+        let mergedRawRR = RRFiltering.mergeRawRR(stream: sessionRawRR, backup: backupRawRR)
         let finalEpochs = mergedRawRR.isEmpty ? baseEpochs : SleepAnalyzer.enrichEpochs(baseEpochs, rawRR: mergedRawRR)
         let history = historicalNights(before: sessionStartDate)
 
@@ -345,6 +353,7 @@ final class AppEngine {
 
         activeSession = nil
         sessionEpochs = []
+        sessionRawRR = []
         activeExerciseId = nil
         isOfflineBackupActive = false
         userDefaults.removeObject(forKey: DefaultsKey.activeExerciseId)
@@ -661,13 +670,24 @@ final class AppEngine {
             try? context.save()
         }
 
-        if !snapshot.drainedEpochs.isEmpty, let session = activeSession {
-            sessionEpochs.append(contentsOf: snapshot.drainedEpochs)
-            let now = Date()
-            if now.timeIntervalSince(lastEpochPersistDate) >= 300.0 {
-                session.epochs = sessionEpochs
-                try? modelContainer.mainContext.save()
-                lastEpochPersistDate = now
+        if let session = activeSession {
+            if !snapshot.drainedNightRawRR.isEmpty && sessionRawRR.count < maxSessionRawRR {
+                let remaining = maxSessionRawRR - sessionRawRR.count
+                sessionRawRR.append(contentsOf: snapshot.drainedNightRawRR.prefix(remaining))
+            }
+            if !snapshot.drainedEpochs.isEmpty {
+                sessionEpochs.append(contentsOf: snapshot.drainedEpochs)
+            }
+            if !snapshot.drainedEpochs.isEmpty || !snapshot.drainedNightRawRR.isEmpty {
+                let now = Date()
+                if now.timeIntervalSince(lastEpochPersistDate) >= 300.0 {
+                    session.epochs = sessionEpochs
+                    if !sessionRawRR.isEmpty {
+                        session.rawRR = sessionRawRR
+                    }
+                    try? modelContainer.mainContext.save()
+                    lastEpochPersistDate = now
+                }
             }
         }
     }
@@ -756,10 +776,10 @@ final class AppEngine {
     private func recomputePowerMetrics() {
         if connection == .connected {
             var ma = 0.42
-            if isECGStreamActuallyActive || isECGStreamEnabled {
+            if isECGStreamActuallyActive {
                 ma += 1.25
             }
-            if isACCStreamActuallyActive || isECGStreamEnabled {
+            if isACCStreamActuallyActive {
                 ma += 0.35
             }
             if isOfflineBackupActive {
@@ -829,6 +849,10 @@ final class AppEngine {
         }
         activeSession = unfinished
         sessionEpochs = unfinished.epochs
+        sessionRawRR = unfinished.rawRR
+        if activeExerciseId != nil {
+            isOfflineBackupActive = true
+        }
         lastEpochPersistDate = Date()
         pipeline.startNight(discardPriorEpochs: false)
     }

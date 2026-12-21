@@ -428,8 +428,15 @@ final class PolarH10Manager: NSObject {
                 self.callbacks.onECGStatus("EKG-Fehler: \(err)")
             }
 
-            if Task.isCancelled || !self.getConnected() || !self.getECGStreamingEnabled() { return }
-            await self.startACCStreamSequentially(deviceId: deviceId)
+            if !Task.isCancelled && self.getConnected() && self.getECGStreamingEnabled() {
+                await self.startACCStreamSequentially(deviceId: deviceId)
+            }
+
+            if !Task.isCancelled {
+                self.bleQueue.async { [weak self] in
+                    self?.pmdSetupTask = nil
+                }
+            }
         }
     }
 
@@ -591,7 +598,7 @@ final class PolarH10Manager: NSObject {
         defer { stateLock.unlock() }
 
         let diff = abs(nowUnix - polarSec)
-        if diff < 86_400.0 {
+        if diff < 5.0 {
             if isECG {
                 ecgClockOffset = 0.0
                 lastECGPolarSec = polarSec

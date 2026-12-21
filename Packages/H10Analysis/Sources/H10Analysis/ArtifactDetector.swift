@@ -3,7 +3,7 @@ import Foundation
 /// Real-time ECG artifact and signal-quality detector (O(1) per sample).
 struct ArtifactDetector {
     private let sampleRate: Double
-    private let flatlineThresholdSeconds: Double
+    private var flatlineThresholdSeconds: Double
 
     // Saturation detection
     private let saturationThresholdUV: Int32 = 25_000
@@ -43,6 +43,10 @@ struct ArtifactDetector {
         self.hfSqAvg = MovingAverageFilter(windowSize: oneSec)
         self.signalSqAvg = MovingAverageFilter(windowSize: oneSec)
         self.baselineHP = BiquadFilter.butterworthHighpass(cutoffHz: 0.5, sampleRate: self.sampleRate)
+    }
+
+    mutating func updatePauseSeconds(_ pauseSeconds: Double) {
+        flatlineThresholdSeconds = max(6.0, pauseSeconds + 2.5)
     }
 
     mutating func updateMovement(mg: Double, at t: Timestamp) {
