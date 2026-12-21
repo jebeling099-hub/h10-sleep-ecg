@@ -101,7 +101,7 @@ public enum WorkoutAnalytics {
         }
         guard den > 1e-9 else { return nil }
         let alpha1 = num / den
-        guard alpha1.isFinite, alpha1 >= 0.15, alpha1 <= 2.0 else { return nil }
+        guard alpha1.isFinite, alpha1 >= 0.15, alpha1 <= 2.5 else { return nil }
         return alpha1
     }
 

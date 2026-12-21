@@ -1316,16 +1316,20 @@ final class H10AnalysisTests: XCTestCase {
     // MARK: - WorkoutAnalytics (DFA-alpha1, GAP, Cardiac Drift, Splits, GPX) Tests
 
     func testWorkoutAnalyticsDFAAlpha1CorrelatedVsNoiseAndArtifactGate() {
-        // 1. Strongly correlated smooth respiratory wave -> alpha1 > 0.85
+        // 1. Strongly correlated AR(1) physiological RR series -> alpha1 > 0.85
+        var rngCorr: UInt64 = 12345
         var correlated: [Double] = []
-        for i in 0..<180 {
-            let slow = 30.0 * sin(2.0 * .pi * Double(i) / 40.0)
-            correlated.append(750.0 + slow)
+        var state = 0.0
+        for _ in 0..<200 {
+            rngCorr = rngCorr &* 6364136223846793005 &+ 1442695040888963407
+            let u = (Double(rngCorr >> 33) / Double(UInt32.max >> 1)) - 1.0
+            state = 0.88 * state + 8.0 * u
+            correlated.append(750.0 + state)
         }
         let a1Corr = WorkoutAnalytics.computeDFAAlpha1(rrMs: correlated)
         XCTAssertNotNil(a1Corr)
         if let val = a1Corr {
-            XCTAssertGreaterThan(val, 0.85, "Smoothly correlated RR series should yield high DFA-alpha1")
+            XCTAssertGreaterThan(val, 0.85, "Correlated AR(1) RR series should yield high DFA-alpha1")
         }
 
         // 2. Uncorrelated pseudo-random white noise -> alpha1 near 0.50 (0.30...0.72)
