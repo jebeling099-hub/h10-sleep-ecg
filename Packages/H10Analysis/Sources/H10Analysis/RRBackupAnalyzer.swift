@@ -22,20 +22,11 @@ public enum RRBackupAnalyzer {
             let rmssd: Double?
 
             if !cleanRRs.isEmpty {
-                let filteredRRs = filterJumpOutliers(cleanRRs)
-                let useRRs = filteredRRs.isEmpty ? cleanRRs : filteredRRs
-                let meanRR = useRRs.reduce(0.0, +) / Double(useRRs.count)
-                meanHR = meanRR > 1.0 ? (60_000.0 / meanRR) : nil
-                if let maxRR = useRRs.max(), maxRR > 1.0 {
-                    minHR = 60_000.0 / maxRR
-                } else {
-                    minHR = nil
-                }
-                if useRRs.count >= 6, let rawRmssd = HRVCalculator.rmssd(useRRs) {
-                    rmssd = min(180.0, rawRmssd)
-                } else {
-                    rmssd = nil
-                }
+                let valid = RRFiltering.validityFlags(for: cleanRRs)
+                let stats = RRFiltering.hrStats(rrs: cleanRRs, valid: valid)
+                meanHR = stats.meanHR
+                minHR = stats.minHR
+                rmssd = RRFiltering.pairMaskedRMSSD(rrs: cleanRRs, valid: valid, epochSeconds: epochSeconds)
             } else {
                 meanHR = nil
                 minHR = nil
@@ -76,6 +67,15 @@ public enum RRBackupAnalyzer {
         }
         flushBucket(currentBucket)
 
+        // Batch zero-phase RSA respiration estimation over the contiguous backup RR stream
+        let rawBackup = sorted.map { RawSleepRR(t: $0.t, ms: $0.ms, source: .backupRR) }
+        let rsaRates = RSARespirationEstimator.estimatePerEpoch(rawRR: rawBackup, epochs: result)
+        for i in 0..<result.count {
+            if result[i].respirationRate == nil {
+                result[i].respirationRate = rsaRates[i]
+            }
+        }
+
         return result
     }
 
@@ -105,31 +105,5 @@ public enum RRBackupAnalyzer {
 
         merged.sort { $0.start < $1.start }
         return merged
-    }
-
-    /// Reject sudden non-physiological RR jumps (> 22% or > 220 ms vs. local median / neighbor)
-    /// that inflate RMSSD to 300–600 ms on brief electrode contact loss.
-    static func filterJumpOutliers(_ rrs: [Double]) -> [Double] {
-        guard rrs.count >= 3 else { return rrs }
-        let sorted = rrs.sorted()
-        let med = sorted[sorted.count / 2]
-        var out: [Double] = []
-        out.reserveCapacity(rrs.count)
-
-        for i in 0..<rrs.count {
-            let v = rrs[i]
-            guard v >= 280.0 && v <= 2200.0 else { continue }
-            if med > 1.0 && abs(v - med) / med > 0.30 {
-                continue
-            }
-            if let prev = out.last {
-                let diff = abs(v - prev)
-                if diff > max(220.0, 0.22 * prev) {
-                    continue
-                }
-            }
-            out.append(v)
-        }
-        return out
     }
 }

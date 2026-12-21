@@ -368,3 +368,149 @@ public enum HeartRateZone: Int, Sendable, Codable, CaseIterable, Identifiable {
         return .zone5
     }
 }
+
+// MARK: - Sleep Raw RR, Historical Baseline & Validation Context
+
+public struct RawSleepRR: Sendable, Codable, Equatable {
+    public var t: Timestamp
+    public var ms: Double
+    public var source: EpochSource
+    public init(t: Timestamp, ms: Double, source: EpochSource) {
+        self.t = t; self.ms = ms; self.source = source
+    }
+}
+
+public struct HistoricalNightMetrics: Sendable, Codable, Equatable {
+    public var date: Timestamp
+    public var totalSleepMinutes: Double
+    public var restingHR: Double?
+    public var avgRMSSD: Double?
+    public init(date: Timestamp, totalSleepMinutes: Double, restingHR: Double?, avgRMSSD: Double?) {
+        self.date = date
+        self.totalSleepMinutes = totalSleepMinutes
+        self.restingHR = restingHR
+        self.avgRMSSD = avgRMSSD
+    }
+}
+
+public enum SleepContextTag: String, Sendable, Codable, CaseIterable, Identifiable {
+    case training
+    case lateMeal
+    case restless
+    case alcohol
+    case stress
+    case sick
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .training: return "Training"
+        case .lateMeal: return "Spätes Essen"
+        case .restless: return "Unruhig / Wach"
+        case .alcohol: return "Alkohol"
+        case .stress: return "Stress"
+        case .sick: return "Erkältet / Krank"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .training: return "figure.run"
+        case .lateMeal: return "fork.knife"
+        case .restless: return "bed.double"
+        case .alcohol: return "wineglass"
+        case .stress: return "bolt.heart"
+        case .sick: return "thermometer.medium"
+        }
+    }
+}
+
+/// Compact packed binary codec (7 bytes/beat + LZFSE compression) for overnight raw RR persistence.
+/// 30,000 beats (~8 h) compress to ~50–80 KB instead of 2–4 MB JSON.
+public enum SleepRRCodec {
+    private static let magic: [UInt8] = [0x48, 0x31, 0x52, 0x52] // "H1RR"
+    private static let version: UInt8 = 1
+    private static let headerSize = 17 // 4 magic + 1 ver + 8 baseTimestamp + 4 count
+    private static let recordSize = 7  // 4 offsetMs + 2 rrMs + 1 source
+
+    public static func encode(_ samples: [RawSleepRR]) -> Data? {
+        guard !samples.isEmpty else { return nil }
+        let sorted = samples.sorted { $0.t < $1.t }
+        let base = sorted[0].t
+        let count = sorted.count
+
+        var raw = Data(capacity: headerSize + count * recordSize)
+        raw.append(contentsOf: magic)
+        raw.append(version)
+
+        var baseBits = base.bitPattern.littleEndian
+        withUnsafeBytes(of: &baseBits) { raw.append(contentsOf: $0) }
+
+        var countLE = UInt32(clamping: count).littleEndian
+        withUnsafeBytes(of: &countLE) { raw.append(contentsOf: $0) }
+
+        for sample in sorted {
+            let offsetMsDouble = max(0.0, (sample.t - base) * 1000.0)
+            var offsetLE = UInt32(clamping: Int64(offsetMsDouble.rounded())).littleEndian
+            withUnsafeBytes(of: &offsetLE) { raw.append(contentsOf: $0) }
+
+            let rrClamped = min(65_535.0, max(0.0, sample.ms.rounded()))
+            var rrLE = UInt16(rrClamped).littleEndian
+            withUnsafeBytes(of: &rrLE) { raw.append(contentsOf: $0) }
+
+            let srcByte: UInt8 = (sample.source == .backupRR) ? 1 : 0
+            raw.append(srcByte)
+        }
+
+        if let compressed = try? (raw as NSData).compressed(using: .lzfse) as Data {
+            return compressed
+        }
+        return raw
+    }
+
+    public static func decode(_ data: Data) -> [RawSleepRR] {
+        guard !data.isEmpty else { return [] }
+        let raw: Data
+        if data.count >= 4 && Array(data.prefix(4)) == magic {
+            raw = data
+        } else if let decompressed = try? (data as NSData).decompressed(using: .lzfse) as Data {
+            raw = decompressed
+        } else {
+            return []
+        }
+
+        guard raw.count >= headerSize,
+              Array(raw.prefix(4)) == magic,
+              raw[4] == version else {
+            return []
+        }
+
+        let baseBits = raw.withUnsafeBytes { ptr -> UInt64 in
+            ptr.loadUnaligned(fromByteOffset: 5, as: UInt64.self)
+        }
+        let base = Double(bitPattern: UInt64(littleEndian: baseBits))
+
+        let countLE = raw.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 13, as: UInt32.self)
+        }
+        let count = Int(UInt32(littleEndian: countLE))
+        guard count > 0, raw.count >= headerSize + count * recordSize else { return [] }
+
+        var out: [RawSleepRR] = []
+        out.reserveCapacity(count)
+
+        raw.withUnsafeBytes { ptr in
+            for i in 0..<count {
+                let off = headerSize + i * recordSize
+                let offsetMs = UInt32(littleEndian: ptr.loadUnaligned(fromByteOffset: off, as: UInt32.self))
+                let rrMs = UInt16(littleEndian: ptr.loadUnaligned(fromByteOffset: off + 4, as: UInt16.self))
+                let srcByte = ptr.load(fromByteOffset: off + 6, as: UInt8.self)
+                let t = base + Double(offsetMs) / 1000.0
+                let src: EpochSource = (srcByte == 1) ? .backupRR : .stream
+                out.append(RawSleepRR(t: t, ms: Double(rrMs), source: src))
+            }
+        }
+        return out
+    }
+}

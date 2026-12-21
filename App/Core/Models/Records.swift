@@ -70,6 +70,12 @@ final class SleepSessionRecord {
     @Attribute(.externalStorage) var resultData: Data?
     /// JSON-encoded `[EpochSummary]`.
     @Attribute(.externalStorage) var epochsData: Data?
+    /// Packed binary (7 bytes/beat + LZFSE) unfiltered raw RR intervals (`SleepRRCodec`).
+    @Attribute(.externalStorage) var rawRRData: Data?
+    /// Subjective morning recovery rating (1...5) for validation anchor.
+    var subjectiveRecovery: Int?
+    /// Comma-separated `SleepContextTag.rawValue` entries for validation anchor.
+    var contextTagsRaw: String?
 
     init(id: UUID = UUID(), startDate: Date) {
         self.id = id
@@ -81,6 +87,9 @@ final class SleepSessionRecord {
         self.svesCount = 0
         self.afibSuspectedMinutes = 0
         self.usedBackupRR = false
+        self.rawRRData = nil
+        self.subjectiveRecovery = nil
+        self.contextTagsRaw = nil
     }
 
     var result: SleepAnalysisResult? {
@@ -91,6 +100,22 @@ final class SleepSessionRecord {
     var epochs: [EpochSummary] {
         get { epochsData.flatMap { try? jsonDecoder.decode([EpochSummary].self, from: $0) } ?? [] }
         set { epochsData = try? jsonEncoder.encode(newValue) }
+    }
+
+    var rawRR: [RawSleepRR] {
+        get { rawRRData.map { SleepRRCodec.decode($0) } ?? [] }
+        set { rawRRData = SleepRRCodec.encode(newValue) }
+    }
+
+    var contextTags: Set<SleepContextTag> {
+        get {
+            guard let raw = contextTagsRaw, !raw.isEmpty else { return [] }
+            return Set(raw.split(separator: ",").compactMap { SleepContextTag(rawValue: String($0)) })
+        }
+        set {
+            let sorted = newValue.map(\.rawValue).sorted()
+            contextTagsRaw = sorted.isEmpty ? nil : sorted.joined(separator: ",")
+        }
     }
 }
 

@@ -953,4 +953,229 @@ final class H10AnalysisTests: XCTestCase {
         let epochs = rrAnalyzer.drainEpochs()
         XCTAssertNotNil(epochs.first?.respirationRate, "RSA respiration fallback should estimate breaths/min from RR")
     }
+
+    // MARK: - Frozen v2 Sleep Methodology Edge-Case Tests
+
+    func testSleepRRCodecRoundTripAndCompactSize() {
+        let base: Timestamp = 1_700_000_000.0
+        var samples: [RawSleepRR] = []
+        samples.reserveCapacity(30_000)
+        var t = base
+        for i in 0..<30_000 {
+            let ms = Double(850 + (i % 41) - 20)
+            t += ms / 1000.0
+            let src: EpochSource = (i >= 10_000 && i < 12_000) ? .backupRR : .stream
+            samples.append(RawSleepRR(t: t, ms: ms, source: src))
+        }
+
+        let encoded = SleepRRCodec.encode(samples)
+        XCTAssertNotNil(encoded)
+        if let data = encoded {
+            XCTAssertLessThan(data.count, 140_000, "30,000 beats packed + LZFSE should stay compact (< 140 KB)")
+            let decoded = SleepRRCodec.decode(data)
+            XCTAssertEqual(decoded.count, samples.count)
+            XCTAssertEqual(decoded[0].ms, samples[0].ms, accuracy: 0.5)
+            XCTAssertEqual(decoded[10_500].source, .backupRR)
+            XCTAssertEqual(decoded[20_000].source, .stream)
+            XCTAssertEqual(decoded.last!.t, samples.last!.t, accuracy: 0.002)
+        }
+    }
+
+    func testRRFilteringPairMaskedNoCrossGapAndLowHRHybridMin() {
+        // 1. Constant 900 ms with 20 ms alternation + single 1650 ms outlier in the middle
+        var rrs: [Double] = []
+        for i in 0..<32 {
+            rrs.append(i == 16 ? 1650.0 : (i % 2 == 0 ? 900.0 : 920.0))
+        }
+        let valid = RRFiltering.validityFlags(for: rrs)
+        XCTAssertFalse(valid[16], "1650 ms outlier must be flagged invalid")
+        let rmssd = RRFiltering.pairMaskedRMSSD(rrs: rrs, valid: valid, epochSeconds: 30.0)
+        XCTAssertNotNil(rmssd)
+        if let r = rmssd {
+            XCTAssertEqual(r, 20.0, accuracy: 1.0, "Pair-masked RMSSD must not diff across invalid beat")
+        }
+
+        // 2. Low resting HR (~48 bpm = 1250 ms, 24 beats in 30 s) with 2 artifacts -> still valid
+        var lowHR: [Double] = Array(repeating: 1250.0, count: 24)
+        for i in 0..<24 { lowHR[i] += (i % 2 == 0 ? 15.0 : -15.0) }
+        lowHR[5] = 2100.0
+        lowHR[18] = 400.0
+        let lowValid = RRFiltering.validityFlags(for: lowHR)
+        let lowRMSSD = RRFiltering.pairMaskedRMSSD(rrs: lowHR, valid: lowValid, epochSeconds: 30.0)
+        XCTAssertNotNil(lowRMSSD, "Hybrid minimum pair gate must allow athletic 48 bpm epochs with 2 artifacts")
+
+        // 3. Heavily corrupted epoch (< 10 valid pairs) -> nil
+        var corrupt = Array(repeating: 850.0, count: 30)
+        for i in stride(from: 0, to: 30, by: 2) { corrupt[i] = 1900.0 }
+        let corruptValid = RRFiltering.validityFlags(for: corrupt)
+        XCTAssertNil(RRFiltering.pairMaskedRMSSD(rrs: corrupt, valid: corruptValid, epochSeconds: 30.0))
+
+        // 4. Unphysiologically huge oscillation (> 180 ms RMSSD) -> nil (never clamped to 180)
+        var huge: [Double] = []
+        for i in 0..<34 {
+            huge.append(i % 2 == 0 ? 740.0 : 950.0) // diff = 210 ms, within 30% median and <= 220 ms jump
+        }
+        let hugeValid = RRFiltering.validityFlags(for: huge)
+        XCTAssertNil(RRFiltering.pairMaskedRMSSD(rrs: huge, valid: hugeValid, epochSeconds: 30.0))
+    }
+
+    func testRSABatchFiltfiltCleanSignalAndMaxGapSplit() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var rawRR: [RawSleepRR] = []
+        var t = startTime
+        // 150 s clean 15 breaths/min (0.25 Hz) RSA with 30 ms amplitude
+        while t < startTime + 150.0 {
+            let phase = sin(2.0 * .pi * 0.25 * (t - startTime))
+            let ms = 900.0 + 30.0 * phase
+            t += ms / 1000.0
+            rawRR.append(RawSleepRR(t: t, ms: ms, source: .backupRR))
+        }
+        var epochs: [EpochSummary] = []
+        for k in 0..<5 {
+            epochs.append(EpochSummary(
+                start: startTime + Double(k) * 30.0,
+                duration: 30.0,
+                meanHR: 66.7,
+                minHR: 64.0,
+                rmssd: 35.0,
+                activity: nil,
+                respirationRate: nil,
+                vesCount: 0,
+                svesCount: 0,
+                artifactFraction: 0,
+                source: .backupRR
+            ))
+        }
+
+        let resps = RSARespirationEstimator.estimatePerEpoch(rawRR: rawRR, epochs: epochs)
+        XCTAssertEqual(resps.count, epochs.count)
+        let midResp = resps[2]
+        XCTAssertNotNil(midResp, "Clean 15/min RSA should be detected in centered batch filtfilt")
+        if let r = midResp {
+            XCTAssertEqual(r, 15.0, accuracy: 2.0)
+        }
+
+        // Now remove a 10 s chunk inside epoch 2 -> max-gap split (> 3 s) must avoid hallucinating across the gap
+        let gappedRR = rawRR.filter { $0.t < startTime + 70.0 || $0.t > startTime + 80.0 }
+        let gappedResps = RSARespirationEstimator.estimatePerEpoch(rawRR: gappedRR, epochs: epochs)
+        XCTAssertNil(gappedResps[2], "Epoch straddling a 10 s gap must return nil instead of spline hallucination")
+    }
+
+    func testSleepAnalyzerTwoPassPostSmoothingEdgeCases() {
+        // 1. deep (2m = 4 ep) -> awake (30s = 1 ep) -> deep (2m = 4 ep) must preserve BOTH deep blocks AND awake
+        let microArousal: [SleepStage] =
+            Array(repeating: .light, count: 4) +
+            Array(repeating: .deep, count: 4) +
+            [.awake] +
+            Array(repeating: .deep, count: 4) +
+            Array(repeating: .light, count: 4)
+        let smoothedArousal = SleepAnalyzer.postSmoothStages(microArousal, epochSeconds: 30.0)
+        XCTAssertEqual(smoothedArousal[8], .awake, "Micro-arousal awake epoch must remain untouched")
+        XCTAssertEqual(smoothedArousal[4..<8].filter { $0 == .deep }.count, 4, "First 2m deep segment must survive")
+        XCTAssertEqual(smoothedArousal[9..<13].filter { $0 == .deep }.count, 4, "Second 2m deep segment must survive")
+
+        // 2. deep (5m = 10 ep) -> light (1m = 2 ep) -> rem (5m = 10 ep) must keep light bridge (zero deep<->rem)
+        let deepLightRem: [SleepStage] =
+            Array(repeating: .deep, count: 10) +
+            [.light, .light] +
+            Array(repeating: .rem, count: 10)
+        let smoothedBridge = SleepAnalyzer.postSmoothStages(deepLightRem, epochSeconds: 30.0)
+        XCTAssertEqual(smoothedBridge[10], .light)
+        XCTAssertEqual(smoothedBridge[11], .light)
+        for i in 1..<smoothedBridge.count {
+            let pair = (smoothedBridge[i - 1], smoothedBridge[i])
+            XCTAssertFalse(pair == (.deep, .rem) || pair == (.rem, .deep), "Direct deep<->rem jump is forbidden")
+        }
+
+        // 3. deep (5m) -> light (1m) -> deep (5m) closes light bridge to deep
+        let deepLightDeep: [SleepStage] =
+            Array(repeating: .deep, count: 10) +
+            [.light, .light] +
+            Array(repeating: .deep, count: 10)
+        let closed = SleepAnalyzer.postSmoothStages(deepLightDeep, epochSeconds: 30.0)
+        XCTAssertTrue(closed.allSatisfy { $0 == .deep })
+
+        // 4. Short isolated REM (1.5m = 3 ep) inside light -> smoothed to light
+        let shortRem: [SleepStage] =
+            Array(repeating: .light, count: 6) +
+            Array(repeating: .rem, count: 3) +
+            Array(repeating: .light, count: 6)
+        let smoothedRem = SleepAnalyzer.postSmoothStages(shortRem, epochSeconds: 30.0)
+        XCTAssertTrue(smoothedRem.allSatisfy { $0 == .light })
+    }
+
+    func testSleepAnalyzerSlidingWindowOnsetAndWakeExactTimestamps() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var epochs: [EpochSummary] = []
+        // 20 epochs awake (10m), then 10 epochs sleep (5m), 1 epoch toss-and-turn (30s),
+        // then 50 epochs sleep (25m), then 10 epochs awake (5m).
+        for i in 0..<91 {
+            let t = startTime + Double(i) * 30.0
+            let awake = (i < 20) || (i == 30) || (i >= 81)
+            epochs.append(EpochSummary(
+                start: t,
+                duration: 30.0,
+                meanHR: awake ? 82.0 : 58.0,
+                minHR: awake ? 78.0 : 56.0,
+                rmssd: awake ? 25.0 : 48.0,
+                activity: awake ? 65.0 : 2.0,
+                respirationRate: 14.0,
+                vesCount: 0,
+                svesCount: 0,
+                artifactFraction: 0,
+                source: .stream
+            ))
+        }
+        let result = SleepAnalyzer.analyze(epochs: epochs)
+        XCTAssertEqual(result.sleepOnset, startTime + 20.0 * 30.0, "Sliding window must land on exact first sleep epoch despite 30s turn at minute 5")
+        XCTAssertEqual(result.wakeTime, startTime + 81.0 * 30.0, "Sliding window must land on exact end of last sleep epoch")
+    }
+
+    func testSleepAnalyzerCausalHistoricalBaselineAndScoreBlending() {
+        let now: Timestamp = 1_700_000_000.0
+        // 20 identical tight nights (MAD = 0) strictly before `now`
+        var tightHistory: [HistoricalNightMetrics] = []
+        for d in 1...20 {
+            tightHistory.append(HistoricalNightMetrics(
+                date: now - Double(d) * 86_400.0,
+                totalSleepMinutes: 450.0,
+                restingHR: 58.0,
+                avgRMSSD: 42.0
+            ))
+        }
+        // Variance floor must prevent Z-score explosion for a tiny 1.5 bpm / 2 ms deviation
+        let scoreSlightlyOff = SleepAnalyzer.scoreRecovery(
+            restingHR: 59.5,
+            avgRMSSD: 40.0,
+            userAge: 35,
+            currentDate: now,
+            history: tightHistory
+        )
+        XCTAssertGreaterThanOrEqual(scoreSlightlyOff, 5, "Variance floor must prevent Z-score collapse on tight history")
+
+        // Future nights (date > now) must be strictly ignored (no future leakage)
+        let futureOnly: [HistoricalNightMetrics] = (1...20).map { d in
+            HistoricalNightMetrics(
+                date: now + Double(d) * 86_400.0,
+                totalSleepMinutes: 450.0,
+                restingHR: 45.0,
+                avgRMSSD: 110.0
+            )
+        }
+        let withFuture = SleepAnalyzer.scoreRecovery(
+            restingHR: 60.0,
+            avgRMSSD: 42.0,
+            userAge: 35,
+            currentDate: now,
+            history: futureOnly
+        )
+        let withEmpty = SleepAnalyzer.scoreRecovery(
+            restingHR: 60.0,
+            avgRMSSD: 42.0,
+            userAge: 35,
+            currentDate: now,
+            history: []
+        )
+        XCTAssertEqual(withFuture, withEmpty, "Future nights must never affect historical re-analysis")
+    }
 }

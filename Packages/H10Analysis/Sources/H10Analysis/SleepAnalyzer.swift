@@ -1,16 +1,22 @@
 import Foundation
 
-/// Overnight sleep staging and sleep-score calculation from 30-second `EpochSummary` sequences.
-/// Iteratively hardened (7-pass review): outlier RMSSD sanitization, circadian night-third weighting,
-/// HRV-instability REM vs. deep separation, 4-state Viterbi HMM smoothing, and age-stratified recovery scoring.
+/// Overnight sleep staging and sleep-score calculation from 30-second `EpochSummary` sequences
+/// and optional raw beat-to-beat RR intervals (`RawSleepRR`).
+///
+/// Frozen v2 methodology:
+/// - Pair-masked RMSSD & batch zero-phase (`filtfilt`) RSA respiration when raw RR is supplied
+/// - 10-min sliding-window `sleepOnset` / `wakeTime` (>= 80% sleep, exact first/last sleep epoch)
+/// - Symmetric shrinking sleep-HR median in the first night third (neutralized only in first 15 min or < 15 epochs)
+/// - 4-state Viterbi HMM + strict deterministic Two-Pass post-smoothing (preserves micro-arousals & forbids deep<->rem)
+/// - Count-based causal historical baseline (up to 30 valid nights within 90 days) with MAD Z-scores & score-blending
 public enum SleepAnalyzer {
-    /// Backward-compatible entry point using default age (35).
-    public static func analyze(epochs: [EpochSummary]) -> SleepAnalysisResult {
-        analyze(epochs: epochs, userAge: 35)
-    }
-
     /// Epochs sorted by time, may contain gaps. Returns stages aligned 1:1 with `epochs`.
-    public static func analyze(epochs: [EpochSummary], userAge: Int) -> SleepAnalysisResult {
+    public static func analyze(
+        epochs: [EpochSummary],
+        rawRR: [RawSleepRR] = [],
+        userAge: Int = 35,
+        history: [HistoricalNightMetrics] = []
+    ) -> SleepAnalysisResult {
         guard !epochs.isEmpty else {
             return SleepAnalysisResult(
                 sleepOnset: nil,
@@ -39,23 +45,27 @@ public enum SleepAnalyzer {
             )
         }
 
-        let n = epochs.count
+        // 0. If raw RR is available, recompute pair-masked HR/RMSSD and batch zero-phase filtfilt RSA
+        let workingEpochs = rawRR.isEmpty ? epochs : enrichEpochs(epochs, rawRR: rawRR)
 
-        // 1. Night baselines & RMSSD outlier sanitization (prevents 300–600 ms contact-loss spikes)
-        let cleanHRs = epochs.compactMap { $0.artifactFraction <= 0.5 ? $0.meanHR : nil }.sorted()
-        let allHRs = cleanHRs.isEmpty ? epochs.compactMap { $0.meanHR }.sorted() : cleanHRs
+        let n = workingEpochs.count
+        let epochDur = percentile(workingEpochs.map { max(1.0, $0.duration) }.sorted(), p: 0.50) ?? 30.0
+
+        // 1. Night baselines & RMSSD outlier sanitization (discard > cap, never clamp)
+        let cleanHRs = workingEpochs.compactMap { $0.artifactFraction <= 0.5 ? $0.meanHR : nil }.sorted()
+        let allHRs = cleanHRs.isEmpty ? workingEpochs.compactMap { $0.meanHR }.sorted() : cleanHRs
         let restingHR = percentile(allHRs, p: 0.10)
         let medianHR = percentile(allHRs, p: 0.50)
 
-        let rawCleanRMSSDs = epochs.compactMap {
+        let rawCleanRMSSDs = workingEpochs.compactMap {
             ($0.artifactFraction <= 0.5 && ($0.rmssd ?? 999) <= 180.0) ? $0.rmssd : nil
         }.sorted()
-        let fallbackRMSSDs = epochs.compactMap { ($0.rmssd ?? 999) <= 180.0 ? $0.rmssd : nil }.sorted()
+        let fallbackRMSSDs = workingEpochs.compactMap { ($0.rmssd ?? 999) <= 180.0 ? $0.rmssd : nil }.sorted()
         let baseRMSSDs = rawCleanRMSSDs.isEmpty ? fallbackRMSSDs : rawCleanRMSSDs
         let medianRMSSD = percentile(baseRMSSDs, p: 0.50)
         let rmssdCap = min(180.0, max(95.0, (medianRMSSD ?? 40.0) * 2.8))
 
-        let cleanRMSSDPerEpoch: [Double?] = epochs.map { ep in
+        let cleanRMSSDPerEpoch: [Double?] = workingEpochs.map { ep in
             guard let r = ep.rmssd, r.isFinite, r > 0 else { return nil }
             if r > rmssdCap || r > 180.0 {
                 return nil
@@ -74,15 +84,15 @@ public enum SleepAnalyzer {
 
             for (wIdx, w) in weights.enumerated() {
                 let idx = min(n - 1, max(0, i + wIdx - 4))
-                if let act = epochs[idx].activity {
+                if let act = workingEpochs[idx].activity {
                     weightedAct += w * act
                     weightSum += w
                     hasActInWindow = true
                 }
             }
             let smoothedAct = (hasActInWindow && weightSum > 0) ? (weightedAct / weightSum) : nil
-            let rawAct = epochs[i].activity
-            let hr = epochs[i].meanHR
+            let rawAct = workingEpochs[i].activity
+            let hr = workingEpochs[i].meanHR
 
             if let sAct = smoothedAct {
                 let highAct = sAct > 30.0 || (rawAct ?? 0) > 45.0
@@ -109,15 +119,29 @@ public enum SleepAnalyzer {
             }
         }
 
-        // 3. Determine sleepOnset and wakeTime (first / last run of >= 3 consecutive sleep epochs)
-        let firstSleepIdx = findFirstSleepRun(isAwake: isAwake, minRun: 3) ?? isAwake.firstIndex(of: false)
-        let lastSleepIdx = findLastSleepRun(isAwake: isAwake, minRun: 3) ?? isAwake.lastIndex(of: false)
+        // 3. Sliding-window sleepOnset and wakeTime (10 min window with >= 80% sleep; exact first/last sleep epoch)
+        let winSize = max(3, Int(round(600.0 / max(1.0, epochDur))))
+        let minSleepInWin = Int(ceil(0.80 * Double(winSize)))
+
+        let firstSleepIdx: Int?
+        let lastSleepIdx: Int?
+        if n >= winSize {
+            firstSleepIdx = findFirstSleepWindow(isAwake: isAwake, windowSize: winSize, minSleepCount: minSleepInWin)
+                ?? findFirstSleepRun(isAwake: isAwake, minRun: 3)
+                ?? isAwake.firstIndex(of: false)
+            lastSleepIdx = findLastSleepWindow(isAwake: isAwake, windowSize: winSize, minSleepCount: minSleepInWin)
+                ?? findLastSleepRun(isAwake: isAwake, minRun: 3)
+                ?? isAwake.lastIndex(of: false)
+        } else {
+            firstSleepIdx = findFirstSleepRun(isAwake: isAwake, minRun: 3) ?? isAwake.firstIndex(of: false)
+            lastSleepIdx = findLastSleepRun(isAwake: isAwake, minRun: 3) ?? isAwake.lastIndex(of: false)
+        }
 
         let sleepOnset: Timestamp?
         let wakeTime: Timestamp?
         if let f = firstSleepIdx, let l = lastSleepIdx, f <= l {
-            sleepOnset = epochs[f].start
-            wakeTime = epochs[l].start + epochs[l].duration
+            sleepOnset = workingEpochs[f].start
+            wakeTime = workingEpochs[l].start + workingEpochs[l].duration
             for i in 0..<f { isAwake[i] = true }
             if l + 1 < n {
                 for i in (l + 1)..<n { isAwake[i] = true }
@@ -127,13 +151,15 @@ public enum SleepAnalyzer {
             wakeTime = nil
         }
 
-        let sleepPeriodSec = max(1800.0, (wakeTime ?? (epochs.last!.start + epochs.last!.duration)) - (sleepOnset ?? epochs[0].start))
+        let effectiveOnset = sleepOnset ?? workingEpochs[0].start
+        let effectiveWake = wakeTime ?? (workingEpochs.last!.start + workingEpochs.last!.duration)
+        let sleepPeriodSec = max(1800.0, effectiveWake - effectiveOnset)
 
         // 4. Compute emission log-likelihoods for 4 states: [0: awake, 1: light, 2: deep, 3: rem]
         var emissions = Array(repeating: Array(repeating: -10.0, count: 4), count: n)
 
         for i in 0..<n {
-            let ep = epochs[i]
+            let ep = workingEpochs[i]
             let rawAct = ep.activity
 
             if isAwake[i] {
@@ -145,15 +171,16 @@ public enum SleepAnalyzer {
                 continue
             }
 
-            let hrStd = localStdDev(epochs: epochs, center: i, radius: 3) { $0.meanHR }
+            let hrStd = localStdDev(epochs: workingEpochs, center: i, radius: 3) { $0.meanHR }
             let rmssdStd = localStdDevValues(cleanRMSSDPerEpoch, center: i, radius: 3)
-            let respStd = localStdDev(epochs: epochs, center: i, radius: 3) { $0.respirationRate }
+            let respStd = localStdDev(epochs: workingEpochs, center: i, radius: 3) { $0.respirationRate }
 
             let hasACC = (rawAct != nil)
             let veryStill = hasACC ? (rawAct! < 10.0) : ((hrStd ?? 2.0) < 1.8)
             let still = hasACC ? (rawAct! < 18.0) : ((hrStd ?? 2.5) < 3.5)
 
-            let sinceOnset = max(0.0, sleepOnset.map { ep.start - $0 } ?? 0.0)
+            let sinceOnset = max(0.0, ep.start - effectiveOnset)
+            let untilWake = max(0.0, effectiveWake - ep.start)
             let progress = min(1.0, max(0.0, sinceOnset / sleepPeriodSec))
 
             // Circadian / Process-S prior: deep sleep peaks in first third (0...38%), drops sharply after 60%;
@@ -178,34 +205,51 @@ public enum SleepAnalyzer {
                 remCircadianBias = 1.6
             }
 
-            // Deep evidence: requires BOTH low HR (below median / near resting) AND stable/elevated RMSSD + stillness
+            // Symmetric shrinking local sleep-HR median [t - k, t + k], k = min(sinceOnset, untilWake, 50 min)
+            let halfWindowSec = min(sinceOnset, untilWake, 3000.0)
+            let localSleepHR = symmetricLocalSleepHRMedian(
+                epochs: workingEpochs,
+                isAwake: isAwake,
+                centerTime: ep.start,
+                halfWindowSec: halfWindowSec
+            )
+            // Neutralize relative HR penalty ONLY at night start (< 15 min) or if < 15 non-awake epochs in window
+            let neutralizeHRPenalty = (sinceOnset < 900.0) || (localSleepHR.count < 15)
+
+            // Deep evidence
             var deepScore = deepCircadianBias
             if veryStill { deepScore += 0.6 } else { deepScore -= 2.8 }
             if let hr = ep.meanHR, let rest = restingHR, let med = medianHR {
-                if hr <= rest + 2.5 { deepScore += 1.6 }
-                else if hr <= med - 1.5 { deepScore += 0.9 }
-                else if hr >= med - 0.5 { deepScore -= 1.4 }
+                if progress < 0.38 {
+                    let refMed = localSleepHR.median ?? med
+                    if hr <= rest + 2.5 { deepScore += 1.6 }
+                    else if hr <= refMed - 1.5 { deepScore += 0.9 }
+                    else if hr >= refMed - 0.5 && !neutralizeHRPenalty { deepScore -= 0.8 }
+                } else {
+                    if hr <= rest + 2.5 { deepScore += 1.6 }
+                    else if hr <= med - 1.5 { deepScore += 0.9 }
+                    else if hr >= med - 0.5 { deepScore -= 1.4 }
+                }
             }
             if let hStd = hrStd {
-                if hStd < 1.3 { deepScore += 0.7 }
+                if hStd < 1.3 { deepScore += (progress < 0.38 ? 0.9 : 0.7) }
                 else if hStd > 2.4 { deepScore -= 1.8 }
             }
             if let r = cleanRMSSDPerEpoch[i], let medR = medianRMSSD {
                 let rStable = (rmssdStd ?? 0) < max(6.0, medR * 0.28)
-                if r >= medR * 1.10 && rStable { deepScore += 1.3 }
+                if r >= medR * 1.10 && rStable { deepScore += (progress < 0.38 ? 1.4 : 1.3) }
                 else if r >= medR * 0.98 && rStable { deepScore += 0.5 }
                 else if !rStable { deepScore -= 1.4 }
             }
             if let rStd = respStd {
-                if rStd < 1.0 { deepScore += 0.6 }
+                if rStd < 1.0 { deepScore += (progress < 0.38 ? 0.7 : 0.6) }
                 else if rStd > 1.6 { deepScore -= 1.2 }
             }
             if ep.source == .backupRR {
-                // Without ACC/respiration, require strict low & steady HR to score deep
                 deepScore -= 0.8
             }
 
-            // REM evidence: variable HR, unstable/elevated HRV (RSA), irregular respiration, still, later in night
+            // REM evidence
             var remScore = remCircadianBias
             if !still { remScore -= 2.5 }
             if let hStd = hrStd {
@@ -224,7 +268,6 @@ public enum SleepAnalyzer {
                 if respS >= 1.2 { remScore += 1.2 }
             }
 
-            // Light sleep acts as the stable default sleep state
             let lightScore = 2.2 + (still ? 0.5 : -0.2)
 
             emissions[i][0] = -4.0
@@ -233,14 +276,14 @@ public enum SleepAnalyzer {
             emissions[i][3] = remScore
         }
 
-        // 5. Viterbi decoding over 4 states to eliminate 30-s "comb" jumping
+        // 5. Viterbi decoding over 4 states
         // States: 0=awake, 1=light, 2=deep, 3=rem
         let trans: [[Double]] = [
             // to: awake, light, deep,  rem
             [ 0.0,  -1.8, -6.0, -6.0], // from awake
             [-2.2,   0.0, -2.0, -2.2], // from light
-            [-5.0,  -1.8,  0.0, -7.5], // from deep (deep -> rem via light)
-            [-4.5,  -1.8, -7.5,  0.0]  // from rem  (rem -> deep via light)
+            [-5.0,  -1.8,  0.0, -7.5], // from deep
+            [-4.5,  -1.8, -7.5,  0.0]  // from rem
         ]
 
         var stages: [SleepStage]
@@ -293,24 +336,14 @@ public enum SleepAnalyzer {
             let stateMap: [SleepStage] = [.awake, .light, .deep, .rem]
             for t in 0..<len {
                 let st = stateMap[decoded[t]]
-                // Never overwrite clear outside-awake or restore awake where emissions clearly indicate awake
                 stages[f + t] = isAwake[f + t] ? .awake : st
             }
         } else {
             stages = Array(repeating: .awake, count: n)
         }
 
-        // Smooth isolated <= 2-epoch (< 1 min) non-awake stage islands
-        if n >= 5 {
-            for _ in 0..<2 {
-                let copy = stages
-                for i in 1..<(n - 1) {
-                    if copy[i] != .awake && copy[i - 1] != .awake && copy[i - 1] == copy[i + 1] {
-                        stages[i] = copy[i - 1]
-                    }
-                }
-            }
-        }
+        // Strict deterministic Two-Pass post-smoothing (preserves micro-arousals & forbids deep<->rem)
+        stages = postSmoothStages(stages, epochSeconds: epochDur)
 
         // 6. Aggregate durations and robust physiological averages (trimmed median RMSSD)
         var awakeMin = 0.0
@@ -326,9 +359,9 @@ public enum SleepAnalyzer {
         var totalSVES = 0
 
         for i in 0..<n {
-            let durMin = max(0.0, epochs[i].duration) / 60.0
-            totalVES += epochs[i].vesCount
-            totalSVES += epochs[i].svesCount
+            let durMin = max(0.0, workingEpochs[i].duration) / 60.0
+            totalVES += workingEpochs[i].vesCount
+            totalSVES += workingEpochs[i].svesCount
 
             switch stages[i] {
             case .awake:
@@ -349,7 +382,7 @@ public enum SleepAnalyzer {
 
             if stages[i] != .awake {
                 if let r = cleanRMSSDPerEpoch[i] { sleepRMSSDs.append(r) }
-                if let resp = epochs[i].respirationRate { sleepResps.append(resp) }
+                if let resp = workingEpochs[i].respirationRate { sleepResps.append(resp) }
             }
         }
 
@@ -368,7 +401,7 @@ public enum SleepAnalyzer {
         if !sleepResps.isEmpty {
             avgResp = sleepResps.reduce(0.0, +) / Double(sleepResps.count)
         } else {
-            let allResps = epochs.compactMap { $0.respirationRate }
+            let allResps = workingEpochs.compactMap { $0.respirationRate }
             avgResp = !allResps.isEmpty ? (allResps.reduce(0.0, +) / Double(allResps.count)) : nil
         }
 
@@ -379,7 +412,13 @@ public enum SleepAnalyzer {
         let remFrac = totalSleepMin > 0 ? (remMin / totalSleepMin) : 0.0
         let deepPts = scoreStageFraction(deepFrac, optLow: 0.15, optHigh: 0.25, maxPoints: 15)
         let remPts = scoreStageFraction(remFrac, optLow: 0.20, optHigh: 0.25, maxPoints: 15)
-        let recoveryPts = scoreRecovery(restingHR: restingHR, avgRMSSD: avgRMSSD, userAge: userAge)
+        let recoveryPts = scoreRecovery(
+            restingHR: restingHR,
+            avgRMSSD: avgRMSSD,
+            userAge: userAge,
+            currentDate: workingEpochs[0].start,
+            history: history
+        )
         let sleepPeriodMin = totalSleepMin + wasoMin
         let wasoFrac = sleepPeriodMin > 0 ? (wasoMin / sleepPeriodMin) : 1.0
         let restlessnessPts = scoreRestlessness(wasoFraction: wasoFrac, awakenings: awakenings, hasSleep: totalSleepMin > 0)
@@ -412,6 +451,138 @@ public enum SleepAnalyzer {
             score: totalScore,
             scoreComponents: components
         )
+    }
+
+    // MARK: - Raw-RR Epoch Enrichment (Pair-Masked RMSSD + Batch filtfilt RSA)
+
+    /// Recomputes per-epoch HR, pair-masked RMSSD, and missing respiration rates (via zero-phase `filtfilt` RSA)
+    /// directly from unfiltered raw beat-to-beat RR intervals. Safe to re-run during `Neu analysieren`.
+    public static func enrichEpochs(_ epochs: [EpochSummary], rawRR: [RawSleepRR]) -> [EpochSummary] {
+        guard !epochs.isEmpty, !rawRR.isEmpty else { return epochs }
+        var out = epochs
+        let sortedRaw = rawRR.sorted { $0.t < $1.t }
+        var rrIdx = 0
+        let rrCount = sortedRaw.count
+
+        for i in 0..<out.count {
+            let start = out[i].start
+            let end = start + max(1.0, out[i].duration)
+            while rrIdx < rrCount && sortedRaw[rrIdx].t < start {
+                rrIdx += 1
+            }
+            var bucket: [Double] = []
+            var scan = rrIdx
+            while scan < rrCount && sortedRaw[scan].t < end {
+                bucket.append(sortedRaw[scan].ms)
+                scan += 1
+            }
+            rrIdx = scan
+
+            if bucket.count >= 2 {
+                let valid = RRFiltering.validityFlags(for: bucket)
+                let stats = RRFiltering.hrStats(rrs: bucket, valid: valid)
+                if let mHR = stats.meanHR { out[i].meanHR = mHR }
+                if let minH = stats.minHR { out[i].minHR = minH }
+                out[i].rmssd = RRFiltering.pairMaskedRMSSD(
+                    rrs: bucket,
+                    valid: valid,
+                    epochSeconds: out[i].duration
+                )
+                var invalidCount = 0
+                for v in valid where !v { invalidCount += 1 }
+                let frac = Double(invalidCount) / Double(bucket.count)
+                out[i].artifactFraction = max(out[i].artifactFraction, frac)
+            }
+        }
+
+        let batchResps = RSARespirationEstimator.estimatePerEpoch(rawRR: sortedRaw, epochs: out)
+        for i in 0..<out.count where out[i].respirationRate == nil {
+            out[i].respirationRate = batchResps[i]
+        }
+        return out
+    }
+
+    // MARK: - Strict Deterministic Two-Pass Post-Smoothing
+
+    /// Pass 1: Convert `deep` / `rem` blocks shorter than 3 min (`< 6` epochs at 30 s) to `.light`,
+    /// measuring block length across short `.awake` micro-arousals (`<= 1 min`) without modifying `.awake`.
+    /// Pass 2: Close short `.light` bridges (`<= 1 min`) ONLY when both immediately adjacent stages are
+    /// identical (`.deep` or `.rem`). Preserves `deep -> light (1m) -> rem` and forbids direct `deep <-> rem`.
+    public static func postSmoothStages(_ stages: [SleepStage], epochSeconds: Double = 30.0) -> [SleepStage] {
+        let n = stages.count
+        guard n >= 3 else { return stages }
+
+        let minBlockEpochs = max(2, Int(round(180.0 / max(1.0, epochSeconds))))
+        let maxAwakeBridge = max(1, Int(round(60.0 / max(1.0, epochSeconds))))
+        let maxLightBridge = max(1, Int(round(60.0 / max(1.0, epochSeconds))))
+
+        var out = stages
+
+        // Pass 1: Short deep/rem blocks (< 3 min) -> light, bridging across <= 1 min awake
+        var idx = 0
+        while idx < n {
+            let st = out[idx]
+            guard st == .deep || st == .rem else {
+                idx += 1
+                continue
+            }
+
+            var targetIndices: [Int] = []
+            var cursor = idx
+            while cursor < n {
+                if out[cursor] == st {
+                    targetIndices.append(cursor)
+                    cursor += 1
+                } else if out[cursor] == .awake {
+                    var aEnd = cursor
+                    while aEnd < n && out[aEnd] == .awake {
+                        aEnd += 1
+                    }
+                    let awakeLen = aEnd - cursor
+                    if awakeLen <= maxAwakeBridge && aEnd < n && out[aEnd] == st {
+                        cursor = aEnd // bridge over short micro-arousal without touching awake
+                    } else {
+                        break
+                    }
+                } else {
+                    break
+                }
+            }
+
+            if targetIndices.count < minBlockEpochs {
+                for k in targetIndices {
+                    out[k] = .light
+                }
+            }
+            idx = max(idx + 1, cursor)
+        }
+
+        // Pass 2: Close short light bridges (<= 1 min) ONLY if flanked by identical deep or rem
+        idx = 0
+        while idx < n {
+            guard out[idx] == .light else {
+                idx += 1
+                continue
+            }
+            let runStart = idx
+            var runEnd = idx
+            while runEnd + 1 < n && out[runEnd + 1] == .light {
+                runEnd += 1
+            }
+            let runLen = runEnd - runStart + 1
+            if runLen <= maxLightBridge && runStart > 0 && runEnd + 1 < n {
+                let left = out[runStart - 1]
+                let right = out[runEnd + 1]
+                if left == right && (left == .deep || left == .rem) {
+                    for k in runStart...runEnd {
+                        out[k] = left
+                    }
+                }
+            }
+            idx = runEnd + 1
+        }
+
+        return out
     }
 
     // MARK: - Scoring helpers
@@ -449,24 +620,71 @@ public enum SleepAnalyzer {
         }
     }
 
-    /// Age-stratified recovery score (0...10) combining resting HR and Voss et al. 2015 RMSSD norms.
-    private static func scoreRecovery(restingHR: Double?, avgRMSSD: Double?, userAge: Int) -> Int {
+    /// Count-based causal recovery score (0...10) with score-blending between personal MAD Z-scores
+    /// (up to 30 valid nights >= 4 h within 90 days strictly before `currentDate`) and population priors
+    /// (Voss et al. 2015 for RMSSD; 50–82 bpm scale for resting HR).
+    public static func scoreRecovery(
+        restingHR: Double?,
+        avgRMSSD: Double?,
+        userAge: Int,
+        currentDate: Timestamp,
+        history: [HistoricalNightMetrics]
+    ) -> Int {
         if restingHR == nil && avgRMSSD == nil { return 5 }
+
+        let maxLookbackSec = 90.0 * 86_400.0
+        let causalValid = history
+            .filter { $0.date < currentDate && (currentDate - $0.date) <= maxLookbackSec && $0.totalSleepMinutes >= 240.0 }
+            .sorted { $0.date > $1.date }
+            .prefix(30)
+
         var scoreSum = 0.0
         var weightSum = 0.0
-        if let rhr = restingHR {
-            let hrNorm = min(1.0, max(0.0, (82.0 - rhr) / 32.0))
-            scoreSum += hrNorm
+
+        if let rhr = restingHR, rhr.isFinite {
+            let hrPrior = min(1.0, max(0.0, (82.0 - rhr) / 32.0))
+            let histRHRs = causalValid.compactMap { $0.restingHR }.filter { $0.isFinite && $0 > 25.0 && $0 < 150.0 }
+            let wPers = min(1.0, max(0.0, (Double(histRHRs.count) - 3.0) / 12.0))
+
+            let hrScore: Double
+            if wPers > 0.0, let (med, mad) = medianAndMAD(histRHRs) {
+                let sigma = max(2.0, 1.4826 * mad) // variance floor >= 2.0 bpm
+                let z = (med - rhr) / sigma
+                let hrPers = min(1.0, max(0.0, (z + 2.5) / 4.0))
+                hrScore = wPers * hrPers + (1.0 - wPers) * hrPrior
+            } else {
+                hrScore = hrPrior
+            }
+            scoreSum += hrScore
             weightSum += 1.0
         }
-        if let rmssd = avgRMSSD {
+
+        if let rmssd = avgRMSSD, rmssd.isFinite, rmssd > 0 {
             let ageNorm = expectedRMSSDMean(forAge: userAge)
             let low = ageNorm * 0.40
             let high = ageNorm * 1.55
-            let hrvNorm = min(1.0, max(0.0, (rmssd - low) / max(10.0, high - low)))
-            scoreSum += hrvNorm
+            let hrvPrior = min(1.0, max(0.0, (rmssd - low) / max(10.0, high - low)))
+
+            let histLnHRV = causalValid
+                .compactMap { $0.avgRMSSD }
+                .filter { $0.isFinite && $0 > 1.0 && $0 <= 180.0 }
+                .map { log($0) }
+            let wPers = min(1.0, max(0.0, (Double(histLnHRV.count) - 3.0) / 12.0))
+
+            let hrvScore: Double
+            if wPers > 0.0, rmssd > 1.0, let (medLn, madLn) = medianAndMAD(histLnHRV) {
+                let sigmaLn = max(0.12, 1.4826 * madLn) // variance floor >= 0.12 on ln(RMSSD)
+                let z = (log(rmssd) - medLn) / sigmaLn
+                let hrvPers = min(1.0, max(0.0, (z + 2.5) / 4.0))
+                hrvScore = wPers * hrvPers + (1.0 - wPers) * hrvPrior
+            } else {
+                hrvScore = hrvPrior
+            }
+            scoreSum += hrvScore
             weightSum += 1.0
         }
+
+        guard weightSum > 0 else { return 5 }
         return Int(round((scoreSum / weightSum) * 10.0))
     }
 
@@ -498,6 +716,36 @@ public enum SleepAnalyzer {
         let high = min(sorted.count - 1, low + 1)
         let frac = idx - Double(low)
         return sorted[low] * (1.0 - frac) + sorted[high] * frac
+    }
+
+    private static func medianAndMAD(_ values: [Double]) -> (median: Double, mad: Double)? {
+        guard !values.isEmpty else { return nil }
+        let sorted = values.sorted()
+        guard let med = percentile(sorted, p: 0.50) else { return nil }
+        let absDevs = sorted.map { abs($0 - med) }.sorted()
+        let mad = percentile(absDevs, p: 0.50) ?? 0.0
+        return (med, mad)
+    }
+
+    private static func symmetricLocalSleepHRMedian(
+        epochs: [EpochSummary],
+        isAwake: [Bool],
+        centerTime: Timestamp,
+        halfWindowSec: Double
+    ) -> (median: Double?, count: Int) {
+        let lowT = centerTime - halfWindowSec
+        let highT = centerTime + halfWindowSec
+        var vals: [Double] = []
+        for j in 0..<epochs.count {
+            let t = epochs[j].start
+            if t < lowT { continue }
+            if t > highT { break }
+            if !isAwake[j], let hr = epochs[j].meanHR, hr.isFinite {
+                vals.append(hr)
+            }
+        }
+        vals.sort()
+        return (percentile(vals, p: 0.50), vals.count)
     }
 
     private static func localStdDev(
@@ -540,6 +788,61 @@ public enum SleepAnalyzer {
             sumSq += d * d
         }
         return (sumSq / Double(vals.count - 1)).squareRoot()
+    }
+
+    /// Sliding window from start: first window with >= `minSleepCount` non-awake epochs;
+    /// returns the exact index of the FIRST sleep epoch inside that qualifying window.
+    private static func findFirstSleepWindow(isAwake: [Bool], windowSize: Int, minSleepCount: Int) -> Int? {
+        let n = isAwake.count
+        guard n >= windowSize else { return nil }
+        var sleepCount = 0
+        for i in 0..<windowSize where !isAwake[i] {
+            sleepCount += 1
+        }
+        if sleepCount >= minSleepCount {
+            for k in 0..<windowSize where !isAwake[k] { return k }
+        }
+        if n > windowSize {
+            for start in 1...(n - windowSize) {
+                if !isAwake[start - 1] { sleepCount -= 1 }
+                if !isAwake[start + windowSize - 1] { sleepCount += 1 }
+                if sleepCount >= minSleepCount {
+                    for k in start..<(start + windowSize) where !isAwake[k] {
+                        return k
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Sliding window from end: last window with >= `minSleepCount` non-awake epochs;
+    /// returns the exact index of the LAST sleep epoch inside that qualifying window.
+    private static func findLastSleepWindow(isAwake: [Bool], windowSize: Int, minSleepCount: Int) -> Int? {
+        let n = isAwake.count
+        guard n >= windowSize else { return nil }
+        var sleepCount = 0
+        for i in (n - windowSize)..<n where !isAwake[i] {
+            sleepCount += 1
+        }
+        if sleepCount >= minSleepCount {
+            for k in stride(from: n - 1, through: n - windowSize, by: -1) where !isAwake[k] {
+                return k
+            }
+        }
+        if n > windowSize {
+            for end in stride(from: n - 2, through: windowSize - 1, by: -1) {
+                let start = end - windowSize + 1
+                if !isAwake[end + 1] { sleepCount -= 1 }
+                if !isAwake[start] { sleepCount += 1 }
+                if sleepCount >= minSleepCount {
+                    for k in stride(from: end, through: start, by: -1) where !isAwake[k] {
+                        return k
+                    }
+                }
+            }
+        }
+        return nil
     }
 
     private static func findFirstSleepRun(isAwake: [Bool], minRun: Int) -> Int? {

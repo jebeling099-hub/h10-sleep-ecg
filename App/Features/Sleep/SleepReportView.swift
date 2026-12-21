@@ -11,6 +11,8 @@ struct SleepReportView: View {
 
     @State private var decodedResult: SleepAnalysisResult?
     @State private var decodedEpochs: [EpochSummary] = []
+    @State private var subjectiveRecovery: Int?
+    @State private var selectedTags: Set<SleepContextTag> = []
     @State private var didLoad = false
     @State private var showDeleteConfirmation = false
 
@@ -39,6 +41,7 @@ struct SleepReportView: View {
                 if let result = decodedResult {
                     scoreCard(result: result)
                     overviewStatsCard(result: result)
+                    morningCheckInCard
                     stagesCard(result: result)
                     hypnogramCard(result: result)
                     overnightCurvesCard
@@ -98,6 +101,8 @@ struct SleepReportView: View {
             if !didLoad {
                 decodedResult = record.result
                 decodedEpochs = record.epochs
+                subjectiveRecovery = record.subjectiveRecovery
+                selectedTags = record.contextTags
                 didLoad = true
             }
         }
@@ -196,6 +201,98 @@ struct SleepReportView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    // MARK: - Morning Validation Check-In
+
+    private var morningCheckInCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Morgen-Check-in", systemImage: "checklist")
+                    .font(.headline)
+                Spacer()
+                if let rating = subjectiveRecovery {
+                    Text("\(rating) / 5")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.indigo)
+                }
+            }
+
+            Text("Subjektive Erholung & Kontext (Realitätscheck für deine Validierungsnächte):")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                ForEach(1...5, id: \.self) { value in
+                    let isSelected = subjectiveRecovery == value
+                    Button {
+                        subjectiveRecovery = (isSelected ? nil : value)
+                        record.subjectiveRecovery = subjectiveRecovery
+                        try? modelContext.save()
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text("\(value)")
+                                .font(.headline.monospacedDigit())
+                            Text(recoveryLabel(for: value))
+                                .font(.system(size: 9))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(
+                            isSelected ? Color.indigo : Color(.tertiarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 10)
+                        )
+                        .foregroundStyle(isSelected ? .white : .primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 8)], spacing: 8) {
+                ForEach(SleepContextTag.allCases) { tag in
+                    let isSelected = selectedTags.contains(tag)
+                    Button {
+                        if isSelected {
+                            selectedTags.remove(tag)
+                        } else {
+                            selectedTags.insert(tag)
+                        }
+                        record.contextTags = selectedTags
+                        try? modelContext.save()
+                    } label: {
+                        Label(tag.displayName, systemImage: tag.iconName)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(
+                                isSelected ? Color.indigo.opacity(0.22) : Color(.tertiarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 10)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(isSelected ? Color.indigo : Color.clear, lineWidth: 1.2)
+                            )
+                            .foregroundStyle(isSelected ? .indigo : .primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func recoveryLabel(for value: Int) -> String {
+        switch value {
+        case 1: return "Erschöpft"
+        case 2: return "Müde"
+        case 3: return "Okay"
+        case 4: return "Gut"
+        default: return "Top"
+        }
     }
 
     // MARK: - Stages Breakdown

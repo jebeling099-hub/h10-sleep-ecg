@@ -30,6 +30,8 @@ final class AnalysisPipeline {
     private var pendingRR: [RRInterval] = []
     private var pendingEvents: [RhythmEvent] = []
     private var pendingEpochs: [EpochSummary] = []
+    private var nightRawRR: [RawSleepRR] = []
+    private let maxNightRawRR: Int = 60_000
     private var lastUIEmitTime: TimeInterval = 0
     private var isNightActive: Bool = false
 
@@ -75,23 +77,26 @@ final class AnalysisPipeline {
             if discardPriorEpochs {
                 _ = self.analyzer.drainEpochs()
                 self.pendingEpochs.removeAll(keepingCapacity: true)
+                self.nightRawRR.removeAll(keepingCapacity: true)
             }
             self.isNightActive = true
         }
     }
 
-    func flushAndStopNight() async -> [EpochSummary] {
+    func flushAndStopNight() async -> (epochs: [EpochSummary], rawRR: [RawSleepRR]) {
         await withCheckedContinuation { continuation in
             queue.async { [weak self] in
                 guard let self = self else {
-                    continuation.resume(returning: [])
+                    continuation.resume(returning: ([], []))
                     return
                 }
                 self.isNightActive = false
                 var flushed = self.pendingEpochs
                 self.pendingEpochs.removeAll(keepingCapacity: true)
                 flushed.append(contentsOf: self.analyzer.drainEpochs())
-                continuation.resume(returning: flushed)
+                let rawRR = self.nightRawRR
+                self.nightRawRR.removeAll(keepingCapacity: true)
+                continuation.resume(returning: (flushed, rawRR))
             }
         }
     }
@@ -139,6 +144,12 @@ final class AnalysisPipeline {
 
                 let output = self.analyzer.process(rr: rrIntervals)
                 self.pendingRR.append(contentsOf: rrIntervals)
+                if self.isNightActive && self.nightRawRR.count < self.maxNightRawRR {
+                    let remaining = self.maxNightRawRR - self.nightRawRR.count
+                    for rr in rrIntervals.prefix(remaining) where rr.ms.isFinite && rr.ms > 0 {
+                        self.nightRawRR.append(RawSleepRR(t: rr.t, ms: rr.ms, source: .stream))
+                    }
+                }
                 self.collectAnalyzerOutput(output, deriveRRFromBeats: false)
                 self.emitSnapshotIfNeeded(force: !output.events.isEmpty)
             } else {
@@ -163,8 +174,13 @@ final class AnalysisPipeline {
             pendingBeats.append(contentsOf: output.beats)
             if deriveRRFromBeats {
                 for beat in output.beats {
-                    if beat.cls != .artifact, let rrMs = beat.rrMs, rrMs > 0 {
-                        pendingRR.append(RRInterval(t: beat.t, ms: rrMs))
+                    if let rrMs = beat.rrMs, rrMs.isFinite, rrMs > 0 {
+                        if beat.cls != .artifact {
+                            pendingRR.append(RRInterval(t: beat.t, ms: rrMs))
+                        }
+                        if isNightActive && nightRawRR.count < maxNightRawRR {
+                            nightRawRR.append(RawSleepRR(t: beat.t, ms: rrMs, source: .stream))
+                        }
                     }
                 }
             }

@@ -295,8 +295,8 @@ final class AppEngine {
         let sessionStartDate = session.startDate
         let expectedExerciseId = activeExerciseId
 
-        let remainingEpochs = await pipeline.flushAndStopNight()
-        sessionEpochs.append(contentsOf: remainingEpochs)
+        let flushed = await pipeline.flushAndStopNight()
+        sessionEpochs.append(contentsOf: flushed.epochs)
 
         // Best-effort stop & fetch H10 internal RR backup recording
         let backupRR = await bleManager.stopAndFetchH10RRRecording(
@@ -305,24 +305,34 @@ final class AppEngine {
         )
 
         let epochLen = config.epochSeconds
-        let finalEpochs: [EpochSummary]
+        let baseEpochs: [EpochSummary]
         let usedBackup: Bool
 
         if !backupRR.isEmpty {
             let backupEpochs = RRBackupAnalyzer.epochs(from: backupRR, epochSeconds: epochLen)
             let merged = RRBackupAnalyzer.merge(stream: sessionEpochs, backup: backupEpochs)
             usedBackup = merged.contains { $0.source == .backupRR }
-            finalEpochs = merged
+            baseEpochs = merged
         } else {
-            finalEpochs = sessionEpochs.sorted { $0.start < $1.start }
-            usedBackup = finalEpochs.contains { $0.source == .backupRR }
+            baseEpochs = sessionEpochs.sorted { $0.start < $1.start }
+            usedBackup = baseEpochs.contains { $0.source == .backupRR }
         }
 
-        let result = SleepAnalyzer.analyze(epochs: finalEpochs, userAge: userAge)
+        let backupRawRR = backupRR.map { RawSleepRR(t: $0.t, ms: $0.ms, source: .backupRR) }
+        let mergedRawRR = RRFiltering.mergeRawRR(stream: flushed.rawRR, backup: backupRawRR)
+        let finalEpochs = mergedRawRR.isEmpty ? baseEpochs : SleepAnalyzer.enrichEpochs(baseEpochs, rawRR: mergedRawRR)
+        let history = historicalNights(before: sessionStartDate)
+
+        let result = SleepAnalyzer.analyze(
+            epochs: finalEpochs,
+            userAge: userAge,
+            history: history
+        )
         let afibMinutes = computeAFibMinutes(forSessionID: sessionID)
 
         session.endDate = Date()
         session.epochs = finalEpochs
+        session.rawRR = mergedRawRR
         session.result = result
         session.score = result.score
         session.totalSleepMinutes = result.totalSleepMinutes
@@ -347,12 +357,20 @@ final class AppEngine {
         return sessionID
     }
 
-    /// Re-runs the updated sleep analysis (including outlier sanitization & age-stratified recovery)
-    /// on an existing stored night session.
+    /// Re-runs the full sleep analysis (raw-RR pair-masked RMSSD, batch filtfilt RSA, two-pass smoothing,
+    /// and strictly causal historical baseline) on an existing stored night session.
     func reanalyzeSession(_ session: SleepSessionRecord) {
         let epochs = session.epochs
         guard !epochs.isEmpty else { return }
-        let result = SleepAnalyzer.analyze(epochs: epochs, userAge: userAge)
+        let rawRR = session.rawRR
+        let enriched = rawRR.isEmpty ? epochs : SleepAnalyzer.enrichEpochs(epochs, rawRR: rawRR)
+        let history = historicalNights(before: session.startDate)
+        let result = SleepAnalyzer.analyze(
+            epochs: enriched,
+            userAge: userAge,
+            history: history
+        )
+        session.epochs = enriched
         session.result = result
         session.score = result.score
         session.totalSleepMinutes = result.totalSleepMinutes
@@ -360,6 +378,32 @@ final class AppEngine {
         session.svesCount = result.svesCount
         session.afibSuspectedMinutes = computeAFibMinutes(forSessionID: session.id)
         try? modelContainer.mainContext.save()
+    }
+
+    /// Fetches up to 30 valid completed nights (>= 4 h) within the 90 days strictly before `date`
+    /// (zero future leakage when re-analyzing historical nights).
+    private func historicalNights(before date: Date) -> [HistoricalNightMetrics] {
+        let earliest = date.addingTimeInterval(-90.0 * 86_400.0)
+        var descriptor = FetchDescriptor<SleepSessionRecord>(
+            predicate: #Predicate {
+                $0.startDate < date &&
+                $0.startDate >= earliest &&
+                $0.endDate != nil &&
+                $0.totalSleepMinutes >= 240.0
+            },
+            sortBy: [SortDescriptor(\.startDate, order: .reverse)]
+        )
+        descriptor.fetchLimit = 30
+        let records = (try? modelContainer.mainContext.fetch(descriptor)) ?? []
+        return records.map { rec in
+            let res = rec.result
+            return HistoricalNightMetrics(
+                date: rec.startDate.timeIntervalSince1970,
+                totalSleepMinutes: rec.totalSleepMinutes,
+                restingHR: res?.restingHR,
+                avgRMSSD: res?.avgRMSSD
+            )
+        }
     }
 
     // MARK: - Activity Session API

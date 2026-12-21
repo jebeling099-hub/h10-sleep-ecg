@@ -94,20 +94,11 @@ struct EpochAggregator {
         let rmssd: Double?
 
         if !cleanRRs.isEmpty {
-            let filtered = RRBackupAnalyzer.filterJumpOutliers(cleanRRs)
-            let useRRs = filtered.isEmpty ? cleanRRs : filtered
-            let meanRR = useRRs.reduce(0.0, +) / Double(useRRs.count)
-            meanHR = meanRR > 1.0 ? (60_000.0 / meanRR) : nil
-            if let maxRR = useRRs.max(), maxRR > 1.0 {
-                minHR = 60_000.0 / maxRR
-            } else {
-                minHR = nil
-            }
-            if useRRs.count >= 6, let rawRmssd = HRVCalculator.rmssd(useRRs) {
-                rmssd = min(180.0, rawRmssd)
-            } else {
-                rmssd = nil
-            }
+            let valid = RRFiltering.validityFlags(for: cleanRRs)
+            let stats = RRFiltering.hrStats(rrs: cleanRRs, valid: valid)
+            meanHR = stats.meanHR
+            minHR = stats.minHR
+            rmssd = RRFiltering.pairMaskedRMSSD(rrs: cleanRRs, valid: valid, epochSeconds: epochDuration)
         } else {
             meanHR = nil
             minHR = nil
@@ -119,7 +110,7 @@ struct EpochAggregator {
         if respCount > 0 {
             resp = respSum / Double(respCount)
         } else {
-            resp = estimateRespirationFromRSA(cleanRRs)
+            resp = estimateCausalRespirationFromRSA(cleanRRs)
         }
 
         let artifactFraction: Double
@@ -168,34 +159,38 @@ struct EpochAggregator {
         clearAccumulators()
     }
 
-    /// Fallback respiration rate estimation (breaths/min) from RSA oscillation of clean RR intervals
-    /// when chest accelerometer respiration is unavailable.
-    private func estimateRespirationFromRSA(_ rrs: [Double]) -> Double? {
-        let filtered = RRBackupAnalyzer.filterJumpOutliers(rrs)
-        guard filtered.count >= 16 else { return nil }
+    /// Lightweight causal RSA respiration fallback for live epochs when ACC respiration is absent.
+    /// Batch overnight analysis replaces this with zero-phase `filtfilt` via `RSARespirationEstimator`.
+    private func estimateCausalRespirationFromRSA(_ rrs: [Double]) -> Double? {
+        let valid = RRFiltering.validityFlags(for: rrs)
+        var clean: [Double] = []
+        clean.reserveCapacity(rrs.count)
+        for i in 0..<rrs.count where valid[i] {
+            clean.append(rrs[i])
+        }
+        guard clean.count >= 16 else { return nil }
 
-        // Need clear RSA modulation (SD >= 12 ms) and total span >= 15 s
-        let totalSpanSec = filtered.reduce(0.0, +) / 1000.0
+        let totalSpanSec = clean.reduce(0.0, +) / 1000.0
         guard totalSpanSec >= 15.0 else { return nil }
 
-        let mean = filtered.reduce(0.0, +) / Double(filtered.count)
-        let variance = filtered.reduce(0.0) { $0 + ($1 - mean) * ($1 - mean) } / Double(filtered.count)
+        let mean = clean.reduce(0.0, +) / Double(clean.count)
+        let variance = clean.reduce(0.0) { $0 + ($1 - mean) * ($1 - mean) } / Double(clean.count)
         let std = variance.squareRoot()
-        guard std >= 12.0 else { return nil }
+        guard std >= 8.0 else { return nil }
 
-        // Count local maxima separated by >= 1.8 s (max ~33 breaths/min)
         var tCursor = 0.0
         var times: [Double] = []
-        times.reserveCapacity(filtered.count)
-        for rr in filtered {
+        times.reserveCapacity(clean.count)
+        for rr in clean {
             tCursor += rr / 1000.0
             times.append(tCursor)
         }
 
         var peakTimes: [Double] = []
-        let minSep = 1.8
-        for i in 1..<(filtered.count - 1) {
-            if filtered[i] > filtered[i - 1] && filtered[i] >= filtered[i + 1] && (filtered[i] - mean) > 0.25 * std {
+        let hrHz = mean > 1.0 ? (1000.0 / mean) : 1.0
+        let minSep = max(1.8, 2.0 / max(0.3, hrHz)) // respect Nyquist
+        for i in 1..<(clean.count - 1) {
+            if clean[i] > clean[i - 1] && clean[i] >= clean[i + 1] && (clean[i] - mean) > 0.25 * std {
                 if let last = peakTimes.last {
                     if (times[i] - last) >= minSep {
                         peakTimes.append(times[i])
