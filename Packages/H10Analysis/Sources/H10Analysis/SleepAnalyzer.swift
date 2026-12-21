@@ -156,15 +156,15 @@ public enum SleepAnalyzer {
             let sinceOnset = max(0.0, sleepOnset.map { ep.start - $0 } ?? 0.0)
             let progress = min(1.0, max(0.0, sinceOnset / sleepPeriodSec))
 
-            // Circadian / Process-S prior: deep sleep peaks in first third (0...38%), drops sharply after 65%;
+            // Circadian / Process-S prior: deep sleep peaks in first third (0...38%), drops sharply after 60%;
             // REM increases across the night (after 45 min) and in later cycles.
             let deepCircadianBias: Double
             if progress < 0.38 {
-                deepCircadianBias = 1.6
-            } else if progress < 0.62 {
-                deepCircadianBias = 0.2
+                deepCircadianBias = 0.8
+            } else if progress < 0.60 {
+                deepCircadianBias = -0.5
             } else {
-                deepCircadianBias = -2.2
+                deepCircadianBias = -3.0
             }
 
             let remCircadianBias: Double
@@ -173,59 +173,59 @@ public enum SleepAnalyzer {
             } else if progress < 0.40 {
                 remCircadianBias = -0.3
             } else if progress < 0.70 {
-                remCircadianBias = 0.8
+                remCircadianBias = 0.9
             } else {
-                remCircadianBias = 1.4
+                remCircadianBias = 1.6
             }
 
-            // Deep evidence: low HR, stable/high RMSSD, stable HR, regular respiration, very still
+            // Deep evidence: requires BOTH low HR (below median / near resting) AND stable/elevated RMSSD + stillness
             var deepScore = deepCircadianBias
-            if veryStill { deepScore += 0.8 } else { deepScore -= 2.5 }
+            if veryStill { deepScore += 0.6 } else { deepScore -= 2.8 }
             if let hr = ep.meanHR, let rest = restingHR, let med = medianHR {
                 if hr <= rest + 2.5 { deepScore += 1.6 }
                 else if hr <= med - 1.5 { deepScore += 0.9 }
-                else if hr > med + 2.5 { deepScore -= 1.8 }
+                else if hr >= med - 0.5 { deepScore -= 1.4 }
             }
             if let hStd = hrStd {
-                if hStd < 1.4 { deepScore += 1.0 }
-                else if hStd > 2.6 { deepScore -= 1.6 }
+                if hStd < 1.3 { deepScore += 0.7 }
+                else if hStd > 2.4 { deepScore -= 1.8 }
             }
             if let r = cleanRMSSDPerEpoch[i], let medR = medianRMSSD {
                 let rStable = (rmssdStd ?? 0) < max(6.0, medR * 0.28)
-                if r >= medR * 1.08 && rStable { deepScore += 1.4 }
-                else if r >= medR * 0.95 && rStable { deepScore += 0.7 }
-                else if !rStable { deepScore -= 1.2 }
+                if r >= medR * 1.10 && rStable { deepScore += 1.3 }
+                else if r >= medR * 0.98 && rStable { deepScore += 0.5 }
+                else if !rStable { deepScore -= 1.4 }
             }
             if let rStd = respStd {
-                if rStd < 1.0 { deepScore += 0.8 }
-                else if rStd > 1.6 { deepScore -= 1.0 }
+                if rStd < 1.0 { deepScore += 0.6 }
+                else if rStd > 1.6 { deepScore -= 1.2 }
             }
             if ep.source == .backupRR {
                 // Without ACC/respiration, require strict low & steady HR to score deep
-                deepScore -= 0.7
+                deepScore -= 0.8
             }
 
             // REM evidence: variable HR, unstable/elevated HRV (RSA), irregular respiration, still, later in night
             var remScore = remCircadianBias
             if !still { remScore -= 2.5 }
             if let hStd = hrStd {
-                if hStd >= 2.2 { remScore += 1.8 }
-                else if hStd >= 1.5 { remScore += 1.0 }
-                else if hStd < 1.0 { remScore -= 1.0 }
+                if hStd >= 2.0 { remScore += 2.0 }
+                else if hStd >= 1.3 { remScore += 1.2 }
+                else if hStd < 0.9 { remScore -= 1.2 }
             }
             if let rStd = rmssdStd, let medR = medianRMSSD {
-                if rStd >= max(8.0, medR * 0.28) { remScore += 1.2 }
+                if rStd >= max(6.0, medR * 0.24) { remScore += 1.4 }
             }
             if let hr = ep.meanHR, let med = medianHR {
-                if hr >= med + 1.0 { remScore += 0.6 }
-                else if let rest = restingHR, hr <= rest + 1.0 { remScore -= 1.0 }
+                if hr >= med + 0.8 { remScore += 0.7 }
+                else if let rest = restingHR, hr <= rest + 1.0 { remScore -= 1.2 }
             }
             if let respS = respStd {
                 if respS >= 1.2 { remScore += 1.2 }
             }
 
-            // Light sleep acts as the stable baseline bridge state
-            let lightScore = 1.6 + (still ? 0.4 : -0.2)
+            // Light sleep acts as the stable default sleep state
+            let lightScore = 2.2 + (still ? 0.5 : -0.2)
 
             emissions[i][0] = -4.0
             emissions[i][1] = lightScore

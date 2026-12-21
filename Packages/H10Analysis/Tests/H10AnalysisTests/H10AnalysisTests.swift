@@ -928,15 +928,29 @@ final class H10AnalysisTests: XCTestCase {
     func testRespirationSubtleACCAndRSAFallback() {
         let startTime: Timestamp = 1_700_000_000.0
         let analyzer = RealtimeAnalyzer()
-        // Subtle 0.25 milli-g chest respiration at 15 breaths/min (0.25 Hz) over 40 s
+        // Realistic subtle 2.0 milli-g chest respiration at 15 breaths/min (0.25 Hz) over 40 s
         var acc: [ACCSample] = []
         let totalSamples = Int(40.0 * 25.0)
         for i in 0..<totalSamples {
             let dt = Double(i) / 25.0
-            let z = Int32(round(1000.0 + 0.30 * sin(2.0 * .pi * 0.25 * dt) * 1.5))
+            let z = Int32(round(1000.0 + 2.0 * sin(2.0 * .pi * 0.25 * dt)))
             acc.append(ACCSample(t: startTime + dt, x: 0, y: 0, z: z))
         }
         analyzer.process(acc: acc)
-        XCTAssertNotNil(analyzer.currentRespirationRate, "Subtle chest ACC respiration (>=0.12 mg) should be detected")
+        XCTAssertNotNil(analyzer.currentRespirationRate, "Subtle chest ACC respiration (2 mg) should be detected")
+
+        // Also verify RSA respiration fallback when ACC is absent
+        let rrAnalyzer = RealtimeAnalyzer()
+        var rrs: [RRInterval] = []
+        var t = startTime
+        for _ in 0..<35 {
+            let breathPhase = sin(2.0 * .pi * 0.25 * (t - startTime))
+            let ms = 850.0 + 60.0 * breathPhase
+            t += ms / 1000.0
+            rrs.append(RRInterval(t: t, ms: ms))
+        }
+        _ = rrAnalyzer.process(rr: rrs)
+        let epochs = rrAnalyzer.drainEpochs()
+        XCTAssertNotNil(epochs.first?.respirationRate, "RSA respiration fallback should estimate breaths/min from RR")
     }
 }
