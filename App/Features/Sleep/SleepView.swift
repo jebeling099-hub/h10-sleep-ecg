@@ -9,7 +9,6 @@ struct SleepView: View {
 
     @Bindable private var engine = AppEngine.shared
     @State private var openedSession: SleepSessionRecord?
-    @State private var aiContext: AIAnalysisContext?
     @State private var showNightstand = false
     @State private var currentOutputVolume: Float = AVAudioSession.sharedInstance().outputVolume
 
@@ -73,31 +72,6 @@ struct SleepView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {
-                    Button {
-                        aiContext = AIContextBuilder.forMultiNightTrend(
-                            sessions: completedSessions,
-                            userAge: engine.userAge
-                        )
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "sparkles")
-                                .foregroundStyle(.indigo)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("KI-Trendanalyse (7–30 Nächte)")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text("Vergleicht die letzten \(min(30, completedSessions.count)) Nächte inkl. HRV, Ruhepuls & Check-in")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 2)
-                    }
-
                     ForEach(completedSessions) { session in
                         NavigationLink {
                             SleepReportView(record: session)
@@ -114,9 +88,6 @@ struct SleepView: View {
         .listStyle(.insetGrouped)
         .navigationDestination(item: $openedSession) { record in
             SleepReportView(record: record)
-        }
-        .sheet(item: $aiContext) { ctx in
-            AIAnalysisSheet(context: ctx)
         }
         .fullScreenCover(isPresented: $showNightstand) {
             NightstandModeView { finishedID in

@@ -3,6 +3,7 @@ import SwiftUI
 enum AppTab: Hashable {
     case live
     case sessions
+    case aiCoach
     case events
     case settings
 }
@@ -24,6 +25,12 @@ struct RootView: View {
                     Label("Sessions", systemImage: "figure.run.circle")
                 }
                 .tag(AppTab.sessions)
+
+            AICoachHubView()
+                .tabItem {
+                    Label("KI-Coach", systemImage: "sparkles")
+                }
+                .tag(AppTab.aiCoach)
 
             EventsView()
                 .tabItem {

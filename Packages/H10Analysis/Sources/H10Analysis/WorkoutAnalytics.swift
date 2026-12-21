@@ -267,7 +267,85 @@ public enum WorkoutAnalytics {
         return results
     }
 
-    // MARK: - 6. Edwards TRIMP Load
+    // MARK: - 6. Edwards TRIMP Load & Zone Recalculation
+
+    public struct ActivityZoneBreakdown: Sendable, Equatable {
+        public let zone1Seconds: Double
+        public let zone2Seconds: Double
+        public let zone3Seconds: Double
+        public let zone4Seconds: Double
+        public let zone5Seconds: Double
+        public let trimpScore: Double
+
+        public init(
+            zone1Seconds: Double,
+            zone2Seconds: Double,
+            zone3Seconds: Double,
+            zone4Seconds: Double,
+            zone5Seconds: Double,
+            trimpScore: Double
+        ) {
+            self.zone1Seconds = zone1Seconds
+            self.zone2Seconds = zone2Seconds
+            self.zone3Seconds = zone3Seconds
+            self.zone4Seconds = zone4Seconds
+            self.zone5Seconds = zone5Seconds
+            self.trimpScore = trimpScore
+        }
+    }
+
+    /// Recomputes HR zone durations (Z1–Z5) and Edwards TRIMP from stored `ActivityHRSample`s
+    /// whenever the user updates their personal Maximum Heart Rate.
+    public static func recomputeZonesAndTRIMP(
+        samples: [ActivityHRSample],
+        totalDurationSeconds: Double,
+        maxHR: Double
+    ) -> ActivityZoneBreakdown? {
+        guard !samples.isEmpty, maxHR > 80.0 else { return nil }
+        let sorted = samples.sorted { $0.t < $1.t }
+        var z: [HeartRateZone: Double] = [:]
+
+        if sorted.count == 1 {
+            let zone = HeartRateZone.zone(forHeartRate: Double(sorted[0].hr), maxHR: maxHR)
+            z[zone] = max(0, totalDurationSeconds)
+        } else {
+            var measuredSum = 0.0
+            for i in 0..<sorted.count {
+                let dt: Double
+                if i + 1 < sorted.count {
+                    dt = min(15.0, max(1.0, sorted[i + 1].t - sorted[i].t))
+                } else {
+                    dt = min(15.0, max(1.0, sorted[i].t - sorted[i - 1].t))
+                }
+                let zone = HeartRateZone.zone(forHeartRate: Double(sorted[i].hr), maxHR: maxHR)
+                z[zone, default: 0] += dt
+                measuredSum += dt
+            }
+            if measuredSum > 0, totalDurationSeconds > 0 {
+                let scale = totalDurationSeconds / measuredSum
+                if scale > 0.5 && scale < 2.0 {
+                    for key in HeartRateZone.allCases {
+                        z[key] = (z[key] ?? 0) * scale
+                    }
+                }
+            }
+        }
+
+        let z1 = z[.zone1, default: 0]
+        let z2 = z[.zone2, default: 0]
+        let z3 = z[.zone3, default: 0]
+        let z4 = z[.zone4, default: 0]
+        let z5 = z[.zone5, default: 0]
+        let trimp = computeEdwardsTRIMP(zone1Sec: z1, zone2Sec: z2, zone3Sec: z3, zone4Sec: z4, zone5Sec: z5)
+        return ActivityZoneBreakdown(
+            zone1Seconds: z1,
+            zone2Seconds: z2,
+            zone3Seconds: z3,
+            zone4Seconds: z4,
+            zone5Seconds: z5,
+            trimpScore: trimp
+        )
+    }
 
     public static func computeEdwardsTRIMP(
         zone1Sec: Double,

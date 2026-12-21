@@ -57,6 +57,118 @@ enum AIContextBuilder {
         return f
     }()
 
+    // MARK: - 0. Holistic Fitness, Sleep & Memory Context
+
+    static func buildHolisticSnapshot(
+        sleepSessions: [SleepSessionRecord],
+        activities: [ActivitySessionRecord],
+        userAge: Int,
+        maxHR: Double,
+        maxHRSourceLabel: String,
+        memoryPromptBlock: String
+    ) -> String {
+        var lines: [String] = []
+        lines.append("=== GESAMTKONTEXT (PROFIL, FITNESS & SCHLAF) ===")
+        lines.append("Alter: \(userAge) Jahre | Aktive Max-HF: \(Int(maxHR.rounded())) bpm (\(maxHRSourceLabel))")
+
+        let now = Date()
+        let cutoff14d = now.addingTimeInterval(-14 * 86_400)
+        let cutoff7d = now.addingTimeInterval(-7 * 86_400)
+
+        // Sleep context (last 14 days)
+        let recentSleep = sleepSessions
+            .filter { $0.endDate != nil && $0.result != nil && $0.startDate >= cutoff14d }
+            .sorted { $0.startDate > $1.startDate }
+
+        if !recentSleep.isEmpty {
+            let last7Sleep = recentSleep.filter { $0.startDate >= cutoff7d }
+            if !last7Sleep.isEmpty {
+                lines.append("Schlaf (letzte 7 Tage, \(last7Sleep.count) Nächte): \(summarizeGroup(last7Sleep))")
+            }
+            lines.append("Schlaf (letzte 14 Tage, \(recentSleep.count) Nächte): \(summarizeGroup(recentSleep))")
+
+            let latest3 = recentSleep.prefix(3).compactMap { s -> String? in
+                guard let r = s.result else { return nil }
+                let d = shortDateFormatter.string(from: s.startDate)
+                let rhr = r.restingHR.map { "\(Int($0.rounded()))bpm" } ?? "–"
+                let rmssd = r.avgRMSSD.map { "\(Int($0.rounded()))ms" } ?? "–"
+                let tags = s.contextTags.isEmpty ? "" : " [\(s.contextTags.map(\.displayName).joined(separator: ","))]"
+                return "\(d): Score \(r.score), \(fmtDuration(r.totalSleepMinutes)), RHR \(rhr), RMSSD \(rmssd)\(tags)"
+            }
+            if !latest3.isEmpty {
+                lines.append("Letzte Nächte: " + latest3.joined(separator: " | "))
+            }
+        } else {
+            lines.append("Schlaf (letzte 14 Tage): Keine abgeschlossenen Nächte vorhanden.")
+        }
+
+        // Fitness / Activity context (last 14 days)
+        let recentActs = activities
+            .filter { $0.endDate != nil && $0.startDate >= cutoff14d }
+            .sorted { $0.startDate > $1.startDate }
+
+        if !recentActs.isEmpty {
+            let acts7d = recentActs.filter { $0.startDate >= cutoff7d }
+            let trimp7d = acts7d.compactMap(\.trimpScore).reduce(0, +)
+            let trimp14d = recentActs.compactMap(\.trimpScore).reduce(0, +)
+            let km7d = acts7d.reduce(0.0) { $0 + $1.distanceMeters / 1000.0 }
+            let km14d = recentActs.reduce(0.0) { $0 + $1.distanceMeters / 1000.0 }
+            lines.append(String(
+                format: "Training (7 Tage): %d Einheiten, %.1f km, TRIMP %.0f | (14 Tage): %d Einheiten, %.1f km, TRIMP %.0f",
+                acts7d.count, km7d, trimp7d, recentActs.count, km14d, trimp14d
+            ))
+
+            let latestActs = recentActs.prefix(5).map { a -> String in
+                let d = shortDateFormatter.string(from: a.startDate)
+                let kmStr = a.distanceMeters >= 50 ? String(format: "%.1fkm, ", a.distanceMeters / 1000.0) : ""
+                let hrStr = a.avgHR.map { "Ø\(Int($0.rounded()))bpm" } ?? "–"
+                let tStr = a.trimpScore.map { "TRIMP \(Int($0.rounded()))" } ?? ""
+                let hrrStr = a.hrr1MinDrop.map { "HRR -\($0)" + (a.hrr2MinDrop.map { "/-\($0)" } ?? "") } ?? ""
+                let extras = [tStr, hrrStr].filter { !$0.isEmpty }.joined(separator: ", ")
+                return "\(d) \(a.activityType.displayName) (\(kmStr)\(fmtDuration(a.durationSeconds / 60.0)), \(hrStr)\(extras.isEmpty ? "" : ", \(extras)"))"
+            }
+            lines.append("Letzte Aktivitäten: " + latestActs.joined(separator: " | "))
+        } else {
+            lines.append("Training (letzte 14 Tage): Keine abgeschlossenen Aktivitäten vorhanden.")
+        }
+
+        if !memoryPromptBlock.isEmpty {
+            lines.append("")
+            lines.append(memoryPromptBlock)
+        }
+
+        return lines.joined(separator: "\n")
+    }
+
+    static func forGeneralCoaching(
+        sleepSessions: [SleepSessionRecord],
+        activities: [ActivitySessionRecord],
+        userAge: Int,
+        maxHR: Double,
+        maxHRSourceLabel: String,
+        memoryPromptBlock: String
+    ) -> AIAnalysisContext {
+        let holistic = buildHolisticSnapshot(
+            sleepSessions: sleepSessions,
+            activities: activities,
+            userAge: userAge,
+            maxHR: maxHR,
+            maxHRSourceLabel: maxHRSourceLabel,
+            memoryPromptBlock: memoryPromptBlock
+        )
+        return AIAnalysisContext(
+            title: "KI-Coach",
+            subtitle: "Gesamt-Überblick (Fitness & Schlaf)",
+            dataSummary: holistic,
+            initialPrompt: "Gib mir eine kompakte Gesamteinordnung meines aktuellen Fitness- und Erholungszustands auf Basis meiner letzten Trainings, Schlafdaten und meines Profils: 1) Aktuelle Belastung vs. Erholung, 2) Auffälligkeiten im Schlaf/HRV-Trend, 3) Konkrete Empfehlung für heute und die nächsten Tage.",
+            quickQuestions: [
+                "Wie intensiv sollte ich heute trainieren?",
+                "Passt meine Trainingsbelastung zu meinem Schlaf?",
+                "Was sind meine größten Fortschritte?"
+            ]
+        )
+    }
+
     // MARK: - 1. Single Sleep Night
 
     static func forSleep(
@@ -64,9 +176,14 @@ enum AIContextBuilder {
         result: SleepAnalysisResult,
         epochs: [EpochSummary],
         recentSessions: [SleepSessionRecord],
-        userAge: Int
+        userAge: Int,
+        holisticContext: String? = nil
     ) -> AIAnalysisContext {
         var lines: [String] = []
+        if let holistic = holisticContext, !holistic.isEmpty {
+            lines.append(holistic)
+            lines.append("")
+        }
         lines.append("=== SCHLAFBERICHT ===")
         lines.append("Datum: \(dateFormatter.string(from: record.startDate))")
         lines.append("Benutzeralter: \(userAge) Jahre")
@@ -175,9 +292,14 @@ enum AIContextBuilder {
     static func forRhythmEvent(
         record: RhythmEventRecord,
         snippet: ECGSnippet?,
-        userAge: Int
+        userAge: Int,
+        holisticContext: String? = nil
     ) -> AIAnalysisContext {
         var lines: [String] = []
+        if let holistic = holisticContext, !holistic.isEmpty {
+            lines.append(holistic)
+            lines.append("")
+        }
         lines.append("=== HERZRHYTHMUS-EREIGNIS (Polar H10, 1-Kanal-EKG) ===")
         lines.append("Typ: \(record.type?.displayName ?? record.typeRaw)")
         lines.append("Zeitpunkt: \(dateFormatter.string(from: record.start))")
@@ -232,15 +354,21 @@ enum AIContextBuilder {
         record: ActivitySessionRecord,
         samples: [ActivityHRSample],
         userAge: Int,
-        maxHR: Double
+        maxHR: Double,
+        maxHRSourceLabel: String = "Tanaka-Formel",
+        holisticContext: String? = nil
     ) -> AIAnalysisContext {
         var lines: [String] = []
+        if let holistic = holisticContext, !holistic.isEmpty {
+            lines.append(holistic)
+            lines.append("")
+        }
         lines.append("=== AKTIVITÄTSBERICHT ===")
         lines.append("Aktivität: \(record.activityType.displayName)")
         lines.append("Datum: \(dateFormatter.string(from: record.startDate))")
         lines.append("Dauer: \(AppFormatters.timer(seconds: record.durationSeconds))")
         lines.append("Messmodus: \(record.highFrequencyECG ? "130 Hz EKG" : "1 Hz Stromsparmodus")")
-        lines.append("Benutzeralter: \(userAge) Jahre | Geschätzte Max-HF (Tanaka): \(Int(maxHR.rounded())) bpm")
+        lines.append("Benutzeralter: \(userAge) Jahre | Max-HF (\(maxHRSourceLabel)): \(Int(maxHR.rounded())) bpm")
         lines.append("Ø HF: \(fmtOpt(record.avgHR, 0, "bpm")) | Max HF: \(record.maxHR.map { "\($0) bpm" } ?? "–") | Min HF: \(record.minHR.map { "\($0) bpm" } ?? "–") | Ø RMSSD: \(fmtOpt(record.avgRMSSD, 0, "ms"))")
         lines.append("Herzrhythmus: VES=\(record.vesCount), SVES=\(record.svesCount)")
 
@@ -326,7 +454,8 @@ enum AIContextBuilder {
 
     static func forMultiNightTrend(
         sessions: [SleepSessionRecord],
-        userAge: Int
+        userAge: Int,
+        holisticContext: String? = nil
     ) -> AIAnalysisContext {
         let completed = sessions
             .filter { $0.endDate != nil && $0.result != nil }
@@ -334,6 +463,10 @@ enum AIContextBuilder {
             .prefix(30)
 
         var lines: [String] = []
+        if let holistic = holisticContext, !holistic.isEmpty {
+            lines.append(holistic)
+            lines.append("")
+        }
         lines.append("=== MEHR-TAGE-SCHLAFTREND (\(completed.count) Nächte) ===")
         lines.append("Benutzeralter: \(userAge) Jahre")
 

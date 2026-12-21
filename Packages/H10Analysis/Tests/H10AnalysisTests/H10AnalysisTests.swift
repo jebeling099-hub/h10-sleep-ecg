@@ -1410,4 +1410,25 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertTrue(csv.contains("Indoor-Rad"))
         XCTAssertTrue(csv.contains("148;24.0;0.820"))
     }
+
+    func testRecomputeZonesAndTRIMPWithCustomMaxHR() {
+        let startT: Timestamp = 1_700_000_000.0
+        // 30 minutes at constant 150 bpm (1 sample every 5 s = 360 samples)
+        var samples: [ActivityHRSample] = []
+        for i in 0..<360 {
+            samples.append(ActivityHRSample(t: startT + Double(i) * 5.0, hr: 150, rmssd: 25, dfaAlpha1: 0.72))
+        }
+
+        // With Max HR = 200 bpm -> 150/200 = 75% (Zone 3 -> Edwards weight 3 -> 30 min * 3 = 90 TRIMP)
+        let highMax = WorkoutAnalytics.recomputeZonesAndTRIMP(samples: samples, totalDurationSeconds: 1800, maxHR: 200.0)
+        XCTAssertNotNil(highMax)
+        XCTAssertEqual(highMax?.zone3Seconds ?? 0, 1800.0, accuracy: 1.0)
+        XCTAssertEqual(highMax?.trimpScore ?? 0, 90.0, accuracy: 1.0)
+
+        // With Max HR = 175 bpm -> 150/175 = 85.7% (Zone 4 -> Edwards weight 4 -> 30 min * 4 = 120 TRIMP)
+        let lowerMax = WorkoutAnalytics.recomputeZonesAndTRIMP(samples: samples, totalDurationSeconds: 1800, maxHR: 175.0)
+        XCTAssertNotNil(lowerMax)
+        XCTAssertEqual(lowerMax?.zone4Seconds ?? 0, 1800.0, accuracy: 1.0)
+        XCTAssertEqual(lowerMax?.trimpScore ?? 0, 120.0, accuracy: 1.0)
+    }
 }

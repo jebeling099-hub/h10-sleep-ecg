@@ -16,7 +16,6 @@ struct SleepReportView: View {
     @State private var selectedTags: Set<SleepContextTag> = []
     @State private var didLoad = false
     @State private var showDeleteConfirmation = false
-    @State private var aiContext: AIAnalysisContext?
 
     private struct HypnoPoint: Identifiable {
         let id: Int
@@ -43,7 +42,6 @@ struct SleepReportView: View {
                 if let result = decodedResult {
                     let insights = buildInsights(for: result)
                     scoreCard(result: result, insights: insights)
-                    aiAnalyzeButton(result: result)
                     overviewStatsCard(result: result, insights: insights)
                     nightInsightsCard(insights: insights)
                     morningCheckInCard
@@ -76,19 +74,6 @@ struct SleepReportView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                if let result = decodedResult {
-                    Button {
-                        aiContext = AIContextBuilder.forSleep(
-                            record: record,
-                            result: result,
-                            epochs: decodedEpochs,
-                            recentSessions: allSessions,
-                            userAge: AppEngine.shared.userAge
-                        )
-                    } label: {
-                        Label("KI-Analyse", systemImage: "sparkles")
-                    }
-                }
                 Button {
                     AppEngine.shared.reanalyzeSession(record)
                     decodedResult = record.result
@@ -114,13 +99,6 @@ struct SleepReportView: View {
             }
         } message: {
             Text("Dieser Schlafbericht wird dauerhaft gelöscht.")
-        }
-        .sheet(item: $aiContext) { ctx in
-            AIAnalysisSheet(context: ctx) { savedText in
-                record.savedAIAnalysis = savedText
-                record.savedAIAnalysisDate = Date()
-                try? modelContext.save()
-            }
         }
         .onAppear {
             if !didLoad {
@@ -238,50 +216,6 @@ struct SleepReportView: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    // MARK: - AI Analysis CTA
-
-    private func aiAnalyzeButton(result: SleepAnalysisResult) -> some View {
-        Button {
-            aiContext = AIContextBuilder.forSleep(
-                record: record,
-                result: result,
-                epochs: decodedEpochs,
-                recentSessions: allSessions,
-                userAge: AppEngine.shared.userAge
-            )
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles")
-                    .font(.headline)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text("Mit Gemini KI analysieren")
-                            .font(.subheadline.weight(.semibold))
-                        if record.savedAIAnalysis != nil {
-                            Text("Gespeichert")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.white.opacity(0.22), in: Capsule())
-                        }
-                    }
-                    Text("Einordnung von Phasen, HRV, Artefakten & Rückfragen-Chat")
-                        .font(.caption2)
-                        .opacity(0.85)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .opacity(0.8)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity)
-            .background(Color.indigo, in: RoundedRectangle(cornerRadius: 14))
-            .foregroundStyle(.white)
-        }
-        .buttonStyle(.plain)
-    }
-
     // MARK: - Overview Stats
 
     private func overviewStatsCard(result: SleepAnalysisResult, insights: SleepNightInsights) -> some View {
@@ -390,7 +324,7 @@ struct SleepReportView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 12) {
                 ForEach(1...5, id: \.self) { value in
                     let isSelected = subjectiveRecovery == value
                     Button {
@@ -398,15 +332,15 @@ struct SleepReportView: View {
                         record.subjectiveRecovery = subjectiveRecovery
                         try? modelContext.save()
                     } label: {
-                        VStack(spacing: 2) {
+                        VStack(spacing: 3) {
                             Text("\(value)")
                                 .font(.headline.monospacedDigit())
                             Text(recoveryLabel(for: value))
-                                .font(.system(size: 9))
+                                .font(.caption2)
                                 .lineLimit(1)
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 10)
                         .background(
                             isSelected ? Color.indigo : Color(.tertiarySystemGroupedBackground),
                             in: RoundedRectangle(cornerRadius: 10)
@@ -417,7 +351,7 @@ struct SleepReportView: View {
                 }
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 8)], spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 12)], spacing: 12) {
                 ForEach(SleepContextTag.allCases) { tag in
                     let isSelected = selectedTags.contains(tag)
                     Button {

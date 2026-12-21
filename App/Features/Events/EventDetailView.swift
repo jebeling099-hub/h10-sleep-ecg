@@ -11,13 +11,11 @@ struct EventDetailView: View {
     @State private var gain: ECGGain = .standard10
     @State private var showDeleteConfirmation = false
     @State private var decodedSnippet: ECGSnippet?
-    @State private var aiContext: AIAnalysisContext?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 summaryCard
-                aiAnalyzeButton
                 snippetCard
                 explanationCard
                 disclaimerFooter
@@ -28,17 +26,6 @@ struct EventDetailView: View {
         .navigationTitle(record.type?.displayName ?? "Ereignis")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    aiContext = AIContextBuilder.forRhythmEvent(
-                        record: record,
-                        snippet: decodedSnippet,
-                        userAge: AppEngine.shared.userAge
-                    )
-                } label: {
-                    Label("KI-Analyse", systemImage: "sparkles")
-                }
-            }
             ToolbarItem(placement: .destructiveAction) {
                 Button(role: .destructive) {
                     showDeleteConfirmation = true
@@ -55,13 +42,6 @@ struct EventDetailView: View {
             }
         } message: {
             Text("Dieses Ereignis und der zugehörige EKG-Ausschnitt werden dauerhaft entfernt.")
-        }
-        .sheet(item: $aiContext) { ctx in
-            AIAnalysisSheet(context: ctx) { savedText in
-                record.savedAIAnalysis = savedText
-                record.savedAIAnalysisDate = Date()
-                try? modelContext.save()
-            }
         }
         .onAppear {
             if decodedSnippet == nil {
@@ -121,37 +101,6 @@ struct EventDetailView: View {
         }
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private var aiAnalyzeButton: some View {
-        Button {
-            aiContext = AIContextBuilder.forRhythmEvent(
-                record: record,
-                snippet: decodedSnippet,
-                userAge: AppEngine.shared.userAge
-            )
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles")
-                    .font(.headline)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Ereignis mit Gemini KI prüfen")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Plausibilitäts-Check, RR-Einordnung & Rückfragen")
-                        .font(.caption2)
-                        .opacity(0.85)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .opacity(0.8)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity)
-            .background(Color.indigo, in: RoundedRectangle(cornerRadius: 14))
-            .foregroundStyle(.white)
-        }
-        .buttonStyle(.plain)
     }
 
     private var snippetCard: some View {

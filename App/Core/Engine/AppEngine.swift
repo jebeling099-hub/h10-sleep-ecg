@@ -92,9 +92,11 @@ final class AppEngine {
 
     // MARK: - 2-Minuten-HRR Cool-Down nach Aktivität
     private(set) var hrrCooldownRemainingSec: Int = 0
+    private(set) var hrrCooldownCompleted: Bool = false
     private(set) var hrrBaselineHR: Int?
     private(set) var hrr1MinDropLive: Int?
     private(set) var hrr2MinDropLive: Int?
+    private(set) var hrrCooldownRMSSDLive: Double?
     private(set) var hrrTargetActivityID: UUID?
 
     // MARK: - Aktuelle Live-Sitzung
@@ -113,8 +115,35 @@ final class AppEngine {
         }
     }
 
-    var estimatedMaxHR: Double {
+    var useCustomMaxHR: Bool {
+        didSet {
+            guard useCustomMaxHR != oldValue else { return }
+            userDefaults.set(useCustomMaxHR, forKey: DefaultsKey.useCustomMaxHR)
+        }
+    }
+
+    var customMaxHR: Int {
+        didSet {
+            let clamped = min(230, max(120, customMaxHR))
+            if customMaxHR != clamped {
+                customMaxHR = clamped
+                return
+            }
+            guard customMaxHR != oldValue else { return }
+            userDefaults.set(customMaxHR, forKey: DefaultsKey.customMaxHR)
+        }
+    }
+
+    var tanakaMaxHR: Double {
         HeartRateZone.estimatedMaxHR(age: userAge)
+    }
+
+    var estimatedMaxHR: Double {
+        useCustomMaxHR ? Double(customMaxHR) : HeartRateZone.estimatedMaxHR(age: userAge)
+    }
+
+    var maxHRSourceLabel: String {
+        useCustomMaxHR ? "Persönlich" : "Tanaka-Formel"
     }
 
     // MARK: - Einstellungen (persisted in UserDefaults)
@@ -157,6 +186,8 @@ final class AppEngine {
         static let alertsEnabled = "h10.alertsEnabled"
         static let activeExerciseId = "h10.activeExerciseId"
         static let userAge = "h10.userAge"
+        static let useCustomMaxHR = "h10.useCustomMaxHR"
+        static let customMaxHR = "h10.customMaxHR"
         static let ecgStreamEnabled = "h10.ecgStreamEnabled"
         static let lastRawBattery = "h10.lastRawBattery"
         static let consumedSinceRawMAh = "h10.consumedSinceRawMAh"
@@ -187,6 +218,7 @@ final class AppEngine {
     @ObservationIgnored private var activityTimer: Timer?
     @ObservationIgnored private var hrrTimer: Timer?
     @ObservationIgnored private var hrrStartDate: Date?
+    @ObservationIgnored private var hrrReadings: [(elapsed: TimeInterval, hr: Int, rmssd: Double?)] = []
     @ObservationIgnored private var activityHRSum: Double = 0
     @ObservationIgnored private var activityHRCount: Int = 0
     @ObservationIgnored private var activityRMSSDSum: Double = 0
@@ -246,6 +278,10 @@ final class AppEngine {
         self.isECGStreamEnabled = initialECGEnabled
         let savedAge = UserDefaults.standard.object(forKey: DefaultsKey.userAge) as? Int ?? 35
         self.userAge = min(90, max(15, savedAge))
+        self.useCustomMaxHR = UserDefaults.standard.bool(forKey: DefaultsKey.useCustomMaxHR)
+        let defaultMaxHR = Int(HeartRateZone.estimatedMaxHR(age: min(90, max(15, savedAge))).rounded())
+        let savedCustomMaxHR = UserDefaults.standard.object(forKey: DefaultsKey.customMaxHR) as? Int ?? defaultMaxHR
+        self.customMaxHR = min(230, max(120, savedCustomMaxHR))
         self.deviceId = UserDefaults.standard.string(forKey: DefaultsKey.deviceId)
         self.deviceName = UserDefaults.standard.string(forKey: DefaultsKey.deviceName)
         self.activeExerciseId = UserDefaults.standard.string(forKey: DefaultsKey.activeExerciseId)
@@ -922,6 +958,8 @@ final class AppEngine {
 
         let finishedID = activity.id
         let endHRForCooldown = heartRate
+            ?? activityHRSamples.last?.hr
+            ?? activeActivityAvgHR.map { Int($0.rounded()) }
         let shouldAutoUpload = StravaAPIClient.shared.autoUploadEnabled
             && StravaAPIClient.shared.isConnected
             && activeActivityGPSEnabled
@@ -986,6 +1024,9 @@ final class AppEngine {
         hrrBaselineHR = baselineHR
         hrr1MinDropLive = nil
         hrr2MinDropLive = nil
+        hrrCooldownRMSSDLive = hrv?.rmssd60
+        hrrCooldownCompleted = false
+        hrrReadings = [(elapsed: 0.0, hr: baselineHR, rmssd: hrv?.rmssd60)]
         hrrStartDate = Date()
         hrrCooldownRemainingSec = 120
 
@@ -1000,32 +1041,82 @@ final class AppEngine {
         hrrTimer?.invalidate()
         hrrTimer = nil
         hrrStartDate = nil
+        hrrReadings = []
         hrrCooldownRemainingSec = 0
+        hrrCooldownCompleted = false
         hrrBaselineHR = nil
+        hrr1MinDropLive = nil
+        hrr2MinDropLive = nil
+        hrrCooldownRMSSDLive = nil
         hrrTargetActivityID = nil
+    }
+
+    func dismissCompletedHRRCooldown() {
+        if hrrCooldownCompleted {
+            cancelHRRCooldown()
+        }
     }
 
     private func tickHRRCooldown() {
         guard let start = hrrStartDate, let baseHR = hrrBaselineHR, let targetID = hrrTargetActivityID else {
-            cancelHRRCooldown()
             return
         }
-        let elapsed = Int(Date().timeIntervalSince(start))
-        hrrCooldownRemainingSec = max(0, 120 - elapsed)
+        let elapsed = Date().timeIntervalSince(start)
+        let elapsedInt = Int(elapsed)
+        hrrCooldownRemainingSec = max(0, 120 - elapsedInt)
 
-        if elapsed >= 60 && hrr1MinDropLive == nil, let hr = heartRate {
-            let drop = max(0, baseHR - hr)
-            hrr1MinDropLive = drop
-            updateActivityHRR(id: targetID, drop1: drop, drop2: nil)
-        }
-        if elapsed >= 120 {
-            if let hr = heartRate {
-                let drop2 = max(0, baseHR - hr)
-                hrr2MinDropLive = drop2
-                updateActivityHRR(id: targetID, drop1: hrr1MinDropLive, drop2: drop2)
+        if let hr = heartRate, hr > 30 {
+            let rmssd = hrv?.rmssd60
+            hrrCooldownRMSSDLive = rmssd
+            if let last = hrrReadings.last, elapsed - last.elapsed < 0.8 {
+                hrrReadings[hrrReadings.count - 1] = (elapsed: elapsed, hr: hr, rmssd: rmssd)
+            } else {
+                hrrReadings.append((elapsed: elapsed, hr: hr, rmssd: rmssd))
             }
-            cancelHRRCooldown()
         }
+
+        // 1-Minute HRR capture (uses closest valid HR around 60 s; tolerates brief BLE gaps)
+        if elapsed >= 60.0 && hrr1MinDropLive == nil {
+            if let hrAt1Min = closestHRRReading(around: 60.0, tolerance: 15.0) ?? heartRate {
+                let drop1 = max(0, baseHR - hrAt1Min)
+                hrr1MinDropLive = drop1
+                updateActivityHRR(id: targetID, drop1: drop1, drop2: nil)
+            }
+        }
+
+        // 2-Minute HRR capture (waits up to 15 s grace period if HR was briefly nil at t=120 s)
+        if elapsed >= 120.0 {
+            let hrAt2Min = closestHRRReading(around: 120.0, tolerance: 15.0)
+                ?? heartRate
+                ?? (elapsed >= 135.0 ? hrrReadings.last(where: { $0.elapsed >= 90.0 })?.hr : nil)
+
+            if let hr2 = hrAt2Min {
+                let drop2 = max(0, baseHR - hr2)
+                hrr2MinDropLive = drop2
+                if hrr1MinDropLive == nil, let hr1 = closestHRRReading(around: 60.0, tolerance: 25.0) {
+                    hrr1MinDropLive = max(0, baseHR - hr1)
+                }
+                updateActivityHRR(id: targetID, drop1: hrr1MinDropLive, drop2: drop2)
+                finishHRRCooldownKeepingSummary()
+            } else if elapsed >= 135.0 {
+                // Grace period exhausted with no HR samples in minute 2
+                finishHRRCooldownKeepingSummary()
+            }
+        }
+    }
+
+    private func closestHRRReading(around targetSec: TimeInterval, tolerance: TimeInterval) -> Int? {
+        let candidates = hrrReadings.filter { abs($0.elapsed - targetSec) <= tolerance }
+        return candidates.min(by: { abs($0.elapsed - targetSec) < abs($1.elapsed - targetSec) })?.hr
+    }
+
+    private func finishHRRCooldownKeepingSummary() {
+        hrrTimer?.invalidate()
+        hrrTimer = nil
+        hrrStartDate = nil
+        hrrReadings = []
+        hrrCooldownRemainingSec = 0
+        hrrCooldownCompleted = true
     }
 
     private func updateActivityHRR(id: UUID, drop1: Int?, drop2: Int?) {
@@ -1034,6 +1125,41 @@ final class AppEngine {
         if let d1 = drop1 { rec.hrr1MinDrop = d1 }
         if let d2 = drop2 { rec.hrr2MinDrop = d2 }
         try? modelContainer.mainContext.save()
+    }
+
+    // MARK: - Max HR Recalculation for Stored Activities
+
+    @discardableResult
+    func recalculateActivityZonesAndTRIMP(for record: ActivitySessionRecord) -> Bool {
+        let samples = record.hrSamples
+        guard let breakdown = WorkoutAnalytics.recomputeZonesAndTRIMP(
+            samples: samples,
+            totalDurationSeconds: record.durationSeconds,
+            maxHR: estimatedMaxHR
+        ) else {
+            return false
+        }
+        record.zone1Seconds = breakdown.zone1Seconds
+        record.zone2Seconds = breakdown.zone2Seconds
+        record.zone3Seconds = breakdown.zone3Seconds
+        record.zone4Seconds = breakdown.zone4Seconds
+        record.zone5Seconds = breakdown.zone5Seconds
+        record.trimpScore = breakdown.trimpScore
+        try? modelContainer.mainContext.save()
+        return true
+    }
+
+    @discardableResult
+    func recalculateAllActivitiesForCurrentMaxHR() -> Int {
+        let desc = FetchDescriptor<ActivitySessionRecord>()
+        guard let all = try? modelContainer.mainContext.fetch(desc) else { return 0 }
+        var updated = 0
+        for rec in all where rec.endDate != nil {
+            if recalculateActivityZonesAndTRIMP(for: rec) {
+                updated += 1
+            }
+        }
+        return updated
     }
 
     // MARK: - Strava Upload
@@ -1327,6 +1453,10 @@ final class AppEngine {
         signalQuality = snapshot.signalQuality
         respirationRate = snapshot.respirationRate
         ongoingConditions = snapshot.ongoingConditions
+
+        if hrrStartDate != nil {
+            tickHRRCooldown()
+        }
 
         let nowTimestamp = Date().timeIntervalSince1970
 

@@ -27,7 +27,7 @@ struct ActivityView: View {
 
     var body: some View {
         List {
-            if engine.hrrCooldownRemainingSec > 0 {
+            if engine.hrrCooldownRemainingSec > 0 || engine.hrrCooldownCompleted {
                 Section {
                     hrrCooldownCard
                 }
@@ -134,33 +134,51 @@ struct ActivityView: View {
     // MARK: - 2-Min HRR Cooldown Card
 
     private var hrrCooldownCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("HRR-Cool-Down läuft", systemImage: "heart.text.square.fill")
-                    .font(.headline)
-                    .foregroundStyle(.green)
+                Label(
+                    engine.hrrCooldownCompleted ? "HRR-Messung fertig" : "HRR-Cool-Down läuft",
+                    systemImage: engine.hrrCooldownCompleted ? "checkmark.circle.fill" : "heart.text.square.fill"
+                )
+                .font(.headline)
+                .foregroundStyle(.green)
                 Spacer()
-                Text(AppFormatters.timer(seconds: Double(engine.hrrCooldownRemainingSec)))
-                    .font(.headline.monospacedDigit())
-                    .foregroundStyle(.green)
+                if !engine.hrrCooldownCompleted {
+                    Text(AppFormatters.timer(seconds: Double(engine.hrrCooldownRemainingSec)))
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(.green)
+                }
             }
-            Text("Bleib 2 Minuten locker stehen oder gehen, um deinen 1- & 2-Minuten-Pulsabfall (HRR) zu messen.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if !engine.hrrCooldownCompleted {
+                Text("Bleib 2 Minuten locker stehen oder gehen, um deinen 1- & 2-Minuten-Pulsabfall (HRR) zu messen.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
-            HStack(spacing: 12) {
-                if let base = engine.hrrBaselineHR, let cur = engine.heartRate {
+            HStack(spacing: 14) {
+                if let base = engine.hrrBaselineHR, let cur = engine.heartRate, !engine.hrrCooldownCompleted {
                     miniStat(label: "Abfall live", value: "-\(max(0, base - cur)) bpm")
                 }
                 if let d1 = engine.hrr1MinDropLive {
                     miniStat(label: "HRR 1 Min", value: "-\(d1) bpm")
                 }
-                Spacer()
-                Button("Überspringen") {
-                    engine.cancelHRRCooldown()
+                if let d2 = engine.hrr2MinDropLive {
+                    miniStat(label: "HRR 2 Min", value: "-\(d2) bpm")
                 }
-                .font(.caption)
+                if let rmssd = engine.hrrCooldownRMSSDLive {
+                    miniStat(label: "RMSSD", value: "\(Int(rmssd.rounded())) ms")
+                }
+                Spacer()
+                Button(engine.hrrCooldownCompleted ? "Ausblenden" : "Überspringen") {
+                    if engine.hrrCooldownCompleted {
+                        engine.dismissCompletedHRRCooldown()
+                    } else {
+                        engine.cancelHRRCooldown()
+                    }
+                }
+                .font(.caption.weight(.semibold))
                 .buttonStyle(.bordered)
+                .tint(engine.hrrCooldownCompleted ? .green : .secondary)
             }
         }
         .padding()
@@ -276,16 +294,20 @@ struct ActivityView: View {
                             .font(.subheadline.bold().monospacedDigit())
                     }
 
-                    HStack(spacing: 8) {
+                    HStack(spacing: 12) {
                         Button("−0,5") { engine.adjustIndoorDistance(deltaKm: -0.5) }
+                            .frame(maxWidth: .infinity)
                         Button("+0,5") { engine.adjustIndoorDistance(deltaKm: 0.5) }
+                            .frame(maxWidth: .infinity)
                         Button("+1 km") { engine.adjustIndoorDistance(deltaKm: 1.0) }
+                            .frame(maxWidth: .infinity)
                         Button("+5 km") { engine.adjustIndoorDistance(deltaKm: 5.0) }
+                            .frame(maxWidth: .infinity)
                     }
-                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
                     .buttonStyle(.bordered)
                     .tint(.orange)
-                    .frame(maxWidth: .infinity)
+                    .controlSize(.regular)
                 }
                 .padding(10)
                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
@@ -354,14 +376,14 @@ struct ActivityView: View {
             }
             .font(.caption.monospacedDigit())
 
-            HStack(spacing: 10) {
+            HStack(spacing: 14) {
                 Button {
                     engine.recordManualLap()
                 } label: {
                     Label("Runde", systemImage: "flag.fill")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 10)
                 }
                 .buttonStyle(.bordered)
                 .tint(.indigo)
@@ -372,7 +394,7 @@ struct ActivityView: View {
                     Label("Beenden", systemImage: "stop.fill")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 10)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
@@ -410,16 +432,16 @@ struct ActivityView: View {
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                HStack(spacing: 12) {
                     ForEach(ActivityType.allCases) { type in
                         Button {
                             selectedType = type
                             gpsEnabled = (type == .running || type == .cycling || type == .walking)
                         } label: {
                             Label(type.displayName, systemImage: type.iconName)
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
                                 .foregroundStyle(selectedType == type ? .white : .primary)
                                 .background(
                                     selectedType == type ? Color.orange : Color(.tertiarySystemGroupedBackground),
@@ -429,6 +451,7 @@ struct ActivityView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.vertical, 2)
             }
 
             VStack(alignment: .leading, spacing: 6) {

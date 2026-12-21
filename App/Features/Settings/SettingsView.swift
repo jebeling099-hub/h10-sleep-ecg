@@ -24,6 +24,7 @@ struct SettingsView: View {
     // Running Shoe Manager
     @State private var newShoeName: String = ""
     @State private var newShoeMaxKm: Int = 700
+    @State private var maxHRRecalcMessage: String?
 
     // Gemini API Settings (Keychain-backed)
     @State private var geminiKeyInput: String = ""
@@ -513,17 +514,68 @@ struct SettingsView: View {
         Section {
             Stepper("Alter: \(engine.userAge) Jahre", value: $engine.userAge, in: 15...90)
 
+            Toggle("Eigene Max-HF verwenden", isOn: $engine.useCustomMaxHR)
+                .tint(.red)
+
+            if engine.useCustomMaxHR {
+                Stepper(value: $engine.customMaxHR, in: 120...230, step: 1) {
+                    HStack {
+                        Text("Persönliche Max-HF")
+                        Spacer()
+                        Text("\(engine.customMaxHR) bpm")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+
             HStack {
-                Text("Geschätzte Max-HF")
+                Text("Aktive Max-HF")
                 Spacer()
-                Text("\(Int(engine.estimatedMaxHR.rounded())) bpm (Tanaka-Formel)")
+                Text("\(Int(engine.estimatedMaxHR.rounded())) bpm (\(engine.maxHRSourceLabel))")
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Resultierende Herzfrequenzzonen")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                let maxHR = engine.estimatedMaxHR
+                ForEach(HeartRateZone.allCases) { zone in
+                    let low = Int((zone.percentRange.lowerBound * maxHR).rounded())
+                    let high = Int((zone.percentRange.upperBound * maxHR).rounded())
+                    HStack {
+                        Text(zone.displayName)
+                            .font(.caption)
+                            .foregroundStyle(zone.color)
+                        Spacer()
+                        Text("\(low)–\(high) bpm")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+
+            Button {
+                let count = engine.recalculateAllActivitiesForCurrentMaxHR()
+                maxHRRecalcMessage = count > 0
+                    ? "\(count) Aktivität(en): Zonen & TRIMP neu berechnet."
+                    : "Keine abgeschlossenen Aktivitäten mit HF-Verlauf gefunden."
+            } label: {
+                Label("Bestehende Aktivitäten (Zonen & TRIMP) neu berechnen", systemImage: "arrow.triangle.2.circlepath")
+            }
+
+            if let msg = maxHRRecalcMessage {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(.green)
+            }
         } header: {
-            Text("Profil & Alter")
+            Text("Profil, Alter & Max-HF")
         } footer: {
-            Text("Wird für altersabhängige HRV-Referenzskalen und die Herzfrequenzzonen (Zone 1–5) im Aktivitätsmodus verwendet.")
+            Text("Deine maximale Herzfrequenz steuert live alle 5 Trainingszonen, den Edwards-TRIMP-Belastungswert, die Kartenfärbung und den KI-Coach. Ohne eigene Eingabe gilt die Tanaka-Formel (208 − 0,7 × Alter = \(Int(engine.tanakaMaxHR.rounded())) bpm).")
         }
     }
 

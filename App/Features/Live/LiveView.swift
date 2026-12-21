@@ -241,7 +241,7 @@ struct LiveView: View {
 
     private var ecgSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(!engine.isECGStreamEnabled ? "EKG (Stromsparmodus)" : (isPaused ? "EKG (Pausiert)" : "Live-EKG"))
                         .font(.headline)
@@ -252,29 +252,33 @@ struct LiveView: View {
                     }
                 }
 
-                Spacer()
+                Spacer(minLength: 12)
 
-                Button {
-                    showECGQuickCheck = true
-                } label: {
-                    Label("30-s-Check", systemImage: "timer")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.bordered)
-                .tint(.red)
-                .controlSize(.small)
-                .disabled(engine.connection != .connected)
-
-                if engine.isECGStreamEnabled {
+                HStack(spacing: 12) {
                     Button {
-                        togglePause()
+                        showECGQuickCheck = true
                     } label: {
-                        Label(isPaused ? "Fortsetzen" : "Pause", systemImage: isPaused ? "play.fill" : "pause.fill")
-                            .font(.caption.weight(.semibold))
+                        Label("30-s-Check", systemImage: "timer")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(isPaused ? .orange : .secondary)
-                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .disabled(engine.connection != .connected)
+
+                    if engine.isECGStreamEnabled {
+                        Button {
+                            togglePause()
+                        } label: {
+                            Label(isPaused ? "Fortsetzen" : "Pause", systemImage: isPaused ? "play.fill" : "pause.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 2)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(isPaused ? .orange : .secondary)
+                    }
                 }
             }
 

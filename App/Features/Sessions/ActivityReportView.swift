@@ -10,6 +10,7 @@ struct ActivityReportView: View {
     @Query(sort: \ShoeRecord.name) private var shoes: [ShoeRecord]
 
     let record: ActivitySessionRecord
+    private let engine = AppEngine.shared
 
     @State private var decodedSamples: [ActivityHRSample] = []
     @State private var decodedRoute: [RoutePoint] = []
@@ -29,7 +30,6 @@ struct ActivityReportView: View {
     @State private var stravaStatusIsError: Bool = false
     @State private var didLoad = false
     @State private var showDeleteConfirmation = false
-    @State private var aiContext: AIAnalysisContext?
 
     private struct HRPoint: Identifiable {
         let id: Int
@@ -59,8 +59,10 @@ struct ActivityReportView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if engine.hrrTargetActivityID == record.id && (engine.hrrCooldownRemainingSec > 0 || engine.hrrCooldownCompleted) {
+                    hrrLiveReportCard
+                }
                 headerCard
-                aiAnalyzeButton
                 if !decodedRoute.isEmpty {
                     routeMapCard
                     stravaAndGPXCard
@@ -107,16 +109,6 @@ struct ActivityReportView: View {
                         Label("Daten exportieren", systemImage: "square.and.arrow.up")
                     }
                 }
-                Button {
-                    aiContext = AIContextBuilder.forActivity(
-                        record: record,
-                        samples: decodedSamples,
-                        userAge: AppEngine.shared.userAge,
-                        maxHR: AppEngine.shared.estimatedMaxHR
-                    )
-                } label: {
-                    Label("KI-Analyse", systemImage: "sparkles")
-                }
             }
             ToolbarItem(placement: .destructiveAction) {
                 Button(role: .destructive) {
@@ -134,13 +126,6 @@ struct ActivityReportView: View {
             }
         } message: {
             Text("Dieser Aktivitätsbericht wird dauerhaft gelöscht.")
-        }
-        .sheet(item: $aiContext) { ctx in
-            AIAnalysisSheet(context: ctx) { savedText in
-                record.savedAIAnalysis = savedText
-                record.savedAIAnalysisDate = Date()
-                try? modelContext.save()
-            }
         }
         .onAppear {
             if !didLoad {
@@ -205,45 +190,89 @@ struct ActivityReportView: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private var aiAnalyzeButton: some View {
-        Button {
-            aiContext = AIContextBuilder.forActivity(
-                record: record,
-                samples: decodedSamples,
-                userAge: AppEngine.shared.userAge,
-                maxHR: AppEngine.shared.estimatedMaxHR
-            )
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles")
-                    .font(.headline)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text("Aktivität mit Gemini KI analysieren")
-                            .font(.subheadline.weight(.semibold))
-                        if record.savedAIAnalysis != nil {
-                            Text("Gespeichert")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.white.opacity(0.22), in: Capsule())
-                        }
+    // MARK: - Live 2-Minute HRR Cooldown Card
+
+    private var hrrLiveReportCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(
+                    engine.hrrCooldownCompleted ? "2-Min.-HRR-Messung abgeschlossen" : "2-Min.-HRR-Erholung läuft",
+                    systemImage: engine.hrrCooldownCompleted ? "checkmark.circle.fill" : "heart.text.square.fill"
+                )
+                .font(.headline)
+                .foregroundStyle(.green)
+                Spacer()
+                if !engine.hrrCooldownCompleted {
+                    Text(AppFormatters.timer(seconds: Double(engine.hrrCooldownRemainingSec)))
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(.green)
+                }
+            }
+
+            if !engine.hrrCooldownCompleted {
+                Text("Bleib 2 Minuten locker stehen oder gehen – 1-Min.- und 2-Min.-Pulsabfall werden automatisch gespeichert.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 16) {
+                if let base = engine.hrrBaselineHR, let cur = engine.heartRate, !engine.hrrCooldownCompleted {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Abfall live")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text("-\(max(0, base - cur)) bpm")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
                     }
-                    Text("Pacing, Zonen, Cardiac Drift, DFA-α1 & Regeneration")
-                        .font(.caption2)
-                        .opacity(0.85)
+                }
+                if let d1 = engine.hrr1MinDropLive ?? record.hrr1MinDrop {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("HRR 1 Min")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text("-\(d1) bpm")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.green)
+                    }
+                }
+                if let d2 = engine.hrr2MinDropLive ?? record.hrr2MinDrop {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("HRR 2 Min")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text("-\(d2) bpm")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.green)
+                    }
+                }
+                if let rmssd = engine.hrrCooldownRMSSDLive {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("HRV (RMSSD)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text("\(Int(rmssd.rounded())) ms")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                    }
                 }
                 Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .opacity(0.8)
+                Button(engine.hrrCooldownCompleted ? "Ausblenden" : "Abbrechen") {
+                    if engine.hrrCooldownCompleted {
+                        engine.dismissCompletedHRRCooldown()
+                    } else {
+                        engine.cancelHRRCooldown()
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+                .tint(engine.hrrCooldownCompleted ? .green : .secondary)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity)
-            .background(Color.indigo, in: RoundedRectangle(cornerRadius: 14))
-            .foregroundStyle(.white)
         }
-        .buttonStyle(.plain)
+        .padding(16)
+        .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(Color.green.opacity(0.3), lineWidth: 1)
+        )
     }
 
     // MARK: - Route Map Card (with Scrubbing Sync)
@@ -290,12 +319,12 @@ struct ActivityReportView: View {
     // MARK: - Strava & GPX Export Card
 
     private var stravaAndGPXCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
                 Button {
                     uploadToStrava()
                 } label: {
-                    HStack {
+                    HStack(spacing: 6) {
                         if isUploadingStrava {
                             ProgressView().controlSize(.small)
                         } else {
@@ -305,7 +334,7 @@ struct ActivityReportView: View {
                             .font(.subheadline.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 8)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(record.stravaUploadID != nil ? .green : .orange)
@@ -315,7 +344,8 @@ struct ActivityReportView: View {
                     ShareLink(item: url) {
                         Label("GPX", systemImage: "map")
                             .font(.subheadline.weight(.semibold))
-                            .padding(.vertical, 6)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 8)
                     }
                     .buttonStyle(.bordered)
                     .tint(.indigo)
@@ -325,7 +355,8 @@ struct ActivityReportView: View {
                     ShareLink(item: csvURL) {
                         Label("CSV", systemImage: "tablecells")
                             .font(.subheadline.weight(.semibold))
-                            .padding(.vertical, 6)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 8)
                     }
                     .buttonStyle(.bordered)
                     .tint(.teal)
@@ -763,7 +794,7 @@ struct ActivityReportView: View {
             Text("Belastungsgefühl (RPE) & Schuh")
                 .font(.headline)
 
-            HStack(spacing: 6) {
+            HStack(spacing: 10) {
                 ForEach(1...10, id: \.self) { val in
                     let sel = rpeRating == val
                     Button {
@@ -772,10 +803,10 @@ struct ActivityReportView: View {
                         try? modelContext.save()
                     } label: {
                         Text("\(val)")
-                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background(sel ? Color.orange : Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 7))
+                            .padding(.vertical, 10)
+                            .background(sel ? Color.orange : Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 9))
                             .foregroundStyle(sel ? .white : .primary)
                     }
                     .buttonStyle(.plain)
