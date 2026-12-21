@@ -1,41 +1,74 @@
 import Foundation
 
-enum GeminiModel: String, CaseIterable, Identifiable, Sendable {
-    case flash25 = "gemini-2.5-flash"
-    case pro25 = "gemini-2.5-pro"
-    case flashLite25 = "gemini-2.5-flash-lite"
+struct GeminiModelOption: Identifiable, Hashable, Codable, Sendable {
+    let id: String          // e.g. "gemini-2.5-flash" or "gemini-3.8-flash"
+    let displayName: String // e.g. "Gemini 2.5 Flash"
+}
 
-    var id: String { rawValue }
+enum GeminiModelStore {
+    private static let selectedKey = "h10.geminiSelectedModelID"
+    private static let legacySelectedKey = "h10.geminiModel"
+    private static let cachedModelsKey = "h10.geminiCachedModels"
 
-    var displayName: String {
-        switch self {
-        case .flash25: return "Gemini 2.5 Flash (Empfohlen)"
-        case .pro25: return "Gemini 2.5 Pro (Tiefere Analyse)"
-        case .flashLite25: return "Gemini 2.5 Flash-Lite (Sehr schnell)"
-        }
-    }
+    static let defaultModels: [GeminiModelOption] = [
+        GeminiModelOption(id: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash (Standard)"),
+        GeminiModelOption(id: "gemini-2.5-flash-lite", displayName: "Gemini 2.5 Flash-Lite"),
+        GeminiModelOption(id: "gemini-2.5-pro", displayName: "Gemini 2.5 Pro"),
+        GeminiModelOption(id: "gemini-3.8-flash", displayName: "Gemini 3.8 Flash"),
+        GeminiModelOption(id: "gemini-3.5-flash-lite", displayName: "Gemini 3.5 Flash-Lite"),
+        GeminiModelOption(id: "gemini-3.1-pro-preview", displayName: "Gemini 3.1 Pro Preview")
+    ]
 
-    var shortName: String {
-        switch self {
-        case .flash25: return "Gemini 2.5 Flash"
-        case .pro25: return "Gemini 2.5 Pro"
-        case .flashLite25: return "Gemini 2.5 Flash-Lite"
-        }
-    }
-
-    private static let defaultsKey = "h10.geminiModel"
-
-    static var selected: GeminiModel {
+    static var selectedModelID: String {
         get {
-            if let raw = UserDefaults.standard.string(forKey: defaultsKey),
-               let model = GeminiModel(rawValue: raw) {
-                return model
+            if let saved = UserDefaults.standard.string(forKey: selectedKey), !saved.isEmpty {
+                return saved
             }
-            return .flash25
+            if let legacy = UserDefaults.standard.string(forKey: legacySelectedKey), !legacy.isEmpty {
+                return legacy
+            }
+            return "gemini-2.5-flash"
         }
         set {
-            UserDefaults.standard.set(newValue.rawValue, forKey: defaultsKey)
+            let trimmed = normalizeModelID(newValue)
+            guard !trimmed.isEmpty else { return }
+            UserDefaults.standard.set(trimmed, forKey: selectedKey)
         }
+    }
+
+    static var availableModels: [GeminiModelOption] {
+        get {
+            if let data = UserDefaults.standard.data(forKey: cachedModelsKey),
+               let decoded = try? JSONDecoder().decode([GeminiModelOption].self, from: data),
+               !decoded.isEmpty {
+                return decoded
+            }
+            return defaultModels
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(data, forKey: cachedModelsKey)
+            }
+        }
+    }
+
+    static func displayName(for modelID: String) -> String {
+        let normalized = normalizeModelID(modelID)
+        if let match = availableModels.first(where: { $0.id == normalized }) {
+            return match.displayName
+        }
+        if let match = defaultModels.first(where: { $0.id == normalized }) {
+            return match.displayName
+        }
+        return normalized
+    }
+
+    static func normalizeModelID(_ raw: String) -> String {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("models/") {
+            trimmed = String(trimmed.dropFirst("models/".count))
+        }
+        return trimmed
     }
 }
 
@@ -70,7 +103,7 @@ enum GeminiAPIError: LocalizedError {
         case .missingAPIKey:
             return "Kein Gemini API-Key hinterlegt. Bitte in den Einstellungen oder direkt hier eintragen."
         case .invalidURL:
-            return "Ungültige API-URL."
+            return "Ungültige API-URL oder Modell-ID."
         case let .httpError(code, msg):
             switch code {
             case 400:
@@ -78,9 +111,9 @@ enum GeminiAPIError: LocalizedError {
             case 401, 403:
                 return "Zugriff verweigert (\(code)): Bitte prüfe deinen Gemini API-Key in Google AI Studio."
             case 404:
-                return "Modell nicht gefunden (404): Bitte wähle in den Einstellungen ein anderes Gemini-Modell."
+                return "Modell nicht gefunden (404): Lade in den Einstellungen über „Verfügbare Modelle laden“ die für deinen Key freigeschalteten Modelle."
             case 429:
-                return "Free-Tier-Limit erreicht (429): Bitte kurz warten oder in den Einstellungen auf Gemini 2.5 Flash / Flash-Lite wechseln."
+                return "Free-Tier-Limit erreicht (429): Bitte kurz warten oder in den Einstellungen auf ein Flash-Modell wechseln."
             default:
                 return "API-Fehler (\(code)): \(msg)"
             }
@@ -129,6 +162,19 @@ enum GeminiAPIClient {
         let error: APIErrorBody?
     }
 
+    private struct ListModelsResponse: Decodable {
+        struct ModelEntry: Decodable {
+            let name: String
+            let displayName: String?
+            let supportedGenerationMethods: [String]?
+        }
+        struct APIErrorBody: Decodable {
+            let message: String?
+        }
+        let models: [ModelEntry]?
+        let error: APIErrorBody?
+    }
+
     static let systemPrompt: String = """
     Du bist ein fachkundiger, kritischer und verständlicher Analyse-Assistent für Schlaf-, HRV- und 1-Kanal-EKG-Daten eines Polar H10 Brustgurts in der iOS-App „H10 Sleep & ECG“.
 
@@ -140,10 +186,74 @@ enum GeminiAPIClient {
     - Stelle niemals verbindliche medizinische Diagnosen und erwähne kurz, dass dies eine Orientierung und kein Ersatz für ärztliche Diagnostik ist, wenn es um Rhythmus-Auffälligkeiten geht.
     """
 
+    /// Fetches all `generateContent`-capable Gemini models currently enabled for the user's API key.
+    static func fetchAvailableModels(apiKey: String? = nil) async throws -> [GeminiModelOption] {
+        let key = (apiKey ?? KeychainHelper.loadGeminiAPIKey())?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !key.isEmpty else {
+            throw GeminiAPIError.missingAPIKey
+        }
+
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100") else {
+            throw GeminiAPIError.invalidURL
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw GeminiAPIError.network(error)
+        }
+
+        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
+        let decoded = try? JSONDecoder().decode(ListModelsResponse.self, from: data)
+
+        guard (200...299).contains(statusCode) else {
+            let msg = decoded?.error?.message ?? String(data: data, encoding: .utf8) ?? "Unbekannter Fehler"
+            throw GeminiAPIError.httpError(statusCode: statusCode, message: String(msg.prefix(200)))
+        }
+
+        let entries = decoded?.models ?? []
+        var options: [GeminiModelOption] = []
+        var seen: Set<String> = []
+
+        for entry in entries {
+            let methods = entry.supportedGenerationMethods ?? []
+            guard methods.contains("generateContent") else { continue }
+            let id = GeminiModelStore.normalizeModelID(entry.name)
+            let lower = id.lowercased()
+            // Keep Gemini text/multimodal chat models; exclude embeddings, image-only, tts, robotics, computer-use
+            guard lower.hasPrefix("gemini-") else { continue }
+            if lower.contains("embedding") || lower.contains("tts") || lower.contains("image") || lower.contains("imagen") || lower.contains("veo") || lower.contains("aqa") {
+                continue
+            }
+            guard !seen.contains(id) else { continue }
+            seen.insert(id)
+
+            let title = (entry.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? id
+            options.append(GeminiModelOption(id: id, displayName: title))
+        }
+
+        // Sort newest generation first (descending lexicographical on id puts gemini-4 > gemini-3 > gemini-2.5)
+        options.sort { lhs, rhs in
+            lhs.id.localizedStandardCompare(rhs.id) == .orderedDescending
+        }
+
+        if !options.isEmpty {
+            GeminiModelStore.availableModels = options
+        }
+        return options
+    }
+
     static func sendChat(
         contextSummary: String,
         messages: [AIChatMessage],
-        model: GeminiModel = GeminiModel.selected,
+        modelID: String = GeminiModelStore.selectedModelID,
         apiKey: String? = nil
     ) async throws -> String {
         let key = (apiKey ?? KeychainHelper.loadGeminiAPIKey())?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -151,8 +261,10 @@ enum GeminiAPIClient {
             throw GeminiAPIError.missingAPIKey
         }
 
-        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/\(model.rawValue):generateContent"
-        guard let url = URL(string: urlString) else {
+        let cleanModel = GeminiModelStore.normalizeModelID(modelID)
+        guard !cleanModel.isEmpty,
+              let encodedModel = cleanModel.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(encodedModel):generateContent") else {
             throw GeminiAPIError.invalidURL
         }
 
@@ -218,12 +330,12 @@ enum GeminiAPIClient {
         return reply
     }
 
-    static func testConnection(apiKey: String, model: GeminiModel) async throws -> String {
+    static func testConnection(apiKey: String, modelID: String) async throws -> String {
         let ping = AIChatMessage(role: .user, text: "Antworte nur mit: Verbindung erfolgreich.")
         return try await sendChat(
             contextSummary: "Verbindungstest der H10 Sleep & ECG App.",
             messages: [ping],
-            model: model,
+            modelID: modelID,
             apiKey: apiKey
         )
     }

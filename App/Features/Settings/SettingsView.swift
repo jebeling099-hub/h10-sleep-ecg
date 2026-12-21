@@ -9,7 +9,10 @@ struct SettingsView: View {
     // Gemini API Settings (Keychain-backed)
     @State private var geminiKeyInput: String = ""
     @State private var hasGeminiKey: Bool = KeychainHelper.hasGeminiAPIKey
-    @State private var selectedGeminiModel: GeminiModel = GeminiModel.selected
+    @State private var availableGeminiModels: [GeminiModelOption] = GeminiModelStore.availableModels
+    @State private var selectedGeminiModelID: String = GeminiModelStore.selectedModelID
+    @State private var customModelInput: String = ""
+    @State private var isLoadingModels: Bool = false
     @State private var isTestingGemini: Bool = false
     @State private var geminiStatusMessage: String?
     @State private var geminiStatusIsError: Bool = false
@@ -47,7 +50,8 @@ struct SettingsView: View {
             }
             .onAppear {
                 hasGeminiKey = KeychainHelper.hasGeminiAPIKey
-                selectedGeminiModel = GeminiModel.selected
+                availableGeminiModels = GeminiModelStore.availableModels
+                selectedGeminiModelID = GeminiModelStore.selectedModelID
             }
             .navigationTitle("Einstellungen")
             .sheet(isPresented: $showPowerSheet) {
@@ -172,13 +176,31 @@ struct SettingsView: View {
                 }
             }
 
-            Picker("Modell", selection: $selectedGeminiModel) {
-                ForEach(GeminiModel.allCases) { model in
-                    Text(model.displayName).tag(model)
+            Picker("Modell", selection: $selectedGeminiModelID) {
+                ForEach(pickerGeminiModels) { model in
+                    Text(model.displayName).tag(model.id)
                 }
             }
-            .onChange(of: selectedGeminiModel) { _, newValue in
-                GeminiModel.selected = newValue
+            .onChange(of: selectedGeminiModelID) { _, newValue in
+                GeminiModelStore.selectedModelID = newValue
+            }
+
+            HStack {
+                TextField("Eigene Modell-ID (z. B. gemini-3.8-flash)", text: $customModelInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.subheadline)
+
+                Button("Setzen") {
+                    let clean = GeminiModelStore.normalizeModelID(customModelInput)
+                    guard !clean.isEmpty else { return }
+                    selectedGeminiModelID = clean
+                    GeminiModelStore.selectedModelID = clean
+                    customModelInput = ""
+                    geminiStatusIsError = false
+                    geminiStatusMessage = "Modell auf \(clean) gesetzt."
+                }
+                .disabled(customModelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
             HStack {
@@ -194,6 +216,7 @@ struct SettingsView: View {
                         geminiKeyInput = ""
                         geminiStatusIsError = false
                         geminiStatusMessage = "API-Key sicher in der iOS Keychain gespeichert."
+                        loadAvailableGeminiModels()
                     } else {
                         geminiStatusIsError = true
                         geminiStatusMessage = "Fehler beim Speichern in der Keychain."
@@ -203,6 +226,19 @@ struct SettingsView: View {
             }
 
             if hasGeminiKey {
+                Button {
+                    loadAvailableGeminiModels()
+                } label: {
+                    HStack {
+                        Label("Verfügbare Modelle laden", systemImage: "arrow.triangle.2.circlepath")
+                        Spacer()
+                        if isLoadingModels {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(isLoadingModels || isTestingGemini)
+
                 Button {
                     testGeminiConnection()
                 } label: {
@@ -214,7 +250,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-                .disabled(isTestingGemini)
+                .disabled(isTestingGemini || isLoadingModels)
 
                 Button("API-Key löschen", role: .destructive) {
                     KeychainHelper.deleteGeminiAPIKey()
@@ -240,15 +276,49 @@ struct SettingsView: View {
         }
     }
 
+    private var pickerGeminiModels: [GeminiModelOption] {
+        if availableGeminiModels.contains(where: { $0.id == selectedGeminiModelID }) {
+            return availableGeminiModels
+        }
+        return [GeminiModelOption(id: selectedGeminiModelID, displayName: selectedGeminiModelID)] + availableGeminiModels
+    }
+
+    private func loadAvailableGeminiModels() {
+        guard let key = KeychainHelper.loadGeminiAPIKey() else { return }
+        isLoadingModels = true
+        geminiStatusMessage = nil
+        Task {
+            do {
+                let loaded = try await GeminiAPIClient.fetchAvailableModels(apiKey: key)
+                if loaded.isEmpty {
+                    geminiStatusIsError = true
+                    geminiStatusMessage = "Keine generateContent-fähigen Gemini-Modelle gefunden."
+                } else {
+                    availableGeminiModels = loaded
+                    if !loaded.contains(where: { $0.id == selectedGeminiModelID }), let first = loaded.first {
+                        selectedGeminiModelID = first.id
+                        GeminiModelStore.selectedModelID = first.id
+                    }
+                    geminiStatusIsError = false
+                    geminiStatusMessage = "\(loaded.count) verfügbare Modelle für deinen Key geladen."
+                }
+            } catch {
+                geminiStatusIsError = true
+                geminiStatusMessage = error.localizedDescription
+            }
+            isLoadingModels = false
+        }
+    }
+
     private func testGeminiConnection() {
         guard let key = KeychainHelper.loadGeminiAPIKey() else { return }
         isTestingGemini = true
         geminiStatusMessage = nil
         Task {
             do {
-                _ = try await GeminiAPIClient.testConnection(apiKey: key, model: selectedGeminiModel)
+                _ = try await GeminiAPIClient.testConnection(apiKey: key, modelID: selectedGeminiModelID)
                 geminiStatusIsError = false
-                geminiStatusMessage = "Verbindung zu \(selectedGeminiModel.shortName) erfolgreich."
+                geminiStatusMessage = "Verbindung zu \(GeminiModelStore.displayName(for: selectedGeminiModelID)) erfolgreich."
             } catch {
                 geminiStatusIsError = true
                 geminiStatusMessage = error.localizedDescription

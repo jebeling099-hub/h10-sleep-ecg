@@ -10,7 +10,7 @@ struct AIAnalysisSheet: View {
 
     @State private var hasAPIKey: Bool = KeychainHelper.hasGeminiAPIKey
     @State private var inlineAPIKey: String = ""
-    @State private var selectedModel: GeminiModel = GeminiModel.selected
+    @State private var selectedModelID: String = GeminiModelStore.selectedModelID
 
     @State private var messages: [AIChatMessage] = []
     @State private var inputText: String = ""
@@ -220,7 +220,7 @@ struct AIAnalysisSheet: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(context.subtitle)
                     .font(.subheadline.weight(.semibold))
-                Text("Modell: \(selectedModel.shortName)")
+                Text("Modell: \(GeminiModelStore.displayName(for: selectedModelID))")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -326,7 +326,7 @@ struct AIAnalysisSheet: View {
     // MARK: - Actions
 
     private func runInitialAnalysis() async {
-        selectedModel = GeminiModel.selected
+        selectedModelID = GeminiModelStore.selectedModelID
         messages = [AIChatMessage(role: .user, text: context.initialPrompt)]
         await fetchReply()
     }
@@ -357,7 +357,7 @@ struct AIAnalysisSheet: View {
             let reply = try await GeminiAPIClient.sendChat(
                 contextSummary: context.dataSummary,
                 messages: messages,
-                model: selectedModel
+                modelID: selectedModelID
             )
             messages.append(AIChatMessage(role: .model, text: reply))
         } catch {
