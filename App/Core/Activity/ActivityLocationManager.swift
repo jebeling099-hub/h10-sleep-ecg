@@ -73,7 +73,7 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
 
         self.autoPauseEnabled = autoPause
         switch activityType {
-        case .cycling:
+        case .cycling, .indoorCycling:
             maxPlausibleSpeedMps = 30.0
             autoPauseThresholdMps = 1.4
         case .walking:

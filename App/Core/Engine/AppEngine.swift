@@ -83,6 +83,7 @@ final class AppEngine {
     private(set) var activeActivityRoutePoints: [RoutePoint] = []
     private(set) var activeActivityLaps: [ActivityLap] = []
     private(set) var activeActivityCurrentDFAAlpha1: Double?
+    private(set) var activeActivityDFAIsStale: Bool = false
     private(set) var activeActivityTargetZone: HeartRateZone?
     private(set) var activeActivityTargetPaceSecPerKm: Double?
     private(set) var activeActivityIntervalStatus: String?
@@ -193,6 +194,7 @@ final class AppEngine {
     @ObservationIgnored private var activityDFASum: Double = 0
     @ObservationIgnored private var activityDFACount: Int = 0
     @ObservationIgnored private var lastDFAComputeDate: Date = .distantPast
+    @ObservationIgnored private var lastValidDFADate: Date = .distantPast
     @ObservationIgnored private var activityVoiceCoachEnabled: Bool = false
     @ObservationIgnored private var lastAnnouncedKm: Int = 0
     @ObservationIgnored private var lastKmTimestamp: Date = .distantPast
@@ -769,6 +771,7 @@ final class AppEngine {
         activeActivityRoutePoints = []
         activeActivityLaps = []
         activeActivityCurrentDFAAlpha1 = nil
+        activeActivityDFAIsStale = false
         activeActivityTargetZone = targetZone
         activeActivityTargetPaceSecPerKm = targetPaceSecPerKm
         activeActivityIntervalStatus = nil
@@ -781,6 +784,7 @@ final class AppEngine {
         activityDFASum = 0
         activityDFACount = 0
         lastDFAComputeDate = .distantPast
+        lastValidDFADate = .distantPast
         activityVoiceCoachEnabled = voiceCoachEnabled
         lastAnnouncedKm = 0
         lastKmTimestamp = now
@@ -846,8 +850,21 @@ final class AppEngine {
         activeActivityIsOffRoute = false
     }
 
-    func stopActivity(startHRRCooldown: Bool = false) -> UUID? {
+    func adjustIndoorDistance(deltaKm: Double) {
+        guard activeActivity != nil, !activeActivityGPSEnabled else { return }
+        activeActivityDistanceMeters = max(0, activeActivityDistanceMeters + deltaKm * 1000.0)
+    }
+
+    func setIndoorDistance(km: Double) {
+        guard activeActivity != nil, !activeActivityGPSEnabled else { return }
+        activeActivityDistanceMeters = max(0, km * 1000.0)
+    }
+
+    func stopActivity(startHRRCooldown: Bool = false, finalManualDistanceKm: Double? = nil) -> UUID? {
         guard let activity = activeActivity else { return nil }
+        if let manualKm = finalManualDistanceKm, manualKm >= 0, !activeActivityGPSEnabled {
+            activeActivityDistanceMeters = manualKm * 1000.0
+        }
 
         activityTimer?.invalidate()
         activityTimer = nil
@@ -931,6 +948,7 @@ final class AppEngine {
         activeActivityRoutePoints = []
         activeActivityLaps = []
         activeActivityCurrentDFAAlpha1 = nil
+        activeActivityDFAIsStale = false
         activeActivityTargetZone = nil
         activeActivityTargetPaceSecPerKm = nil
         activeActivityIntervalStatus = nil
@@ -1134,17 +1152,23 @@ final class AppEngine {
             updateIntervalAssistant(plan: plan, elapsedSec: Int(activeActivityMovingSeconds))
         }
 
-        // Compute DFA-alpha1 every 15 s from the last 120 s of RR intervals
+        // Compute DFA-alpha1 every 15 s from the last 120 s of RR intervals;
+        // hold the last valid value for up to 90 s during brief motion artifacts instead of vanishing.
         if now.timeIntervalSince(lastDFAComputeDate) >= 15.0 {
             lastDFAComputeDate = now
             let cutoff = now.timeIntervalSince1970 - 120.0
             let windowRRs = rrHistory.filter { $0.t >= cutoff }.map(\.ms)
             if let alpha1 = WorkoutAnalytics.computeDFAAlpha1(rrMs: windowRRs) {
                 activeActivityCurrentDFAAlpha1 = alpha1
+                activeActivityDFAIsStale = false
+                lastValidDFADate = now
                 activityDFASum += alpha1
                 activityDFACount += 1
+            } else if activeActivityCurrentDFAAlpha1 != nil && now.timeIntervalSince(lastValidDFADate) <= 90.0 {
+                activeActivityDFAIsStale = true
             } else {
                 activeActivityCurrentDFAAlpha1 = nil
+                activeActivityDFAIsStale = false
             }
         }
 
@@ -1175,7 +1199,12 @@ final class AppEngine {
             if now.timeIntervalSince(lastActivitySampleDate) >= 3.0 {
                 if activityHRSamples.count < maxActivityHRSamples {
                     activityHRSamples.append(
-                        ActivityHRSample(t: now.timeIntervalSince1970, hr: hr, rmssd: hrv?.rmssd60)
+                        ActivityHRSample(
+                            t: now.timeIntervalSince1970,
+                            hr: hr,
+                            rmssd: hrv?.rmssd60,
+                            dfaAlpha1: activeActivityCurrentDFAAlpha1
+                        )
                     )
                 }
                 lastActivitySampleDate = now

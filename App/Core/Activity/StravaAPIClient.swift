@@ -156,6 +156,7 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
         switch activityType {
         case .running: sportType = "Run"
         case .cycling: sportType = "Ride"
+        case .indoorCycling: sportType = "VirtualRide"
         case .walking: sportType = "Walk"
         case .strength: sportType = "WeightTraining"
         case .other: sportType = "Workout"

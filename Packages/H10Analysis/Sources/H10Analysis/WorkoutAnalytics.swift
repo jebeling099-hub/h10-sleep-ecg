@@ -28,7 +28,7 @@ public enum WorkoutAnalytics {
         }
 
         let artifactFrac = Double(invalidCount) / Double(rrMs.count)
-        guard artifactFrac <= 0.05, validRRs.count >= 60 else { return nil }
+        guard artifactFrac <= 0.08, validRRs.count >= 60 else { return nil }
 
         let n = validRRs.count
         let mean = validRRs.reduce(0.0, +) / Double(n)
@@ -293,7 +293,7 @@ public enum WorkoutAnalytics {
         let gpxType: String
         switch activityType {
         case .running: gpxType = "running"
-        case .cycling: gpxType = "cycling"
+        case .cycling, .indoorCycling: gpxType = "cycling"
         case .walking: gpxType = "walking"
         case .strength: gpxType = "workout"
         case .other: gpxType = "other"
@@ -361,5 +361,74 @@ public enum WorkoutAnalytics {
             }
         }
         return pts
+    }
+
+    // MARK: - 9. Complete Activity CSV Data Export (Works for both Indoor & Outdoor)
+
+    public static func generateActivityCSV(
+        activityType: ActivityType,
+        startDate: Date,
+        durationSeconds: Double,
+        distanceMeters: Double,
+        avgHR: Double?,
+        maxHR: Int?,
+        avgRMSSD: Double?,
+        avgDFAAlpha1: Double?,
+        samples: [ActivityHRSample],
+        routePoints: [RoutePoint]
+    ) -> String {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+
+        var lines: [String] = []
+        lines.append("# H10 Sleep & ECG Aktivitaetsexport")
+        lines.append("# Sportart: \(activityType.displayName)")
+        lines.append("# Start: \(iso.string(from: startDate))")
+        lines.append(String(format: "# Dauer_s: %.0f | Distanz_km: %.2f | AvgHR: %.0f | MaxHR: %d | AvgRMSSD_ms: %.1f | AvgDFA_Alpha1: %.2f",
+                            durationSeconds,
+                            distanceMeters / 1000.0,
+                            avgHR ?? 0,
+                            maxHR ?? 0,
+                            avgRMSSD ?? 0,
+                            avgDFAAlpha1 ?? 0))
+        lines.append("Timestamp_UTC;Relativ_s;Herzfrequenz_bpm;HRV_RMSSD_ms;DFA_Alpha1;Latitude;Longitude;Hoehe_m;Tempo_kmh")
+
+        let startTs = startDate.timeIntervalSince1970
+        let sortedRoute = routePoints.sorted { $0.t < $1.t }
+        var routeIdx = 0
+
+        if !samples.isEmpty {
+            for s in samples {
+                while routeIdx + 1 < sortedRoute.count && sortedRoute[routeIdx + 1].t <= s.t {
+                    routeIdx += 1
+                }
+                let matchedRoute: RoutePoint? = {
+                    guard !sortedRoute.isEmpty else { return nil }
+                    let cand = sortedRoute[routeIdx]
+                    return abs(cand.t - s.t) <= 10.0 ? cand : nil
+                }()
+
+                let tIso = iso.string(from: Date(timeIntervalSince1970: s.t))
+                let rel = max(0.0, s.t - startTs)
+                let rmssdStr = s.rmssd.map { String(format: "%.1f", $0) } ?? ""
+                let dfaStr = s.dfaAlpha1.map { String(format: "%.3f", $0) } ?? ""
+                let latStr = matchedRoute.map { String(format: "%.6f", $0.lat) } ?? ""
+                let lonStr = matchedRoute.map { String(format: "%.6f", $0.lon) } ?? ""
+                let altStr = matchedRoute.map { String(format: "%.1f", $0.alt) } ?? ""
+                let spdStr = matchedRoute.map { String(format: "%.2f", $0.speed * 3.6) } ?? ""
+
+                lines.append("\(tIso);\(Int(rel.rounded()));\(s.hr);\(rmssdStr);\(dfaStr);\(latStr);\(lonStr);\(altStr);\(spdStr)")
+            }
+        } else {
+            for pt in sortedRoute {
+                let tIso = iso.string(from: Date(timeIntervalSince1970: pt.t))
+                let rel = max(0.0, pt.t - startTs)
+                let hrStr = pt.hr.map(String.init) ?? ""
+                let dfaStr = pt.dfaAlpha1.map { String(format: "%.3f", $0) } ?? ""
+                lines.append("\(tIso);\(Int(rel.rounded()));\(hrStr);;\(dfaStr);\(String(format: "%.6f", pt.lat));\(String(format: "%.6f", pt.lon));\(String(format: "%.1f", pt.alt));\(String(format: "%.2f", pt.speed * 3.6))")
+            }
+        }
+
+        return lines.joined(separator: "\n")
     }
 }

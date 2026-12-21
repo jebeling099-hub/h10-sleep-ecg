@@ -285,6 +285,7 @@ public struct AnalyzerConfig: Sendable, Codable, Equatable {
 public enum ActivityType: String, Sendable, Codable, CaseIterable, Identifiable {
     case running
     case cycling
+    case indoorCycling
     case strength
     case walking
     case other
@@ -295,6 +296,7 @@ public enum ActivityType: String, Sendable, Codable, CaseIterable, Identifiable 
         switch self {
         case .running: return "Laufen"
         case .cycling: return "Radfahren"
+        case .indoorCycling: return "Indoor-Rad"
         case .strength: return "Krafttraining"
         case .walking: return "Gehen"
         case .other: return "Sonstiges"
@@ -305,6 +307,7 @@ public enum ActivityType: String, Sendable, Codable, CaseIterable, Identifiable 
         switch self {
         case .running: return "figure.run"
         case .cycling: return "bicycle"
+        case .indoorCycling: return "figure.indoor.cycle"
         case .strength: return "dumbbell.fill"
         case .walking: return "figure.walk"
         case .other: return "figure.mixed.cardio"
@@ -316,8 +319,9 @@ public struct ActivityHRSample: Sendable, Codable, Equatable {
     public var t: Timestamp
     public var hr: Int
     public var rmssd: Double?
-    public init(t: Timestamp, hr: Int, rmssd: Double? = nil) {
-        self.t = t; self.hr = hr; self.rmssd = rmssd
+    public var dfaAlpha1: Double?
+    public init(t: Timestamp, hr: Int, rmssd: Double? = nil, dfaAlpha1: Double? = nil) {
+        self.t = t; self.hr = hr; self.rmssd = rmssd; self.dfaAlpha1 = dfaAlpha1
     }
 }
 

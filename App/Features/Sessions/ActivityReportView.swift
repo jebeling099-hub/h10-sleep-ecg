@@ -22,6 +22,8 @@ struct ActivityReportView: View {
     @State private var rpeRating: Int?
     @State private var selectedShoeName: String = ""
     @State private var gpxExportURL: URL?
+    @State private var csvExportURL: URL?
+    @State private var indoorKmInput: String = ""
     @State private var isUploadingStrava: Bool = false
     @State private var stravaStatusMessage: String?
     @State private var stravaStatusIsError: Bool = false
@@ -33,6 +35,12 @@ struct ActivityReportView: View {
         let id: Int
         let date: Date
         let hr: Int
+    }
+
+    private struct MetricPoint: Identifiable {
+        let id: Int
+        let date: Date
+        let value: Double
     }
 
     private struct RouteChartPoint: Identifiable {
@@ -56,12 +64,15 @@ struct ActivityReportView: View {
                 if !decodedRoute.isEmpty {
                     routeMapCard
                     stravaAndGPXCard
+                } else {
+                    indoorExportAndDistanceCard
                 }
                 statsGrid
                 if hasEnduranceMetrics {
                     enduranceMetricsCard
                 }
                 hrCurveCard
+                hrvAndDFACurvesCard
                 if decodedRoute.count >= 4 {
                     elevationAndSpeedCard
                 }
@@ -90,7 +101,12 @@ struct ActivityReportView: View {
         .navigationTitle(record.activityType.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if let csvURL = csvExportURL {
+                    ShareLink(item: csvURL) {
+                        Label("Daten exportieren", systemImage: "square.and.arrow.up")
+                    }
+                }
                 Button {
                     aiContext = AIContextBuilder.forActivity(
                         record: record,
@@ -135,8 +151,12 @@ struct ActivityReportView: View {
                 bestEfforts = WorkoutAnalytics.computeBestEfforts(points: decodedRoute)
                 rpeRating = record.rpeRating
                 selectedShoeName = record.shoeName ?? ""
+                indoorKmInput = record.distanceMeters > 0
+                    ? String(format: "%.1f", record.distanceMeters / 1000.0).replacingOccurrences(of: ".", with: ",")
+                    : ""
                 loadRhythmPins()
                 prepareGPXExportFile()
+                prepareCSVExportFile()
                 didLoad = true
             }
         }
@@ -293,12 +313,22 @@ struct ActivityReportView: View {
 
                 if let url = gpxExportURL {
                     ShareLink(item: url) {
-                        Label("GPX", systemImage: "square.and.arrow.up")
+                        Label("GPX", systemImage: "map")
                             .font(.subheadline.weight(.semibold))
                             .padding(.vertical, 6)
                     }
                     .buttonStyle(.bordered)
                     .tint(.indigo)
+                }
+
+                if let csvURL = csvExportURL {
+                    ShareLink(item: csvURL) {
+                        Label("CSV", systemImage: "tablecells")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.teal)
                 }
             }
 
@@ -306,6 +336,52 @@ struct ActivityReportView: View {
                 Text(msg)
                     .font(.caption)
                     .foregroundStyle(stravaStatusIsError ? .red : .green)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: - Indoor Distance Editor & CSV Export Card
+
+    private var indoorExportAndDistanceCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if record.activityType == .indoorCycling || record.activityType == .cycling {
+                HStack {
+                    Label("Indoor-Kilometer", systemImage: "figure.indoor.cycle")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    TextField("z. B. 24,5", text: $indoorKmInput)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 90)
+                        .textFieldStyle(.roundedBorder)
+                    Text("km")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Speichern") {
+                        let norm = indoorKmInput.replacingOccurrences(of: ",", with: ".")
+                        if let km = Double(norm), km >= 0 {
+                            record.distanceMeters = km * 1000.0
+                            try? modelContext.save()
+                            prepareCSVExportFile()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.orange)
+                    .controlSize(.small)
+                }
+            }
+
+            if let csvURL = csvExportURL {
+                ShareLink(item: csvURL) {
+                    Label("Aktivitätsdaten exportieren (CSV: HF, HRV, DFA-α1)", systemImage: "square.and.arrow.up")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+                .tint(.teal)
             }
         }
         .padding()
@@ -328,7 +404,7 @@ struct ActivityReportView: View {
                     icon: "figure.run",
                     color: .orange
                 )
-                if record.activityType == .cycling {
+                if record.activityType == .cycling || record.activityType == .indoorCycling {
                     statTile(
                         title: "Ø Tempo",
                         value: String(format: "%.1f km/h", avgSpeedKmh).replacingOccurrences(of: ".", with: ","),
@@ -437,6 +513,83 @@ struct ActivityReportView: View {
                 .chartXSelection(value: $scrubbedDate)
                 .chartYAxisLabel("bpm")
                 .frame(height: 160)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: - HRV (RMSSD) & DFA-alpha1 Curves
+
+    private var hrvAndDFACurvesCard: some View {
+        let rmssdPoints: [MetricPoint] = decodedSamples.enumerated().compactMap { idx, s in
+            guard let r = s.rmssd, r.isFinite, r > 0, r <= 180.0 else { return nil }
+            return MetricPoint(id: idx, date: Date(timeIntervalSince1970: s.t), value: r)
+        }
+        let dfaPoints: [MetricPoint] = decodedSamples.enumerated().compactMap { idx, s in
+            guard let d = s.dfaAlpha1, d.isFinite, d > 0.1, d <= 2.5 else { return nil }
+            return MetricPoint(id: idx, date: Date(timeIntervalSince1970: s.t), value: d)
+        }
+
+        return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("HRV / RMSSD-Verlauf (ms)")
+                    .font(.headline)
+
+                if rmssdPoints.count < 2 {
+                    Text("Keine HRV-Verlaufsdaten verfügbar.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 70)
+                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                } else {
+                    Chart(rmssdPoints) { pt in
+                        LineMark(x: .value("Zeit", pt.date), y: .value("RMSSD (ms)", pt.value))
+                            .foregroundStyle(.green)
+                            .lineStyle(StrokeStyle(lineWidth: 1.8))
+                    }
+                    .chartXSelection(value: $scrubbedDate)
+                    .chartYAxisLabel("ms")
+                    .frame(height: 130)
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("DFA-α1-Verlauf (Schwelle)")
+                        .font(.headline)
+                    Spacer()
+                    Text("0,75 = LT1 · 0,50 = LT2")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                if dfaPoints.count < 2 {
+                    Text("Keine DFA-α1-Verlaufsdaten verfügbar (benötigt mind. ~2 Min. saubere RR-Intervalle).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 70)
+                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                } else {
+                    Chart {
+                        RuleMark(y: .value("LT1", 0.75))
+                            .foregroundStyle(.green.opacity(0.65))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                        RuleMark(y: .value("LT2", 0.50))
+                            .foregroundStyle(.orange.opacity(0.65))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                        ForEach(dfaPoints) { pt in
+                            LineMark(x: .value("Zeit", pt.date), y: .value("DFA-α1", pt.value))
+                                .foregroundStyle(.indigo)
+                                .lineStyle(StrokeStyle(lineWidth: 2))
+                        }
+                    }
+                    .chartYScale(domain: 0.2...1.5)
+                    .chartXSelection(value: $scrubbedDate)
+                    .frame(height: 140)
+                }
             }
         }
         .padding()
@@ -728,6 +881,25 @@ struct ActivityReportView: View {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("H10_\(record.id.uuidString.prefix(8)).gpx")
         if (try? gpx.write(to: url, atomically: true, encoding: .utf8)) != nil {
             gpxExportURL = url
+        }
+    }
+
+    private func prepareCSVExportFile() {
+        let csv = WorkoutAnalytics.generateActivityCSV(
+            activityType: record.activityType,
+            startDate: record.startDate,
+            durationSeconds: record.durationSeconds,
+            distanceMeters: record.distanceMeters,
+            avgHR: record.avgHR,
+            maxHR: record.maxHR,
+            avgRMSSD: record.avgRMSSD,
+            avgDFAAlpha1: record.avgDFAAlpha1,
+            samples: decodedSamples,
+            routePoints: decodedRoute
+        )
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("H10_\(record.activityType.rawValue)_\(record.id.uuidString.prefix(8)).csv")
+        if (try? csv.write(to: url, atomically: true, encoding: .utf8)) != nil {
+            csvExportURL = url
         }
     }
 

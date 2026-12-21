@@ -335,30 +335,33 @@ final class PolarH10Manager: NSObject {
         hrTask?.cancel()
         hrTask = Task { [weak self] in
             guard let self = self else { return }
-            do {
-                for try await hrData in self.api.startHrStreaming(deviceId) {
-                    if Task.isCancelled { break }
-                    let now = Date().timeIntervalSince1970
-                    for sample in hrData {
-                        let hr = Int(sample.hr)
-                        var intervals: [RRInterval] = []
-                        if sample.rrAvailable && !sample.rrsMs.isEmpty {
-                            // Distribute RR timestamps backwards from `now` so the last beat ends at `now`
-                            let totalSec = sample.rrsMs.reduce(0.0) { $0 + Double($1) / 1000.0 }
-                            var cursor = now - totalSec
-                            intervals.reserveCapacity(sample.rrsMs.count)
-                            for rrMs in sample.rrsMs where rrMs > 0 {
-                                let ms = Double(rrMs)
-                                cursor += ms / 1000.0
-                                intervals.append(RRInterval(t: cursor, ms: ms))
+            while !Task.isCancelled && self.getConnected() {
+                do {
+                    for try await hrData in self.api.startHrStreaming(deviceId) {
+                        if Task.isCancelled { break }
+                        let now = Date().timeIntervalSince1970
+                        for sample in hrData {
+                            let hr = Int(sample.hr)
+                            var intervals: [RRInterval] = []
+                            if sample.rrAvailable && !sample.rrsMs.isEmpty {
+                                let totalSec = sample.rrsMs.reduce(0.0) { $0 + Double($1) / 1000.0 }
+                                var cursor = now - totalSec
+                                intervals.reserveCapacity(sample.rrsMs.count)
+                                for rrMs in sample.rrsMs where rrMs > 0 {
+                                    let ms = Double(rrMs)
+                                    cursor += ms / 1000.0
+                                    intervals.append(RRInterval(t: cursor, ms: ms))
+                                }
                             }
+                            let contact = sample.contactStatusSupported ? sample.contactStatus : true
+                            self.callbacks.onHR(hr, intervals, contact)
                         }
-                        let contact = sample.contactStatusSupported ? sample.contactStatus : true
-                        self.callbacks.onHR(hr, intervals, contact)
                     }
+                } catch {
+                    // Stream interrupted (e.g. BLE hiccup or concurrent app subscription)
                 }
-            } catch {
-                // Stream terminates on disconnect; reconnect will restart it via bleSdkFeatureReady
+                if Task.isCancelled || !self.getConnected() { break }
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
         }
     }

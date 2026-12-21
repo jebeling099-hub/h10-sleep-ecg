@@ -20,6 +20,9 @@ struct ActivityView: View {
     @State private var showGPXImporter: Bool = false
     @State private var gpxImportMessage: String?
     @State private var showStopOptions: Bool = false
+    @State private var showIndoorDistancePrompt: Bool = false
+    @State private var pendingHRRCooldownOnStop: Bool = false
+    @State private var indoorKmText: String = ""
     @State private var openedActivity: ActivitySessionRecord?
 
     var body: some View {
@@ -80,18 +83,51 @@ struct ActivityView: View {
         }
         .confirmationDialog("Aktivität beenden", isPresented: $showStopOptions, titleVisibility: .visible) {
             Button("Beenden & 2-Min.-HRR-Erholung messen") {
-                if let finishedID = engine.stopActivity(startHRRCooldown: true) {
+                if !engine.activeActivityGPSEnabled && (engine.activeActivity?.activityType == .indoorCycling || engine.activeActivity?.activityType == .cycling) {
+                    pendingHRRCooldownOnStop = true
+                    indoorKmText = engine.activeActivityDistanceMeters > 0
+                        ? String(format: "%.1f", engine.activeActivityDistanceMeters / 1000.0).replacingOccurrences(of: ".", with: ",")
+                        : ""
+                    showIndoorDistancePrompt = true
+                } else if let finishedID = engine.stopActivity(startHRRCooldown: true) {
                     openActivity(withID: finishedID)
                 }
             }
             Button("Direkt beenden & Bericht öffnen", role: .destructive) {
-                if let finishedID = engine.stopActivity(startHRRCooldown: false) {
+                if !engine.activeActivityGPSEnabled && (engine.activeActivity?.activityType == .indoorCycling || engine.activeActivity?.activityType == .cycling) {
+                    pendingHRRCooldownOnStop = false
+                    indoorKmText = engine.activeActivityDistanceMeters > 0
+                        ? String(format: "%.1f", engine.activeActivityDistanceMeters / 1000.0).replacingOccurrences(of: ".", with: ",")
+                        : ""
+                    showIndoorDistancePrompt = true
+                } else if let finishedID = engine.stopActivity(startHRRCooldown: false) {
                     openActivity(withID: finishedID)
                 }
             }
             Button("Abbrechen", role: .cancel) {}
         } message: {
             Text("Die 2-Minuten-HRR-Messung erfasst nach dem Stoppen, wie schnell dein Puls in Ruhe abfällt.")
+        }
+        .alert("Gefahrene Kilometer (Indoor)", isPresented: $showIndoorDistancePrompt) {
+            TextField("z. B. 24,5", text: $indoorKmText)
+                .keyboardType(.decimalPad)
+            Button("Speichern & Beenden") {
+                let normalized = indoorKmText.replacingOccurrences(of: ",", with: ".")
+                let kmVal = Double(normalized)
+                if let finishedID = engine.stopActivity(
+                    startHRRCooldown: pendingHRRCooldownOnStop,
+                    finalManualDistanceKm: kmVal
+                ) {
+                    openActivity(withID: finishedID)
+                }
+            }
+            Button("Ohne km beenden", role: .cancel) {
+                if let finishedID = engine.stopActivity(startHRRCooldown: pendingHRRCooldownOnStop) {
+                    openActivity(withID: finishedID)
+                }
+            }
+        } message: {
+            Text("Gib optional die am Ergometer / Rollentrainer angezeigten Kilometer ein (du kannst sie auch später im Bericht noch ändern).")
         }
     }
 
@@ -223,6 +259,36 @@ struct ActivityView: View {
                         value: "+\(Int(engine.activeActivityElevationGain.rounded()))m · \(Int(engine.activeActivityCurrentGradePercent.rounded()))%"
                     )
                 }
+            } else if active.activityType == .indoorCycling || active.activityType == .cycling {
+                // Live Indoor-Rad Kilometer-Zähler
+                let curKm = engine.activeActivityDistanceMeters / 1000.0
+                let avgKmh = engine.activeActivityDuration > 10
+                    ? (curKm / (engine.activeActivityDuration / 3600.0))
+                    : 0.0
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Indoor-Kilometerzähler", systemImage: "figure.indoor.cycle")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Text(String(format: "%.1f km · Ø %.1f km/h", curKm, avgKmh).replacingOccurrences(of: ".", with: ","))
+                            .font(.subheadline.bold().monospacedDigit())
+                    }
+
+                    HStack(spacing: 8) {
+                        Button("−0,5") { engine.adjustIndoorDistance(deltaKm: -0.5) }
+                        Button("+0,5") { engine.adjustIndoorDistance(deltaKm: 0.5) }
+                        Button("+1 km") { engine.adjustIndoorDistance(deltaKm: 1.0) }
+                        Button("+5 km") { engine.adjustIndoorDistance(deltaKm: 5.0) }
+                    }
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .buttonStyle(.bordered)
+                    .tint(.orange)
+                    .frame(maxWidth: .infinity)
+                }
+                .padding(10)
+                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             }
 
             Text(AppFormatters.timer(seconds: engine.activeActivityGPSEnabled ? engine.activeActivityMovingSeconds : engine.activeActivityDuration))
@@ -249,12 +315,25 @@ struct ActivityView: View {
                     miniStat(label: "Max", value: engine.activeActivityMaxHR.map { "\($0)" } ?? "–")
                     if let dfa = engine.activeActivityCurrentDFAAlpha1 {
                         VStack(spacing: 2) {
-                            Text("DFA-α1")
+                            Text(engine.activeActivityDFAIsStale ? "DFA-α1 (hält)" : "DFA-α1")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                             Text(String(format: "%.2f", dfa).replacingOccurrences(of: ".", with: ","))
                                 .font(.subheadline.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(dfa >= 0.75 ? .green : (dfa >= 0.50 ? .orange : .red))
+                                .foregroundStyle(
+                                    engine.activeActivityDFAIsStale
+                                        ? .secondary
+                                        : (dfa >= 0.75 ? .green : (dfa >= 0.50 ? .orange : .red))
+                                )
+                        }
+                    } else {
+                        VStack(spacing: 2) {
+                            Text("DFA-α1")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Text("–")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }

@@ -1394,5 +1394,20 @@ final class H10AnalysisTests: XCTestCase {
         let encoded = WorkoutRouteCodec.encode(pts)
         XCTAssertNotNil(encoded)
         XCTAssertEqual(WorkoutRouteCodec.decode(encoded!).count, pts.count)
+
+        let csv = WorkoutAnalytics.generateActivityCSV(
+            activityType: .indoorCycling,
+            startDate: Date(timeIntervalSince1970: startT),
+            durationSeconds: 660,
+            distanceMeters: 2200,
+            avgHR: 155,
+            maxHR: 165,
+            avgRMSSD: 22,
+            avgDFAAlpha1: 0.78,
+            samples: [ActivityHRSample(t: startT + 3, hr: 148, rmssd: 24, dfaAlpha1: 0.82)],
+            routePoints: []
+        )
+        XCTAssertTrue(csv.contains("Indoor-Rad"))
+        XCTAssertTrue(csv.contains("148;24.0;0.820"))
     }
 }

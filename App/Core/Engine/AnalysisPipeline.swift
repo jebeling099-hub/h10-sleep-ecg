@@ -26,6 +26,8 @@ final class AnalysisPipeline {
     // Accessed exclusively on `queue`
     private var lastDataTimestamp: Timestamp?
     private var lastECGArrivalTime: TimeInterval = 0
+    private var lastCleanECGBeatUptime: TimeInterval = 0
+    private var lastHRArrivalUptime: TimeInterval = 0
     private var fallbackHR: Int?
     private var pendingBeats: [Beat] = []
     private var pendingRR: [RRInterval] = []
@@ -54,6 +56,8 @@ final class AnalysisPipeline {
         ecgBuffer.clear()
         queue.async { [weak self] in
             self?.fallbackHR = nil
+            self?.lastHRArrivalUptime = 0
+            self?.lastCleanECGBeatUptime = 0
         }
     }
 
@@ -131,26 +135,35 @@ final class AnalysisPipeline {
     func enqueueHR(hr: Int, rrIntervals: [RRInterval], contact: Bool) {
         queue.async { [weak self] in
             guard let self = self else { return }
+            let nowUptime = ProcessInfo.processInfo.systemUptime
             if hr > 0 {
                 self.fallbackHR = hr
+                self.lastHRArrivalUptime = nowUptime
             }
 
-            let nowUptime = ProcessInfo.processInfo.systemUptime
             let ecgIsFlowing = (nowUptime - self.lastECGArrivalTime) < 3.0
+            let ecgBeatsStale = (nowUptime - self.lastCleanECGBeatUptime) >= 4.0
 
-            if !ecgIsFlowing && !rrIntervals.isEmpty {
-                self.checkForGapAndResetIfNeeded(firstTimestamp: rrIntervals[0].t)
-                self.lastDataTimestamp = rrIntervals[rrIntervals.count - 1].t
-
-                let output = self.analyzer.process(rr: rrIntervals)
-                self.pendingRR.append(contentsOf: rrIntervals)
-                if self.isNightActive {
-                    for rr in rrIntervals where rr.ms.isFinite && rr.ms > 0 {
-                        self.pendingNightRawRR.append(RawSleepRR(t: rr.t, ms: rr.ms, source: .stream))
+            if (!ecgIsFlowing || ecgBeatsStale) && !rrIntervals.isEmpty {
+                if !ecgIsFlowing {
+                    self.checkForGapAndResetIfNeeded(firstTimestamp: rrIntervals[0].t)
+                    self.lastDataTimestamp = rrIntervals[rrIntervals.count - 1].t
+                    let output = self.analyzer.process(rr: rrIntervals)
+                    self.collectAnalyzerOutput(output, deriveRRFromBeats: false)
+                    self.emitSnapshotIfNeeded(force: !output.events.isEmpty)
+                } else {
+                    // ECG is flowing but noisy (no clean R-peaks for >= 4 s): keep HRV/DFA-alpha1 fed with H10 RR
+                    self.pendingRR.append(contentsOf: rrIntervals)
+                    self.emitSnapshotIfNeeded(force: false)
+                }
+                if !ecgIsFlowing {
+                    self.pendingRR.append(contentsOf: rrIntervals)
+                    if self.isNightActive {
+                        for rr in rrIntervals where rr.ms.isFinite && rr.ms > 0 {
+                            self.pendingNightRawRR.append(RawSleepRR(t: rr.t, ms: rr.ms, source: .stream))
+                        }
                     }
                 }
-                self.collectAnalyzerOutput(output, deriveRRFromBeats: false)
-                self.emitSnapshotIfNeeded(force: !output.events.isEmpty)
             } else {
                 self.emitSnapshotIfNeeded(force: false)
             }
@@ -172,10 +185,12 @@ final class AnalysisPipeline {
         if !output.beats.isEmpty {
             pendingBeats.append(contentsOf: output.beats)
             if deriveRRFromBeats {
+                let nowUptime = ProcessInfo.processInfo.systemUptime
                 for beat in output.beats {
                     if let rrMs = beat.rrMs, rrMs.isFinite, rrMs > 0 {
                         if beat.cls != .artifact {
                             pendingRR.append(RRInterval(t: beat.t, ms: rrMs))
+                            lastCleanECGBeatUptime = nowUptime
                         }
                         if isNightActive {
                             pendingNightRawRR.append(RawSleepRR(t: beat.t, ms: rrMs, source: .stream))
@@ -199,10 +214,11 @@ final class AnalysisPipeline {
         lastUIEmitTime = nowUptime
 
         let hrValue: Int?
+        let freshFallback = (nowUptime - lastHRArrivalUptime) < 8.0 ? fallbackHR : nil
         if let analyzerHR = analyzer.currentHeartRate, analyzerHR.isFinite, analyzerHR > 0 {
             hrValue = Int(analyzerHR.rounded())
         } else {
-            hrValue = fallbackHR
+            hrValue = freshFallback
         }
 
         let snapshot = AnalysisSnapshot(

@@ -51,6 +51,7 @@ public final class RealtimeAnalyzer {
     private var recentNormalAmplitudes: RingBuffer<Double>
     private var lastEcgTime: Timestamp?
     private var lastFallbackBeatTime: Timestamp?
+    private var lastValidHRBeatTime: Timestamp?
 
     // PR-segment and pre-QRS EMG sample offsets (computed from ecgSampleRate)
     private let prStartOffset: Int
@@ -200,6 +201,13 @@ public final class RealtimeAnalyzer {
 
     public var currentHeartRate: Double? {
         guard !recentNormalRRs.isEmpty else { return nil }
+        // Guard against stale/frozen HR if no clean beat arrived within the last 6 seconds
+        if let lastValid = lastValidHRBeatTime {
+            let latestRef = max(lastEcgTime ?? 0, lastFallbackBeatTime ?? 0)
+            if latestRef > 0 && (latestRef - lastValid) > 6.0 {
+                return nil
+            }
+        }
         var vals = recentNormalRRs.toArray()
         vals.sort()
         let median = vals[vals.count / 2]
@@ -247,6 +255,7 @@ public final class RealtimeAnalyzer {
         recentNormalAmplitudes.removeAll()
         lastEcgTime = nil
         lastFallbackBeatTime = nil
+        lastValidHRBeatTime = nil
     }
 
     // MARK: - Internal helpers
@@ -257,6 +266,7 @@ public final class RealtimeAnalyzer {
         }
         if beat.cls != .artifact, let rr = beat.rrMs, rr >= 250.0 && rr <= 2500.0 {
             recentNormalRRs.append(rr)
+            lastValidHRBeatTime = beat.t
         }
         if hasECG && beat.cls == .normal {
             let absAmp = beat.amplitudeUV == Int32.min ? Double(Int32.max) : Double(abs(beat.amplitudeUV))
