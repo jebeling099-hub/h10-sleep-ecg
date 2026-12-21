@@ -93,7 +93,7 @@ struct RespirationActivityAnalyzer {
             sumZ += s.z
         }
         let meanDev = sumDev / Double(n)
-        if meanDev > 40.0 {
+        if meanDev > 60.0 {
             // Too much movement for reliable respiration estimation
             currentRespirationRate = nil
             return
@@ -129,7 +129,7 @@ struct RespirationActivityAnalyzer {
         }
 
         let std = maxVar.squareRoot()
-        guard std >= 0.5 else {
+        guard std >= 0.12 else {
             currentRespirationRate = nil
             return
         }

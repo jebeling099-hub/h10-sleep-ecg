@@ -67,6 +67,16 @@ struct SleepReportView: View {
         .navigationTitle(AppFormatters.nightRowDate(record.startDate))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    AppEngine.shared.reanalyzeSession(record)
+                    decodedResult = record.result
+                    decodedEpochs = record.epochs
+                } label: {
+                    Label("Neu analysieren", systemImage: "arrow.clockwise")
+                }
+                .disabled(decodedEpochs.isEmpty)
+            }
             ToolbarItem(placement: .destructiveAction) {
                 Button(role: .destructive) {
                     showDeleteConfirmation = true
@@ -300,7 +310,7 @@ struct SleepReportView: View {
             return EpochMetricPoint(id: idx, date: Date(timeIntervalSince1970: ep.start), value: v)
         }
         let rmssdPoints: [EpochMetricPoint] = decodedEpochs.enumerated().compactMap { idx, ep in
-            guard let v = ep.rmssd, v.isFinite else { return nil }
+            guard let v = ep.rmssd, v.isFinite, v > 0, v <= 180.0 else { return nil }
             return EpochMetricPoint(id: idx, date: Date(timeIntervalSince1970: ep.start), value: v)
         }
         let respPoints: [EpochMetricPoint] = decodedEpochs.enumerated().compactMap { idx, ep in

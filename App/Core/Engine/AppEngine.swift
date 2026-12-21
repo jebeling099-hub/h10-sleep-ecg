@@ -318,7 +318,7 @@ final class AppEngine {
             usedBackup = finalEpochs.contains { $0.source == .backupRR }
         }
 
-        let result = SleepAnalyzer.analyze(epochs: finalEpochs)
+        let result = SleepAnalyzer.analyze(epochs: finalEpochs, userAge: userAge)
         let afibMinutes = computeAFibMinutes(forSessionID: sessionID)
 
         session.endDate = Date()
@@ -345,6 +345,21 @@ final class AppEngine {
         }
 
         return sessionID
+    }
+
+    /// Re-runs the updated sleep analysis (including outlier sanitization & age-stratified recovery)
+    /// on an existing stored night session.
+    func reanalyzeSession(_ session: SleepSessionRecord) {
+        let epochs = session.epochs
+        guard !epochs.isEmpty else { return }
+        let result = SleepAnalyzer.analyze(epochs: epochs, userAge: userAge)
+        session.result = result
+        session.score = result.score
+        session.totalSleepMinutes = result.totalSleepMinutes
+        session.vesCount = result.vesCount
+        session.svesCount = result.svesCount
+        session.afibSuspectedMinutes = computeAFibMinutes(forSessionID: session.id)
+        try? modelContainer.mainContext.save()
     }
 
     // MARK: - Activity Session API

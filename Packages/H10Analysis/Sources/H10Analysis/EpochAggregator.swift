@@ -94,14 +94,20 @@ struct EpochAggregator {
         let rmssd: Double?
 
         if !cleanRRs.isEmpty {
-            let meanRR = cleanRRs.reduce(0.0, +) / Double(cleanRRs.count)
+            let filtered = RRBackupAnalyzer.filterJumpOutliers(cleanRRs)
+            let useRRs = filtered.isEmpty ? cleanRRs : filtered
+            let meanRR = useRRs.reduce(0.0, +) / Double(useRRs.count)
             meanHR = meanRR > 1.0 ? (60_000.0 / meanRR) : nil
-            if let maxRR = cleanRRs.max(), maxRR > 1.0 {
+            if let maxRR = useRRs.max(), maxRR > 1.0 {
                 minHR = 60_000.0 / maxRR
             } else {
                 minHR = nil
             }
-            rmssd = HRVCalculator.rmssd(cleanRRs)
+            if useRRs.count >= 6, let rawRmssd = HRVCalculator.rmssd(useRRs) {
+                rmssd = min(180.0, rawRmssd)
+            } else {
+                rmssd = nil
+            }
         } else {
             meanHR = nil
             minHR = nil
@@ -109,7 +115,12 @@ struct EpochAggregator {
         }
 
         let activity = activityCount > 0 ? (activitySum / Double(activityCount)) : nil
-        let resp = respCount > 0 ? (respSum / Double(respCount)) : nil
+        let resp: Double?
+        if respCount > 0 {
+            resp = respSum / Double(respCount)
+        } else {
+            resp = estimateRespirationFromRSA(cleanRRs)
+        }
 
         let artifactFraction: Double
         if totalEcgSamples > 0 {
@@ -155,5 +166,49 @@ struct EpochAggregator {
         currentStart = nil
         completedEpochs.removeAll()
         clearAccumulators()
+    }
+
+    /// Fallback respiration rate estimation (breaths/min) from RSA oscillation of clean RR intervals
+    /// when chest accelerometer respiration is unavailable.
+    private func estimateRespirationFromRSA(_ rrs: [Double]) -> Double? {
+        let filtered = RRBackupAnalyzer.filterJumpOutliers(rrs)
+        guard filtered.count >= 16 else { return nil }
+
+        // Need clear RSA modulation (SD >= 12 ms) and total span >= 15 s
+        let totalSpanSec = filtered.reduce(0.0, +) / 1000.0
+        guard totalSpanSec >= 15.0 else { return nil }
+
+        let mean = filtered.reduce(0.0, +) / Double(filtered.count)
+        let variance = filtered.reduce(0.0) { $0 + ($1 - mean) * ($1 - mean) } / Double(filtered.count)
+        let std = variance.squareRoot()
+        guard std >= 12.0 else { return nil }
+
+        // Count local maxima separated by >= 1.8 s (max ~33 breaths/min)
+        var tCursor = 0.0
+        var times: [Double] = []
+        times.reserveCapacity(filtered.count)
+        for rr in filtered {
+            tCursor += rr / 1000.0
+            times.append(tCursor)
+        }
+
+        var peakTimes: [Double] = []
+        let minSep = 1.8
+        for i in 1..<(filtered.count - 1) {
+            if filtered[i] > filtered[i - 1] && filtered[i] >= filtered[i + 1] && (filtered[i] - mean) > 0.25 * std {
+                if let last = peakTimes.last {
+                    if (times[i] - last) >= minSep {
+                        peakTimes.append(times[i])
+                    }
+                } else {
+                    peakTimes.append(times[i])
+                }
+            }
+        }
+        guard peakTimes.count >= 3 else { return nil }
+        let span = peakTimes[peakTimes.count - 1] - peakTimes[0]
+        guard span >= 8.0 else { return nil }
+        let bpm = (Double(peakTimes.count - 1) / span) * 60.0
+        return (bpm >= 6.0 && bpm <= 30.0) ? bpm : nil
     }
 }

@@ -836,4 +836,107 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertTrue(RRBackupAnalyzer.epochs(from: []).isEmpty)
         XCTAssertTrue(RRBackupAnalyzer.merge(stream: [], backup: []).isEmpty)
     }
+
+    func testSleepAnalyzerRejectsMorningHighHRVAsDeepAndFilters600msSpikes() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var epochs: [EpochSummary] = []
+
+        // Simulate the 21.12. pattern: 7.5 h night with 300-600 ms RMSSD spikes,
+        // missing respiration, and elevated/variable HRV in the last 2.5 hours.
+        for i in 0..<900 {
+            let t = startTime + Double(i) * 30.0
+            let meanHR: Double
+            var rmssd: Double
+            let activity: Double?
+
+            if i < 40 {
+                // Sleep latency
+                meanHR = 76.0
+                rmssd = 28.0
+                activity = 55.0
+            } else if i < 240 {
+                // First third: real deep sleep in first 100 min, then light
+                let inDeep = (i >= 50 && i < 190)
+                meanHR = inDeep ? 58.0 : 63.0
+                rmssd = inDeep ? 46.0 : 34.0
+                activity = 2.0
+            } else if i < 600 {
+                // Mid night: light + some backup epochs with nil activity
+                meanHR = 63.0
+                rmssd = 33.0
+                activity = (i % 120 < 40) ? nil : 4.0
+            } else {
+                // Morning (last 2.5 h): fluctuating HR 62-78 bpm + high/unstable RMSSD (60-130 ms)
+                let wave = sin(Double(i) * 0.45)
+                meanHR = 66.0 + 7.0 * wave
+                rmssd = 72.0 + 38.0 * abs(wave)
+                activity = 4.0
+            }
+
+            // Inject isolated 300-600 ms contact-loss RMSSD spikes
+            if i == 180 || i == 880 {
+                rmssd = (i == 880) ? 590.0 : 310.0
+            }
+
+            epochs.append(EpochSummary(
+                start: t,
+                duration: 30,
+                meanHR: meanHR,
+                minHR: meanHR - 2.0,
+                rmssd: rmssd,
+                activity: activity,
+                respirationRate: nil,
+                vesCount: 0,
+                svesCount: 0,
+                artifactFraction: 0,
+                source: activity == nil ? .backupRR : .stream
+            ))
+        }
+
+        let result = SleepAnalyzer.analyze(epochs: epochs, userAge: 30)
+        XCTAssertEqual(result.stages.count, epochs.count)
+        XCTAssertNotNil(result.avgRMSSD)
+        XCTAssertLessThan(result.avgRMSSD ?? 999, 80.0, "600 ms artifact spikes must not inflate avgRMSSD")
+
+        let deepFrac = result.totalSleepMinutes > 0 ? result.deepMinutes / result.totalSleepMinutes : 0
+        XCTAssertLessThan(deepFrac, 0.35, "Morning HRV rise must not create 46% deep sleep")
+        XCTAssertGreaterThan(result.remMinutes, 45.0, "Morning variable HR/HRV should classify as REM/light")
+
+        // Morning block (last 2.5 h = indices 600..<900) must have minimal deep sleep
+        let morningDeep = result.stages[600..<900].filter { $0 == .deep }.count
+        XCTAssertLessThan(morningDeep, 30, "Morning hours should not be dominated by deep sleep")
+    }
+
+    func testRRBackupAnalyzerRejectsContactLossJumpOutliers() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var rrs: [RRInterval] = []
+        var t = startTime
+        for i in 0..<40 {
+            let ms: Double = (i == 20) ? 1650.0 : (i == 21 ? 390.0 : 820.0)
+            t += ms / 1000.0
+            rrs.append(RRInterval(t: t, ms: ms))
+        }
+        let epochs = RRBackupAnalyzer.epochs(from: rrs, epochSeconds: 30)
+        XCTAssertFalse(epochs.isEmpty)
+        for ep in epochs {
+            if let r = ep.rmssd {
+                XCTAssertLessThan(r, 80.0, "Jump outlier must not inflate backup RMSSD to 300-600 ms")
+            }
+        }
+    }
+
+    func testRespirationSubtleACCAndRSAFallback() {
+        let startTime: Timestamp = 1_700_000_000.0
+        let analyzer = RealtimeAnalyzer()
+        // Subtle 0.25 milli-g chest respiration at 15 breaths/min (0.25 Hz) over 40 s
+        var acc: [ACCSample] = []
+        let totalSamples = Int(40.0 * 25.0)
+        for i in 0..<totalSamples {
+            let dt = Double(i) / 25.0
+            let z = Int32(round(1000.0 + 0.30 * sin(2.0 * .pi * 0.25 * dt) * 1.5))
+            acc.append(ACCSample(t: startTime + dt, x: 0, y: 0, z: z))
+        }
+        analyzer.process(acc: acc)
+        XCTAssertNotNil(analyzer.currentRespirationRate, "Subtle chest ACC respiration (>=0.12 mg) should be detected")
+    }
 }

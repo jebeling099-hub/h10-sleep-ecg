@@ -22,14 +22,20 @@ public enum RRBackupAnalyzer {
             let rmssd: Double?
 
             if !cleanRRs.isEmpty {
-                let meanRR = cleanRRs.reduce(0.0, +) / Double(cleanRRs.count)
+                let filteredRRs = filterJumpOutliers(cleanRRs)
+                let useRRs = filteredRRs.isEmpty ? cleanRRs : filteredRRs
+                let meanRR = useRRs.reduce(0.0, +) / Double(useRRs.count)
                 meanHR = meanRR > 1.0 ? (60_000.0 / meanRR) : nil
-                if let maxRR = cleanRRs.max(), maxRR > 1.0 {
+                if let maxRR = useRRs.max(), maxRR > 1.0 {
                     minHR = 60_000.0 / maxRR
                 } else {
                     minHR = nil
                 }
-                rmssd = HRVCalculator.rmssd(cleanRRs)
+                if useRRs.count >= 6, let rawRmssd = HRVCalculator.rmssd(useRRs) {
+                    rmssd = min(180.0, rawRmssd)
+                } else {
+                    rmssd = nil
+                }
             } else {
                 meanHR = nil
                 minHR = nil
@@ -99,5 +105,31 @@ public enum RRBackupAnalyzer {
 
         merged.sort { $0.start < $1.start }
         return merged
+    }
+
+    /// Reject sudden non-physiological RR jumps (> 22% or > 220 ms vs. local median / neighbor)
+    /// that inflate RMSSD to 300–600 ms on brief electrode contact loss.
+    static func filterJumpOutliers(_ rrs: [Double]) -> [Double] {
+        guard rrs.count >= 3 else { return rrs }
+        let sorted = rrs.sorted()
+        let med = sorted[sorted.count / 2]
+        var out: [Double] = []
+        out.reserveCapacity(rrs.count)
+
+        for i in 0..<rrs.count {
+            let v = rrs[i]
+            guard v >= 280.0 && v <= 2200.0 else { continue }
+            if med > 1.0 && abs(v - med) / med > 0.30 {
+                continue
+            }
+            if let prev = out.last {
+                let diff = abs(v - prev)
+                if diff > max(220.0, 0.22 * prev) {
+                    continue
+                }
+            }
+            out.append(v)
+        }
+        return out
     }
 }
