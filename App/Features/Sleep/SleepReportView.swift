@@ -6,6 +6,7 @@ import H10Analysis
 struct SleepReportView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @Query(sort: \SleepSessionRecord.startDate, order: .reverse) private var allSessions: [SleepSessionRecord]
 
     let record: SleepSessionRecord
 
@@ -15,6 +16,7 @@ struct SleepReportView: View {
     @State private var selectedTags: Set<SleepContextTag> = []
     @State private var didLoad = false
     @State private var showDeleteConfirmation = false
+    @State private var aiContext: AIAnalysisContext?
 
     private struct HypnoPoint: Identifiable {
         let id: Int
@@ -40,6 +42,7 @@ struct SleepReportView: View {
             VStack(alignment: .leading, spacing: 16) {
                 if let result = decodedResult {
                     scoreCard(result: result)
+                    aiAnalyzeButton(result: result)
                     overviewStatsCard(result: result)
                     morningCheckInCard
                     stagesCard(result: result)
@@ -70,7 +73,20 @@ struct SleepReportView: View {
         .navigationTitle(AppFormatters.nightRowDate(record.startDate))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if let result = decodedResult {
+                    Button {
+                        aiContext = AIContextBuilder.forSleep(
+                            record: record,
+                            result: result,
+                            epochs: decodedEpochs,
+                            recentSessions: allSessions,
+                            userAge: AppEngine.shared.userAge
+                        )
+                    } label: {
+                        Label("KI-Analyse", systemImage: "sparkles")
+                    }
+                }
                 Button {
                     AppEngine.shared.reanalyzeSession(record)
                     decodedResult = record.result
@@ -96,6 +112,9 @@ struct SleepReportView: View {
             }
         } message: {
             Text("Dieser Schlafbericht wird dauerhaft gelöscht.")
+        }
+        .sheet(item: $aiContext) { ctx in
+            AIAnalysisSheet(context: ctx)
         }
         .onAppear {
             if !didLoad {
@@ -176,6 +195,41 @@ struct SleepReportView: View {
         }
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: - AI Analysis CTA
+
+    private func aiAnalyzeButton(result: SleepAnalysisResult) -> some View {
+        Button {
+            aiContext = AIContextBuilder.forSleep(
+                record: record,
+                result: result,
+                epochs: decodedEpochs,
+                recentSessions: allSessions,
+                userAge: AppEngine.shared.userAge
+            )
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles")
+                    .font(.headline)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Mit Gemini KI analysieren")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Einordnung von Phasen, HRV, Artefakten & Rückfragen-Chat")
+                        .font(.caption2)
+                        .opacity(0.85)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .opacity(0.8)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity)
+            .background(Color.indigo, in: RoundedRectangle(cornerRadius: 14))
+            .foregroundStyle(.white)
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Overview Stats

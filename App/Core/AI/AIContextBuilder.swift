@@ -1,0 +1,325 @@
+import Foundation
+import H10Analysis
+
+struct AIAnalysisContext: Identifiable, Sendable {
+    let id = UUID()
+    let title: String
+    let subtitle: String
+    let dataSummary: String
+    let initialPrompt: String
+    let quickQuestions: [String]
+}
+
+/// Builds structured, compact German data summaries for Gemini analysis across all app scopes.
+enum AIContextBuilder {
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return f
+    }()
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private static let shortDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateFormat = "dd.MM."
+        return f
+    }()
+
+    // MARK: - 1. Single Sleep Night
+
+    static func forSleep(
+        record: SleepSessionRecord,
+        result: SleepAnalysisResult,
+        epochs: [EpochSummary],
+        recentSessions: [SleepSessionRecord],
+        userAge: Int
+    ) -> AIAnalysisContext {
+        var lines: [String] = []
+        lines.append("=== SCHLAFBERICHT ===")
+        lines.append("Datum: \(dateFormatter.string(from: record.startDate))")
+        lines.append("Benutzeralter: \(userAge) Jahre")
+        lines.append("Schlaf-Score: \(result.score) / 100")
+        lines.append("Gesamtschlaf: \(fmtDuration(result.totalSleepMinutes)) | Effizienz: \(Int((result.sleepEfficiency * 100).rounded())) %")
+        if let onset = result.sleepOnset, let wake = result.wakeTime {
+            lines.append("Eingeschlafen: \(timeFormatter.string(from: Date(timeIntervalSince1970: onset))) | Aufgewacht: \(timeFormatter.string(from: Date(timeIntervalSince1970: wake)))")
+        }
+
+        let totalSleep = max(1.0, result.totalSleepMinutes)
+        lines.append(String(
+            format: "Phasen: Tief %@ (%.1f %%), REM %@ (%.1f %%), Leicht %@ (%.1f %%), Wach %@",
+            fmtDuration(result.deepMinutes), (result.deepMinutes / totalSleep) * 100,
+            fmtDuration(result.remMinutes), (result.remMinutes / totalSleep) * 100,
+            fmtDuration(result.lightMinutes), (result.lightMinutes / totalSleep) * 100,
+            fmtDuration(result.awakeMinutes)
+        ))
+
+        let compStr = result.scoreComponents.map { "\($0.name) \($0.points)/\($0.maxPoints)" }.joined(separator: ", ")
+        lines.append("Teilpunkte: \(compStr)")
+        lines.append("Ruhepuls (10. Perzentil): \(fmtOpt(result.restingHR, 0, "bpm")) | Ø RMSSD (Median): \(fmtOpt(result.avgRMSSD, 0, "ms")) | Ø Atmung: \(fmtOpt(result.avgRespirationRate, 1, "/min"))")
+        lines.append("Herzrhythmus: VES=\(result.vesCount), SVES=\(result.svesCount), AF-Verdacht=\(fmtDuration(record.afibSuspectedMinutes))")
+        lines.append("Backup-RR ergänzt: \(record.usedBackupRR ? "Ja" : "Nein") | Epochen: \(epochs.count)")
+
+        if let subj = record.subjectiveRecovery {
+            lines.append("Morgen-Check-in (subjektive Erholung): \(subj) / 5")
+        }
+        let tags = record.contextTags
+        if !tags.isEmpty {
+            let tagNames = tags.map(\.displayName).sorted().joined(separator: ", ")
+            lines.append("Kontext-Tags: \(tagNames)")
+        }
+
+        // 15-minute downsampled overnight trajectory (up to ~36 rows)
+        if !epochs.isEmpty && epochs.count == result.stages.count {
+            lines.append("")
+            lines.append("Verlauf in 15-Minuten-Blöcken (Zeit | Phase | HF bpm | RMSSD ms | Atmung /min | Quelle):")
+            let bucketSize = max(1, Int(round(900.0 / max(1.0, epochs[0].duration))))
+            var idx = 0
+            while idx < epochs.count {
+                let end = min(epochs.count, idx + bucketSize)
+                let slice = epochs[idx..<end]
+                let stageSlice = result.stages[idx..<end]
+
+                var stageCounts: [SleepStage: Int] = [:]
+                for st in stageSlice { stageCounts[st, default: 0] += 1 }
+                let domStage = stageCounts.max(by: { $0.value < $1.value })?.key ?? .light
+
+                let hrs = slice.compactMap(\.meanHR)
+                let rmssds = slice.compactMap(\.rmssd).filter { $0 > 0 && $0 <= 180 }
+                let resps = slice.compactMap(\.respirationRate)
+                let hasBackup = slice.contains { $0.source == .backupRR }
+
+                let tStr = timeFormatter.string(from: Date(timeIntervalSince1970: epochs[idx].start))
+                let hrStr = hrs.isEmpty ? "–" : String(format: "%.0f", hrs.reduce(0, +) / Double(hrs.count))
+                let rmssdStr = rmssds.isEmpty ? "–" : String(format: "%.0f", rmssds.reduce(0, +) / Double(rmssds.count))
+                let respStr = resps.isEmpty ? "–" : String(format: "%.1f", resps.reduce(0, +) / Double(resps.count))
+                let srcStr = hasBackup ? "Backup" : "Live"
+
+                lines.append("\(tStr) | \(domStage.displayName) | \(hrStr) | \(rmssdStr) | \(respStr) | \(srcStr)")
+                idx = end
+            }
+        }
+
+        // Personal historical comparison (strictly prior nights)
+        let prior = recentSessions
+            .filter { $0.id != record.id && $0.startDate < record.startDate && $0.endDate != nil && $0.totalSleepMinutes >= 240 }
+            .prefix(14)
+        if !prior.isEmpty {
+            let pRHRs = prior.compactMap { $0.result?.restingHR }
+            let pRMSSDs = prior.compactMap { $0.result?.avgRMSSD }
+            let pScores = prior.compactMap { $0.score }
+            lines.append("")
+            lines.append("Persönlicher Vergleich (letzte \(prior.count) gültige Nächte davor):")
+            if !pScores.isEmpty {
+                let avgScore = Double(pScores.reduce(0, +)) / Double(pScores.count)
+                lines.append("- Ø Schlaf-Score: \(String(format: "%.0f", avgScore))")
+            }
+            if !pRHRs.isEmpty {
+                let avgRHR = pRHRs.reduce(0, +) / Double(pRHRs.count)
+                lines.append("- Ø Ruhepuls: \(String(format: "%.1f bpm", avgRHR))")
+            }
+            if !pRMSSDs.isEmpty {
+                let avgR = pRMSSDs.reduce(0, +) / Double(pRMSSDs.count)
+                lines.append("- Ø RMSSD: \(String(format: "%.0f ms", avgR))")
+            }
+        }
+
+        return AIAnalysisContext(
+            title: "KI-Schlafanalyse",
+            subtitle: AppFormatters.nightRowDate(record.startDate),
+            dataSummary: lines.joined(separator: "\n"),
+            initialPrompt: "Analysiere diese Nacht strukturiert: 1) Gesamteindruck & Score, 2) Physiologische Erholung (Pulsverlauf, HRV, Atmung), 3) Plausibilität der Schlafphasen & eventuelle Messartefakte, 4) 2–3 konkrete, alltagstaugliche Empfehlungen.",
+            quickQuestions: [
+                "Gibt es Hinweise auf Messartefakte?",
+                "Wie war mein erster Tiefschlafzyklus?",
+                "Was sollte ich heute Abend optimieren?"
+            ]
+        )
+    }
+
+    // MARK: - 2. Rhythm Event
+
+    static func forRhythmEvent(
+        record: RhythmEventRecord,
+        snippet: ECGSnippet?,
+        userAge: Int
+    ) -> AIAnalysisContext {
+        var lines: [String] = []
+        lines.append("=== HERZRHYTHMUS-EREIGNIS (Polar H10, 1-Kanal-EKG) ===")
+        lines.append("Typ: \(record.type?.displayName ?? record.typeRaw)")
+        lines.append("Zeitpunkt: \(dateFormatter.string(from: record.start))")
+        lines.append("Dauer: \(String(format: "%.1f s", max(0, record.end.timeIntervalSince(record.start))))")
+        lines.append("Sitzungsart: \(record.sessionKind.displayName)")
+        lines.append("Benutzeralter: \(userAge) Jahre")
+        if let hr = record.heartRate {
+            lines.append("Herzfrequenz: \(Int(hr.rounded())) bpm")
+        }
+        lines.append("Detektor-Detail: \(record.detail)")
+
+        if let s = snippet, !s.samplesUV.isEmpty {
+            let dur = Double(s.samplesUV.count) / max(1.0, s.sampleRate)
+            let minUV = Double(s.samplesUV.min() ?? 0)
+            let maxUV = Double(s.samplesUV.max() ?? 0)
+            lines.append("EKG-Ausschnitt: \(String(format: "%.1f s", dur)) bei \(Int(s.sampleRate)) Hz | Amplitude \(String(format: "%.2f", minUV / 1000.0)) bis \(String(format: "%.2f", maxUV / 1000.0)) mV")
+            if !s.beats.isEmpty {
+                let beatList = s.beats.prefix(20).map { b -> String in
+                    let rrStr = b.rrMs.map { "\(Int($0.rounded()))ms" } ?? "–"
+                    return "\(b.cls.rawValue)(\(rrStr))"
+                }.joined(separator: ", ")
+                lines.append("Schläge im Ausschnitt (\(s.beats.count)): \(beatList)")
+            }
+        } else {
+            lines.append("EKG-Ausschnitt: nicht gespeichert (nur RR/HR-Daten)")
+        }
+
+        return AIAnalysisContext(
+            title: "KI-Rhythmusanalyse",
+            subtitle: record.type?.displayName ?? "Ereignis",
+            dataSummary: lines.joined(separator: "\n"),
+            initialPrompt: "Ordne dieses Herzrhythmus-Ereignis ein: 1) Was wurde erkannt und was bedeuten die RR-/HF-Werte? 2) Wie plausibel ist das Ereignis im 1-Kanal-EKG (vs. mögliches Bewegungs-/Kontaktartefakt oder Atem-Sinusarrhythmie)? 3) Worauf sollte man achten?",
+            quickQuestions: [
+                "Könnte das ein Fehlalarm sein?",
+                "Was bedeuten die RR-Abstände genau?",
+                "Wann sollte man sowas ärztlich abklären?"
+            ]
+        )
+    }
+
+    // MARK: - 3. Activity Session
+
+    static func forActivity(
+        record: ActivitySessionRecord,
+        samples: [ActivityHRSample],
+        userAge: Int,
+        maxHR: Double
+    ) -> AIAnalysisContext {
+        var lines: [String] = []
+        lines.append("=== AKTIVITÄTSBERICHT ===")
+        lines.append("Aktivität: \(record.activityType.displayName)")
+        lines.append("Datum: \(dateFormatter.string(from: record.startDate))")
+        lines.append("Dauer: \(AppFormatters.timer(seconds: record.durationSeconds))")
+        lines.append("Messmodus: \(record.highFrequencyECG ? "130 Hz EKG" : "1 Hz Stromsparmodus")")
+        lines.append("Benutzeralter: \(userAge) Jahre | Geschätzte Max-HF (Tanaka): \(Int(maxHR.rounded())) bpm")
+        lines.append("Ø HF: \(fmtOpt(record.avgHR, 0, "bpm")) | Max HF: \(record.maxHR.map { "\($0) bpm" } ?? "–") | Min HF: \(record.minHR.map { "\($0) bpm" } ?? "–") | Ø RMSSD: \(fmtOpt(record.avgRMSSD, 0, "ms"))")
+        lines.append("Herzrhythmus: VES=\(record.vesCount), SVES=\(record.svesCount)")
+
+        let totalZoneSec = max(1.0, HeartRateZone.allCases.reduce(0.0) { $0 + record.seconds(in: $1) })
+        lines.append("Herzfrequenzzonen:")
+        for z in HeartRateZone.allCases {
+            let s = record.seconds(in: z)
+            let pct = (s / totalZoneSec) * 100.0
+            lines.append("- \(z.displayName): \(fmtDuration(s / 60.0)) (\(String(format: "%.0f %%", pct)))")
+        }
+
+        if samples.count >= 4 {
+            let step = max(1, samples.count / 16)
+            var pts: [String] = []
+            for i in stride(from: 0, to: samples.count, by: step) {
+                let relMin = max(0, (samples[i].t - record.startDate.timeIntervalSince1970) / 60.0)
+                pts.append("\(Int(relMin.rounded()))m:\(samples[i].hr)bpm")
+            }
+            lines.append("HF-Verlauf (Stichpunkte): \(pts.joined(separator: ", "))")
+        }
+
+        return AIAnalysisContext(
+            title: "KI-Aktivitätsanalyse",
+            subtitle: record.activityType.displayName,
+            dataSummary: lines.joined(separator: "\n"),
+            initialPrompt: "Analysiere diese Trainingseinheit: 1) Belastungsprofil & Zonenverteilung, 2) Herzfrequenzverlauf & Trainingsreiz, 3) Herzrhythmus/HRV-Eindruck, 4) Empfehlung für Regeneration und die nächste Einheit.",
+            quickQuestions: [
+                "War die Intensität gut verteilt?",
+                "Wie viel Regeneration empfiehlst du?",
+                "Wie ordnest du die VES/SVES beim Sport ein?"
+            ]
+        )
+    }
+
+    // MARK: - 4. Multi-Night Trend (7–30 Nights)
+
+    static func forMultiNightTrend(
+        sessions: [SleepSessionRecord],
+        userAge: Int
+    ) -> AIAnalysisContext {
+        let completed = sessions
+            .filter { $0.endDate != nil && $0.result != nil }
+            .sorted { $0.startDate > $1.startDate }
+            .prefix(30)
+
+        var lines: [String] = []
+        lines.append("=== MEHR-TAGE-SCHLAFTREND (\(completed.count) Nächte) ===")
+        lines.append("Benutzeralter: \(userAge) Jahre")
+
+        let last7 = Array(completed.prefix(7))
+        if !last7.isEmpty {
+            lines.append("7-Tage-Schnitt: \(summarizeGroup(last7))")
+        }
+        if completed.count > 7 {
+            lines.append("\(completed.count)-Tage-Schnitt: \(summarizeGroup(Array(completed)))")
+        }
+
+        lines.append("")
+        lines.append("Einzelne Nächte (Datum | Score | Dauer | Eff. | Tief% | REM% | RHR | RMSSD | Atmung | Check-in | Tags):")
+        for s in completed {
+            guard let r = s.result else { continue }
+            let dStr = shortDateFormatter.string(from: s.startDate)
+            let tot = max(1.0, r.totalSleepMinutes)
+            let deepPct = Int(((r.deepMinutes / tot) * 100.0).rounded())
+            let remPct = Int(((r.remMinutes / tot) * 100.0).rounded())
+            let effPct = Int((r.sleepEfficiency * 100.0).rounded())
+            let rhrStr = r.restingHR.map { "\(Int($0.rounded()))" } ?? "–"
+            let rmssdStr = r.avgRMSSD.map { "\(Int($0.rounded()))" } ?? "–"
+            let respStr = r.avgRespirationRate.map { String(format: "%.1f", $0) } ?? "–"
+            let subjStr = s.subjectiveRecovery.map { "\($0)/5" } ?? "–"
+            let tagStr = s.contextTags.isEmpty ? "–" : s.contextTags.map(\.displayName).sorted().joined(separator: ",")
+            lines.append("\(dStr) | \(r.score) | \(fmtDuration(r.totalSleepMinutes)) | \(effPct)% | \(deepPct)% | \(remPct)% | \(rhrStr) | \(rmssdStr) | \(respStr) | \(subjStr) | \(tagStr)")
+        }
+
+        return AIAnalysisContext(
+            title: "KI-Trendanalyse",
+            subtitle: "Letzte \(completed.count) Nächte",
+            dataSummary: lines.joined(separator: "\n"),
+            initialPrompt: "Analysiere meinen Mehr-Tage-Schlaftrend: 1) Entwicklung von Schlafdauer, Effizienz, Ruhepuls und HRV/RMSSD, 2) Muster zwischen Kontext-Tags (z. B. Training, spätes Essen) und objektiver/subjektiver Erholung, 3) Konkrete Hebel für die kommende Woche.",
+            quickQuestions: [
+                "Geht meine Erholung hoch oder runter?",
+                "Welche Faktoren stören meinen Schlaf am meisten?",
+                "Wie konstant ist mein Schlafrhythmus?"
+            ]
+        )
+    }
+
+    // MARK: - Formatting Helpers
+
+    private static func summarizeGroup(_ group: [SleepSessionRecord]) -> String {
+        let scores = group.compactMap(\.score)
+        let durations = group.map(\.totalSleepMinutes)
+        let rhrs = group.compactMap { $0.result?.restingHR }
+        let rmssds = group.compactMap { $0.result?.avgRMSSD }
+
+        let avgScore = scores.isEmpty ? "–" : String(format: "%.0f", Double(scores.reduce(0, +)) / Double(scores.count))
+        let avgDur = durations.isEmpty ? "–" : fmtDuration(durations.reduce(0, +) / Double(durations.count))
+        let avgRHR = rhrs.isEmpty ? "–" : String(format: "%.1f bpm", rhrs.reduce(0, +) / Double(rhrs.count))
+        let avgRMSSD = rmssds.isEmpty ? "–" : String(format: "%.0f ms", rmssds.reduce(0, +) / Double(rmssds.count))
+        return "Score \(avgScore), Dauer \(avgDur), RHR \(avgRHR), RMSSD \(avgRMSSD)"
+    }
+
+    private static func fmtDuration(_ minutes: Double) -> String {
+        let total = max(0, Int(minutes.rounded()))
+        let h = total / 60
+        let m = total % 60
+        if h > 0 { return "\(h)h \(m)m" }
+        return "\(m)m"
+    }
+
+    private static func fmtOpt(_ value: Double?, _ decimals: Int, _ unit: String) -> String {
+        guard let v = value, v.isFinite else { return "–" }
+        return String(format: "%.\(decimals)f %@", v, unit)
+    }
+}

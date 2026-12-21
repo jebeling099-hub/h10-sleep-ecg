@@ -12,6 +12,7 @@ struct ActivityReportView: View {
     @State private var decodedSamples: [ActivityHRSample] = []
     @State private var didLoad = false
     @State private var showDeleteConfirmation = false
+    @State private var aiContext: AIAnalysisContext?
 
     private struct HRPoint: Identifiable {
         let id: Int
@@ -23,6 +24,7 @@ struct ActivityReportView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerCard
+                aiAnalyzeButton
                 statsGrid
                 hrCurveCard
                 zonesCard
@@ -40,6 +42,18 @@ struct ActivityReportView: View {
         .navigationTitle(record.activityType.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    aiContext = AIContextBuilder.forActivity(
+                        record: record,
+                        samples: decodedSamples,
+                        userAge: AppEngine.shared.userAge,
+                        maxHR: AppEngine.shared.estimatedMaxHR
+                    )
+                } label: {
+                    Label("KI-Analyse", systemImage: "sparkles")
+                }
+            }
             ToolbarItem(placement: .destructiveAction) {
                 Button(role: .destructive) {
                     showDeleteConfirmation = true
@@ -56,6 +70,9 @@ struct ActivityReportView: View {
             }
         } message: {
             Text("Dieser Aktivitätsbericht wird dauerhaft gelöscht.")
+        }
+        .sheet(item: $aiContext) { ctx in
+            AIAnalysisSheet(context: ctx)
         }
         .onAppear {
             if !didLoad {
@@ -95,6 +112,38 @@ struct ActivityReportView: View {
         }
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var aiAnalyzeButton: some View {
+        Button {
+            aiContext = AIContextBuilder.forActivity(
+                record: record,
+                samples: decodedSamples,
+                userAge: AppEngine.shared.userAge,
+                maxHR: AppEngine.shared.estimatedMaxHR
+            )
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles")
+                    .font(.headline)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Aktivität mit Gemini KI analysieren")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Belastung, Zonen, HRV & Regenerations-Empfehlung")
+                        .font(.caption2)
+                        .opacity(0.85)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .opacity(0.8)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity)
+            .background(Color.indigo, in: RoundedRectangle(cornerRadius: 14))
+            .foregroundStyle(.white)
+        }
+        .buttonStyle(.plain)
     }
 
     private var statsGrid: some View {

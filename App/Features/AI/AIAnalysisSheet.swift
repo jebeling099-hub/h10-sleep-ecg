@@ -1,0 +1,368 @@
+import SwiftUI
+import UIKit
+
+/// Reusable one-click Gemini analysis + multi-turn follow-up chat sheet
+/// for Sleep Reports, Rhythm Events, Activities, and Multi-Night Trends.
+struct AIAnalysisSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let context: AIAnalysisContext
+
+    @State private var hasAPIKey: Bool = KeychainHelper.hasGeminiAPIKey
+    @State private var inlineAPIKey: String = ""
+    @State private var selectedModel: GeminiModel = GeminiModel.selected
+
+    @State private var messages: [AIChatMessage] = []
+    @State private var inputText: String = ""
+    @State private var isLoading: Bool = false
+    @State private var errorMessage: String?
+    @State private var copiedToast: Bool = false
+    @State private var didStartInitial: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if !hasAPIKey {
+                    apiKeySetupView
+                } else {
+                    chatScrollView
+                    Divider()
+                    inputBar
+                }
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle(context.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Schließen") { dismiss() }
+                }
+                if hasAPIKey {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        if let lastModelReply = messages.last(where: { $0.role == .model }) {
+                            Button {
+                                UIPasteboard.general.string = lastModelReply.text
+                                copiedToast = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                                    copiedToast = false
+                                }
+                            } label: {
+                                Image(systemName: copiedToast ? "checkmark" : "doc.on.doc")
+                            }
+                            .accessibilityLabel("Analyse kopieren")
+                        }
+
+                        Button {
+                            restartAnalysis()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .disabled(isLoading)
+                        .accessibilityLabel("Neu analysieren")
+                    }
+                }
+            }
+            .task {
+                if hasAPIKey && !didStartInitial {
+                    didStartInitial = true
+                    await runInitialAnalysis()
+                }
+            }
+        }
+    }
+
+    // MARK: - Inline Key Setup (if user hasn't configured Keychain yet)
+
+    private var apiKeySetupView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    Image(systemName: "sparkles")
+                        .font(.title)
+                        .foregroundStyle(.indigo)
+                        .frame(width: 48, height: 48)
+                        .background(Color.indigo.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Google Gemini API verbinden")
+                            .font(.headline)
+                        Text("Kostenloser Free-Tier · Sicher in der iOS Keychain")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Text("Für die direkte KI-Analyse in der App brauchst du einen kostenlosen API-Key aus Google AI Studio. Dein Key wird ausschließlich lokal verschlüsselt in der iOS Keychain gespeichert und landet niemals in GitHub.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                Link(destination: URL(string: "https://aistudio.google.com/apikey")!) {
+                    Label("Kostenlosen API-Key in Google AI Studio erstellen", systemImage: "arrow.up.right.square")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
+                .tint(.indigo)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Gemini API-Key")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    SecureField("AIza…", text: $inlineAPIKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .padding(12)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                }
+
+                Button {
+                    let trimmed = inlineAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    if KeychainHelper.saveGeminiAPIKey(trimmed) {
+                        inlineAPIKey = ""
+                        hasAPIKey = true
+                        didStartInitial = true
+                        Task { await runInitialAnalysis() }
+                    }
+                } label: {
+                    Label("Sicher speichern & Analyse starten", systemImage: "lock.shield.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.indigo)
+                .disabled(inlineAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding()
+        }
+    }
+
+    // MARK: - Chat Content
+
+    private var chatScrollView: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    headerBanner
+
+                    ForEach(visibleMessages) { msg in
+                        messageBubble(msg)
+                            .id(msg.id)
+                    }
+
+                    if isLoading {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Gemini analysiert deine Daten…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                        .id("loading-indicator")
+                    }
+
+                    if let err = errorMessage {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Analyse fehlgeschlagen", systemImage: "exclamationmark.triangle.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.orange)
+                            Text(err)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("Erneut versuchen") {
+                                retryLastTurn()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                        }
+                        .padding()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                    }
+
+                    if !isLoading && visibleMessages.contains(where: { $0.role == .model }) {
+                        quickQuestionsBar
+                    }
+
+                    Text("KI-Einordnung auf Basis deiner Polar-H10-Daten — kein Ersatz für ärztliche Diagnostik.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 4)
+                        .id("bottom-anchor")
+                }
+                .padding()
+            }
+            .onChange(of: messages.count) { _, _ in
+                withAnimation(.easeOut(duration: 0.25)) {
+                    proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                }
+            }
+            .onChange(of: isLoading) { _, _ in
+                withAnimation(.easeOut(duration: 0.25)) {
+                    proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                }
+            }
+        }
+    }
+
+    private var visibleMessages: [AIChatMessage] {
+        // Hide the synthetic initial system-like user prompt; show initial AI report + all follow-up turns
+        Array(messages.dropFirst())
+    }
+
+    private var headerBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sparkles")
+                .foregroundStyle(.indigo)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(context.subtitle)
+                    .font(.subheadline.weight(.semibold))
+                Text("Modell: \(selectedModel.shortName)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(12)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func messageBubble(_ msg: AIChatMessage) -> some View {
+        let isUser = msg.role == .user
+        return HStack {
+            if isUser { Spacer(minLength: 36) }
+            VStack(alignment: .leading, spacing: 6) {
+                if !isUser {
+                    Label("Gemini", systemImage: "sparkles")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.indigo)
+                }
+                markdownText(msg.text)
+                    .font(.subheadline)
+                    .textSelection(.enabled)
+            }
+            .padding(12)
+            .background(
+                isUser ? Color.indigo : Color(.secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 14)
+            )
+            .foregroundStyle(isUser ? .white : .primary)
+            if !isUser { Spacer(minLength: 12) }
+        }
+    }
+
+    @ViewBuilder
+    private func markdownText(_ raw: String) -> some View {
+        if let attributed = try? AttributedString(
+            markdown: raw,
+            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            Text(attributed)
+        } else {
+            Text(raw)
+        }
+    }
+
+    private var quickQuestionsBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Schnell-Rückfragen")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(context.quickQuestions, id: \.self) { question in
+                        Button {
+                            sendFollowUp(question)
+                        } label: {
+                            Text(question)
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.indigo.opacity(0.14), in: Capsule())
+                                .foregroundStyle(.indigo)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Bottom Chat Input Bar
+
+    private var inputBar: some View {
+        HStack(spacing: 10) {
+            TextField("Rückfrage zu diesen Daten stellen…", text: $inputText, axis: .vertical)
+                .lineLimit(1...4)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+
+            Button {
+                let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return }
+                inputText = ""
+                sendFollowUp(text)
+            } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 32))
+                    .foregroundStyle(
+                        inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading
+                            ? Color.secondary.opacity(0.4)
+                            : Color.indigo
+                    )
+            }
+            .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading)
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 10)
+        .background(Color(.systemBackground))
+    }
+
+    // MARK: - Actions
+
+    private func runInitialAnalysis() async {
+        selectedModel = GeminiModel.selected
+        messages = [AIChatMessage(role: .user, text: context.initialPrompt)]
+        await fetchReply()
+    }
+
+    private func restartAnalysis() {
+        Task { await runInitialAnalysis() }
+    }
+
+    private func sendFollowUp(_ text: String) {
+        guard !isLoading else { return }
+        messages.append(AIChatMessage(role: .user, text: text))
+        Task { await fetchReply() }
+    }
+
+    private func retryLastTurn() {
+        guard !isLoading else { return }
+        if messages.isEmpty {
+            Task { await runInitialAnalysis() }
+        } else {
+            Task { await fetchReply() }
+        }
+    }
+
+    private func fetchReply() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            let reply = try await GeminiAPIClient.sendChat(
+                contextSummary: context.dataSummary,
+                messages: messages,
+                model: selectedModel
+            )
+            messages.append(AIChatMessage(role: .model, text: reply))
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+}

@@ -6,6 +6,14 @@ struct SettingsView: View {
     @State private var showForgetAlert = false
     @State private var showPowerSheet = false
 
+    // Gemini API Settings (Keychain-backed)
+    @State private var geminiKeyInput: String = ""
+    @State private var hasGeminiKey: Bool = KeychainHelper.hasGeminiAPIKey
+    @State private var selectedGeminiModel: GeminiModel = GeminiModel.selected
+    @State private var isTestingGemini: Bool = false
+    @State private var geminiStatusMessage: String?
+    @State private var geminiStatusIsError: Bool = false
+
     private var appVersion: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
@@ -29,12 +37,17 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 deviceSection
+                aiSection
                 profileSection
                 strictnessSection
                 thresholdsSection
                 notificationsSection
                 sideStoreSection
                 aboutSection
+            }
+            .onAppear {
+                hasGeminiKey = KeychainHelper.hasGeminiAPIKey
+                selectedGeminiModel = GeminiModel.selected
             }
             .navigationTitle("Einstellungen")
             .sheet(isPresented: $showPowerSheet) {
@@ -139,6 +152,108 @@ struct SettingsView: View {
                     showForgetAlert = true
                 }
             }
+        }
+    }
+
+    // MARK: - Gemini AI Section
+
+    private var aiSection: some View {
+        Section {
+            HStack {
+                Text("API-Key Status")
+                Spacer()
+                if hasGeminiKey {
+                    Label("Gespeichert (Keychain)", systemImage: "lock.shield.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.green)
+                } else {
+                    Text("Nicht eingerichtet")
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Picker("Modell", selection: $selectedGeminiModel) {
+                ForEach(GeminiModel.allCases) { model in
+                    Text(model.displayName).tag(model)
+                }
+            }
+            .onChange(of: selectedGeminiModel) { _, newValue in
+                GeminiModel.selected = newValue
+            }
+
+            HStack {
+                SecureField(hasGeminiKey ? "Neuen API-Key eingeben…" : "Gemini API-Key (AIza…)", text: $geminiKeyInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                Button("Speichern") {
+                    let trimmed = geminiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    if KeychainHelper.saveGeminiAPIKey(trimmed) {
+                        hasGeminiKey = true
+                        geminiKeyInput = ""
+                        geminiStatusIsError = false
+                        geminiStatusMessage = "API-Key sicher in der iOS Keychain gespeichert."
+                    } else {
+                        geminiStatusIsError = true
+                        geminiStatusMessage = "Fehler beim Speichern in der Keychain."
+                    }
+                }
+                .disabled(geminiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if hasGeminiKey {
+                Button {
+                    testGeminiConnection()
+                } label: {
+                    HStack {
+                        Label("Verbindung testen", systemImage: "sparkles")
+                        Spacer()
+                        if isTestingGemini {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(isTestingGemini)
+
+                Button("API-Key löschen", role: .destructive) {
+                    KeychainHelper.deleteGeminiAPIKey()
+                    hasGeminiKey = false
+                    geminiStatusMessage = "API-Key aus der Keychain entfernt."
+                    geminiStatusIsError = false
+                }
+            }
+
+            if let msg = geminiStatusMessage {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(geminiStatusIsError ? .red : .green)
+            }
+
+            Link(destination: URL(string: "https://aistudio.google.com/apikey")!) {
+                Label("Kostenlosen Key in Google AI Studio erstellen", systemImage: "arrow.up.right.square")
+            }
+        } header: {
+            Text("KI-Analyse (Google Gemini API)")
+        } footer: {
+            Text("Dein API-Key bleibt ausschließlich lokal verschlüsselt in der iOS Keychain (niemals in GitHub). Messdaten werden erst gesendet, wenn du im Bericht auf „Mit KI analysieren“ tippst.")
+        }
+    }
+
+    private func testGeminiConnection() {
+        guard let key = KeychainHelper.loadGeminiAPIKey() else { return }
+        isTestingGemini = true
+        geminiStatusMessage = nil
+        Task {
+            do {
+                _ = try await GeminiAPIClient.testConnection(apiKey: key, model: selectedGeminiModel)
+                geminiStatusIsError = false
+                geminiStatusMessage = "Verbindung zu \(selectedGeminiModel.shortName) erfolgreich."
+            } catch {
+                geminiStatusIsError = true
+                geminiStatusMessage = error.localizedDescription
+            }
+            isTestingGemini = false
         }
     }
 
