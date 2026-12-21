@@ -514,3 +514,139 @@ public enum SleepRRCodec {
         return out
     }
 }
+
+// MARK: - Outdoor GPS, Route, Splits, Laps & Intervals
+
+public struct RoutePoint: Sendable, Codable, Equatable {
+    public var t: Timestamp
+    public var lat: Double
+    public var lon: Double
+    /// Altitude in meters (fused barometer/GPS).
+    public var alt: Double
+    /// Speed in m/s (>= 0).
+    public var speed: Double
+    /// Heart rate in bpm at this point (if available).
+    public var hr: Int?
+    /// Running cadence in steps/min (if available).
+    public var cadence: Double?
+    /// Real-time DFA-alpha1 scaling exponent (if available).
+    public var dfaAlpha1: Double?
+
+    public init(
+        t: Timestamp,
+        lat: Double,
+        lon: Double,
+        alt: Double,
+        speed: Double,
+        hr: Int? = nil,
+        cadence: Double? = nil,
+        dfaAlpha1: Double? = nil
+    ) {
+        self.t = t; self.lat = lat; self.lon = lon; self.alt = alt
+        self.speed = speed; self.hr = hr; self.cadence = cadence; self.dfaAlpha1 = dfaAlpha1
+    }
+}
+
+public struct KilometerSplit: Sendable, Codable, Equatable, Identifiable {
+    public var id: Int { kmIndex }
+    public var kmIndex: Int
+    public var durationSeconds: Double
+    public var paceSecondsPerKm: Double
+    public var gapSecondsPerKm: Double
+    public var avgHR: Double?
+    public var elevationGain: Double
+    public var elevationLoss: Double
+
+    public init(
+        kmIndex: Int,
+        durationSeconds: Double,
+        paceSecondsPerKm: Double,
+        gapSecondsPerKm: Double,
+        avgHR: Double?,
+        elevationGain: Double,
+        elevationLoss: Double
+    ) {
+        self.kmIndex = kmIndex
+        self.durationSeconds = durationSeconds
+        self.paceSecondsPerKm = paceSecondsPerKm
+        self.gapSecondsPerKm = gapSecondsPerKm
+        self.avgHR = avgHR
+        self.elevationGain = elevationGain
+        self.elevationLoss = elevationLoss
+    }
+}
+
+public struct BestEffort: Sendable, Codable, Equatable, Identifiable {
+    public var id: String { label }
+    public var label: String
+    public var distanceMeters: Double
+    public var durationSeconds: Double
+    public var paceSecondsPerKm: Double
+
+    public init(label: String, distanceMeters: Double, durationSeconds: Double, paceSecondsPerKm: Double) {
+        self.label = label
+        self.distanceMeters = distanceMeters
+        self.durationSeconds = durationSeconds
+        self.paceSecondsPerKm = paceSecondsPerKm
+    }
+}
+
+public struct ActivityLap: Sendable, Codable, Equatable, Identifiable {
+    public var id: Int { index }
+    public var index: Int
+    public var start: Timestamp
+    public var end: Timestamp
+    public var distanceMeters: Double
+    public var avgHR: Double?
+
+    public init(index: Int, start: Timestamp, end: Timestamp, distanceMeters: Double, avgHR: Double?) {
+        self.index = index
+        self.start = start
+        self.end = end
+        self.distanceMeters = distanceMeters
+        self.avgHR = avgHR
+    }
+}
+
+public struct WorkoutIntervalPlan: Sendable, Codable, Equatable {
+    public var warmupMinutes: Int
+    public var workSeconds: Int
+    public var restSeconds: Int
+    public var repeats: Int
+    public var cooldownMinutes: Int
+    public var targetWorkZone: HeartRateZone
+
+    public init(
+        warmupMinutes: Int = 10,
+        workSeconds: Int = 180,
+        restSeconds: Int = 120,
+        repeats: Int = 5,
+        cooldownMinutes: Int = 5,
+        targetWorkZone: HeartRateZone = .zone4
+    ) {
+        self.warmupMinutes = warmupMinutes
+        self.workSeconds = workSeconds
+        self.restSeconds = restSeconds
+        self.repeats = repeats
+        self.cooldownMinutes = cooldownMinutes
+        self.targetWorkZone = targetWorkZone
+    }
+}
+
+/// Compact LZFSE-compressed codec for `[RoutePoint]` persistence.
+public enum WorkoutRouteCodec {
+    public static func encode(_ points: [RoutePoint]) -> Data? {
+        guard !points.isEmpty else { return nil }
+        guard let json = try? JSONEncoder().encode(points) else { return nil }
+        return (try? (json as NSData).compressed(using: .lzfse) as Data) ?? json
+    }
+
+    public static func decode(_ data: Data) -> [RoutePoint] {
+        guard !data.isEmpty else { return [] }
+        if let decompressed = try? (data as NSData).decompressed(using: .lzfse) as Data,
+           let pts = try? JSONDecoder().decode([RoutePoint].self, from: decompressed) {
+            return pts
+        }
+        return (try? JSONDecoder().decode([RoutePoint].self, from: data)) ?? []
+    }
+}

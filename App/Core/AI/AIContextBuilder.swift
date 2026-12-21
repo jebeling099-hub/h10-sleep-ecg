@@ -244,6 +244,51 @@ enum AIContextBuilder {
         lines.append("Ø HF: \(fmtOpt(record.avgHR, 0, "bpm")) | Max HF: \(record.maxHR.map { "\($0) bpm" } ?? "–") | Min HF: \(record.minHR.map { "\($0) bpm" } ?? "–") | Ø RMSSD: \(fmtOpt(record.avgRMSSD, 0, "ms"))")
         lines.append("Herzrhythmus: VES=\(record.vesCount), SVES=\(record.svesCount)")
 
+        if record.distanceMeters >= 50.0 {
+            let km = record.distanceMeters / 1000.0
+            let moveSec = record.movingSeconds > 0 ? record.movingSeconds : record.durationSeconds
+            let avgPaceSec = km > 0.05 ? (moveSec / km) : 0
+            let pMin = Int(avgPaceSec) / 60
+            let pSec = Int(avgPaceSec) % 60
+            let avgKmh = moveSec > 0 ? (km / (moveSec / 3600.0)) : 0
+            lines.append(String(format: "GPS-Distanz: %.2f km | Ø Pace: %d:%02d /km (%.1f km/h) | Höhenmeter: +%.0f m / -%.0f m", km, pMin, pSec, avgKmh, record.elevationGainMeters, record.elevationLossMeters))
+        }
+        if let drift = record.cardiacDriftPercent {
+            lines.append(String(format: "Aerobe Entkopplung (Cardiac Drift): %.1f %% (< 5 %% = sehr stabil)", drift))
+        }
+        if let dfa = record.avgDFAAlpha1 {
+            lines.append(String(format: "Ø DFA-α1: %.2f (~0,75 = aerobe Schwelle LT1, ~0,50 = LT2)", dfa))
+        }
+        if let hrr1 = record.hrr1MinDrop {
+            let hrr2 = record.hrr2MinDrop.map { ", 2 Min: -\($0) bpm" } ?? ""
+            lines.append("Herzfrequenz-Erholung (HRR): 1 Min: -\(hrr1) bpm\(hrr2)")
+        }
+        if let trimp = record.trimpScore {
+            lines.append("Trainingsbelastung (Edwards TRIMP): \(Int(trimp.rounded()))")
+        }
+        if let rpe = record.rpeRating {
+            lines.append("Subjektive Anstrengung (RPE): \(rpe) / 10")
+        }
+        if let shoe = record.shoeName, !shoe.isEmpty {
+            lines.append("Laufschuh: \(shoe)")
+        }
+
+        let route = record.routePoints
+        if route.count >= 10 {
+            let splits = WorkoutAnalytics.computeKilometerSplits(points: route)
+            if !splits.isEmpty {
+                lines.append("Kilometer-Splits (km | Pace | GAP | Ø HF | +m):")
+                for sp in splits.prefix(30) {
+                    let pm = Int(sp.paceSecondsPerKm) / 60
+                    let ps = Int(sp.paceSecondsPerKm) % 60
+                    let gm = Int(sp.gapSecondsPerKm) / 60
+                    let gs = Int(sp.gapSecondsPerKm) % 60
+                    let hrS = sp.avgHR.map { "\(Int($0.rounded()))" } ?? "–"
+                    lines.append(String(format: "km %d | %d:%02d | GAP %d:%02d | %@ bpm | +%.0fm", sp.kmIndex, pm, ps, gm, gs, hrS, sp.elevationGain))
+                }
+            }
+        }
+
         let totalZoneSec = max(1.0, HeartRateZone.allCases.reduce(0.0) { $0 + record.seconds(in: $1) })
         lines.append("Herzfrequenzzonen:")
         for z in HeartRateZone.allCases {

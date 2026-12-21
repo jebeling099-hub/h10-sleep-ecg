@@ -64,6 +64,7 @@ final class AppEngine {
     // MARK: - Aktivitäts-Modus (kann nicht gleichzeitig mit Schlaf aktiv sein)
     private(set) var activeActivity: ActivitySessionRecord?
     private(set) var activeActivityDuration: TimeInterval = 0
+    private(set) var activeActivityMovingSeconds: TimeInterval = 0
     private(set) var activeActivityAvgHR: Double?
     private(set) var activeActivityMaxHR: Int?
     private(set) var activeActivityMinHR: Int?
@@ -71,6 +72,29 @@ final class AppEngine {
     private(set) var activeActivityZoneSeconds: [HeartRateZone: Double] = [:]
     private(set) var activeActivityVESCount: Int = 0
     private(set) var activeActivitySVESCount: Int = 0
+    private(set) var activeActivityGPSEnabled: Bool = false
+    private(set) var activeActivityDistanceMeters: Double = 0
+    private(set) var activeActivityCurrentPaceSecPerKm: Double?
+    private(set) var activeActivityCurrentSpeedKmh: Double = 0
+    private(set) var activeActivityElevationGain: Double = 0
+    private(set) var activeActivityElevationLoss: Double = 0
+    private(set) var activeActivityCurrentGradePercent: Double = 0
+    private(set) var activeActivityIsAutoPaused: Bool = false
+    private(set) var activeActivityRoutePoints: [RoutePoint] = []
+    private(set) var activeActivityLaps: [ActivityLap] = []
+    private(set) var activeActivityCurrentDFAAlpha1: Double?
+    private(set) var activeActivityTargetZone: HeartRateZone?
+    private(set) var activeActivityTargetPaceSecPerKm: Double?
+    private(set) var activeActivityIntervalStatus: String?
+    private(set) var activeActivityGuidanceRoute: [RoutePoint] = []
+    private(set) var activeActivityIsOffRoute: Bool = false
+
+    // MARK: - 2-Minuten-HRR Cool-Down nach Aktivität
+    private(set) var hrrCooldownRemainingSec: Int = 0
+    private(set) var hrrBaselineHR: Int?
+    private(set) var hrr1MinDropLive: Int?
+    private(set) var hrr2MinDropLive: Int?
+    private(set) var hrrTargetActivityID: UUID?
 
     // MARK: - Aktuelle Live-Sitzung
     private(set) var activeLiveSession: LiveSessionRecord?
@@ -157,11 +181,27 @@ final class AppEngine {
     @ObservationIgnored private var activeExerciseId: String?
 
     // Activity accumulators (MainActor-only)
+    @ObservationIgnored private let locationManager = ActivityLocationManager()
+    @ObservationIgnored private let voiceCoach = WorkoutVoiceCoach()
     @ObservationIgnored private var activityTimer: Timer?
+    @ObservationIgnored private var hrrTimer: Timer?
+    @ObservationIgnored private var hrrStartDate: Date?
     @ObservationIgnored private var activityHRSum: Double = 0
     @ObservationIgnored private var activityHRCount: Int = 0
     @ObservationIgnored private var activityRMSSDSum: Double = 0
     @ObservationIgnored private var activityRMSSDCount: Int = 0
+    @ObservationIgnored private var activityDFASum: Double = 0
+    @ObservationIgnored private var activityDFACount: Int = 0
+    @ObservationIgnored private var lastDFAComputeDate: Date = .distantPast
+    @ObservationIgnored private var activityVoiceCoachEnabled: Bool = false
+    @ObservationIgnored private var lastAnnouncedKm: Int = 0
+    @ObservationIgnored private var lastKmTimestamp: Date = .distantPast
+    @ObservationIgnored private var lastLapStartTime: Date = .distantPast
+    @ObservationIgnored private var lastLapStartDist: Double = 0
+    @ObservationIgnored private var lastLapHRSum: Double = 0
+    @ObservationIgnored private var lastLapHRCount: Int = 0
+    @ObservationIgnored private var activeIntervalPlan: WorkoutIntervalPlan?
+    @ObservationIgnored private var lastAnnouncedIntervalStage: String = ""
     @ObservationIgnored private var activityHRSamples: [ActivityHRSample] = []
     @ObservationIgnored private var lastActivitySampleDate: Date = .distantPast
     @ObservationIgnored private var lastActivityPersistDate: Date = .distantPast
@@ -183,7 +223,8 @@ final class AppEngine {
             RhythmEventRecord.self,
             SleepSessionRecord.self,
             ActivitySessionRecord.self,
-            LiveSessionRecord.self
+            LiveSessionRecord.self,
+            ShoeRecord.self
         ])
         let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
         do {
@@ -256,6 +297,7 @@ final class AppEngine {
         loadTodayCounts()
         restoreUnfinishedSessionIfNeeded()
         closeStaleUnfinishedActivities()
+        setupLocationCallbacks()
         bleManager.setECGStreamingEnabled(initialECGEnabled)
         bleManager.reportInitialBluetoothState()
 
@@ -680,8 +722,18 @@ final class AppEngine {
 
     // MARK: - Activity Session API
 
-    func startActivity(type: ActivityType, highFrequencyECG: Bool = true) {
+    func startActivity(
+        type: ActivityType,
+        highFrequencyECG: Bool = true,
+        gpsEnabled: Bool = false,
+        autoPause: Bool = true,
+        voiceCoachEnabled: Bool = true,
+        targetZone: HeartRateZone? = nil,
+        targetPaceSecPerKm: Double? = nil,
+        intervalPlan: WorkoutIntervalPlan? = nil
+    ) {
         guard activeSession == nil, activeActivity == nil, !isFinishingSession else { return }
+        cancelHRRCooldown()
 
         preActivityECGEnabled = isECGStreamEnabled
 
@@ -689,7 +741,8 @@ final class AppEngine {
         let record = ActivitySessionRecord(
             activityType: type,
             startDate: now,
-            highFrequencyECG: highFrequencyECG
+            highFrequencyECG: highFrequencyECG,
+            gpsEnabled: gpsEnabled
         )
         let context = modelContainer.mainContext
         context.insert(record)
@@ -697,6 +750,7 @@ final class AppEngine {
 
         activeActivity = record
         activeActivityDuration = 0
+        activeActivityMovingSeconds = 0
         activeActivityAvgHR = nil
         activeActivityMaxHR = nil
         activeActivityMinHR = nil
@@ -704,17 +758,51 @@ final class AppEngine {
         activeActivityZoneSeconds = [:]
         activeActivityVESCount = 0
         activeActivitySVESCount = 0
+        activeActivityGPSEnabled = gpsEnabled
+        activeActivityDistanceMeters = 0
+        activeActivityCurrentPaceSecPerKm = nil
+        activeActivityCurrentSpeedKmh = 0
+        activeActivityElevationGain = 0
+        activeActivityElevationLoss = 0
+        activeActivityCurrentGradePercent = 0
+        activeActivityIsAutoPaused = false
+        activeActivityRoutePoints = []
+        activeActivityLaps = []
+        activeActivityCurrentDFAAlpha1 = nil
+        activeActivityTargetZone = targetZone
+        activeActivityTargetPaceSecPerKm = targetPaceSecPerKm
+        activeActivityIntervalStatus = nil
+        activeActivityIsOffRoute = false
 
         activityHRSum = 0
         activityHRCount = 0
         activityRMSSDSum = 0
         activityRMSSDCount = 0
+        activityDFASum = 0
+        activityDFACount = 0
+        lastDFAComputeDate = .distantPast
+        activityVoiceCoachEnabled = voiceCoachEnabled
+        lastAnnouncedKm = 0
+        lastKmTimestamp = now
+        lastLapStartTime = now
+        lastLapStartDist = 0
+        lastLapHRSum = 0
+        lastLapHRCount = 0
+        activeIntervalPlan = intervalPlan
+        lastAnnouncedIntervalStage = ""
         activityHRSamples = []
         lastActivitySampleDate = .distantPast
         lastActivityPersistDate = now
 
         isECGStreamEnabled = highFrequencyECG
         pipeline.setActivityActive(true)
+
+        if gpsEnabled {
+            locationManager.start(activityType: type, autoPause: autoPause)
+        }
+        if voiceCoachEnabled {
+            voiceCoach.speak("\(type.displayName) gestartet.")
+        }
 
         activityTimer?.invalidate()
         activityTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -724,36 +812,107 @@ final class AppEngine {
         }
     }
 
-    func stopActivity() -> UUID? {
+    func recordManualLap() {
+        guard activeActivity != nil else { return }
+        let now = Date()
+        let lapDist = max(0, activeActivityDistanceMeters - lastLapStartDist)
+        let lapHR = lastLapHRCount > 0 ? (lastLapHRSum / Double(lastLapHRCount)) : nil
+        let lap = ActivityLap(
+            index: activeActivityLaps.count + 1,
+            start: lastLapStartTime.timeIntervalSince1970,
+            end: now.timeIntervalSince1970,
+            distanceMeters: lapDist,
+            avgHR: lapHR
+        )
+        activeActivityLaps.append(lap)
+        lastLapStartTime = now
+        lastLapStartDist = activeActivityDistanceMeters
+        lastLapHRSum = 0
+        lastLapHRCount = 0
+        if activityVoiceCoachEnabled {
+            voiceCoach.speak("Runde \(lap.index) gespeichert.")
+        }
+    }
+
+    func importGuidanceGPX(from data: Data) -> Int {
+        let pts = WorkoutAnalytics.parseGPXRoute(from: data)
+        activeActivityGuidanceRoute = pts
+        activeActivityIsOffRoute = false
+        return pts.count
+    }
+
+    func clearGuidanceRoute() {
+        activeActivityGuidanceRoute = []
+        activeActivityIsOffRoute = false
+    }
+
+    func stopActivity(startHRRCooldown: Bool = false) -> UUID? {
         guard let activity = activeActivity else { return nil }
 
         activityTimer?.invalidate()
         activityTimer = nil
+        locationManager.stop()
+        voiceCoach.stop()
         pipeline.setActivityActive(false)
 
         let now = Date()
         let duration = max(activeActivityDuration, now.timeIntervalSince(activity.startDate))
+        let z1 = activeActivityZoneSeconds[.zone1, default: 0]
+        let z2 = activeActivityZoneSeconds[.zone2, default: 0]
+        let z3 = activeActivityZoneSeconds[.zone3, default: 0]
+        let z4 = activeActivityZoneSeconds[.zone4, default: 0]
+        let z5 = activeActivityZoneSeconds[.zone5, default: 0]
+
+        let drift = WorkoutAnalytics.computeCardiacDriftPercent(points: activeActivityRoutePoints)
+        let trimp = WorkoutAnalytics.computeEdwardsTRIMP(
+            zone1Sec: z1, zone2Sec: z2, zone3Sec: z3, zone4Sec: z4, zone5Sec: z5
+        )
+        let avgDFA = activityDFACount > 0 ? (activityDFASum / Double(activityDFACount)) : nil
 
         activity.endDate = now
         activity.durationSeconds = duration
+        activity.movingSeconds = activeActivityGPSEnabled ? max(1, activeActivityMovingSeconds) : duration
+        activity.distanceMeters = activeActivityDistanceMeters
+        activity.elevationGainMeters = activeActivityElevationGain
+        activity.elevationLossMeters = activeActivityElevationLoss
+        activity.cardiacDriftPercent = drift
+        activity.avgDFAAlpha1 = avgDFA
+        activity.trimpScore = trimp
         activity.avgHR = activeActivityAvgHR
         activity.maxHR = activeActivityMaxHR
         activity.minHR = activeActivityMinHR
         activity.avgRMSSD = activityRMSSDCount > 0 ? (activityRMSSDSum / Double(activityRMSSDCount)) : nil
         activity.vesCount = activeActivityVESCount
         activity.svesCount = activeActivitySVESCount
-        activity.zone1Seconds = activeActivityZoneSeconds[.zone1, default: 0]
-        activity.zone2Seconds = activeActivityZoneSeconds[.zone2, default: 0]
-        activity.zone3Seconds = activeActivityZoneSeconds[.zone3, default: 0]
-        activity.zone4Seconds = activeActivityZoneSeconds[.zone4, default: 0]
-        activity.zone5Seconds = activeActivityZoneSeconds[.zone5, default: 0]
+        activity.zone1Seconds = z1
+        activity.zone2Seconds = z2
+        activity.zone3Seconds = z3
+        activity.zone4Seconds = z4
+        activity.zone5Seconds = z5
         activity.hrSamples = activityHRSamples
+        activity.routePoints = activeActivityRoutePoints
+        activity.laps = activeActivityLaps
+
+        // Assign default shoe if running/walking and a default shoe exists
+        if activity.activityType == .running || activity.activityType == .walking {
+            let shoeDesc = FetchDescriptor<ShoeRecord>(predicate: #Predicate { $0.isDefault == true })
+            if let defShoe = (try? modelContainer.mainContext.fetch(shoeDesc))?.first {
+                activity.shoeName = defShoe.name
+            }
+        }
 
         try? modelContainer.mainContext.save()
 
         let finishedID = activity.id
+        let endHRForCooldown = heartRate
+        let shouldAutoUpload = StravaAPIClient.shared.autoUploadEnabled
+            && StravaAPIClient.shared.isConnected
+            && activeActivityGPSEnabled
+            && activeActivityRoutePoints.count >= 5
+
         activeActivity = nil
         activeActivityDuration = 0
+        activeActivityMovingSeconds = 0
         activeActivityAvgHR = nil
         activeActivityMaxHR = nil
         activeActivityMinHR = nil
@@ -761,11 +920,37 @@ final class AppEngine {
         activeActivityZoneSeconds = [:]
         activeActivityVESCount = 0
         activeActivitySVESCount = 0
+        activeActivityGPSEnabled = false
+        activeActivityDistanceMeters = 0
+        activeActivityCurrentPaceSecPerKm = nil
+        activeActivityCurrentSpeedKmh = 0
+        activeActivityElevationGain = 0
+        activeActivityElevationLoss = 0
+        activeActivityCurrentGradePercent = 0
+        activeActivityIsAutoPaused = false
+        activeActivityRoutePoints = []
+        activeActivityLaps = []
+        activeActivityCurrentDFAAlpha1 = nil
+        activeActivityTargetZone = nil
+        activeActivityTargetPaceSecPerKm = nil
+        activeActivityIntervalStatus = nil
+        activeActivityIsOffRoute = false
+        activeIntervalPlan = nil
         activityHRSamples = []
 
         if let previous = preActivityECGEnabled {
             preActivityECGEnabled = nil
             isECGStreamEnabled = previous
+        }
+
+        if startHRRCooldown, let baseHR = endHRForCooldown, baseHR > 40 {
+            beginHRRCooldown(for: finishedID, baselineHR: baseHR)
+        }
+
+        if shouldAutoUpload {
+            Task { [weak self] in
+                _ = try? await self?.uploadActivityToStrava(activity)
+            }
         }
 
         if connection == .connected {
@@ -775,21 +960,212 @@ final class AppEngine {
         return finishedID
     }
 
+    // MARK: - 2-Minute Heart Rate Recovery (HRR) Cool-Down
+
+    func beginHRRCooldown(for activityID: UUID, baselineHR: Int) {
+        cancelHRRCooldown()
+        hrrTargetActivityID = activityID
+        hrrBaselineHR = baselineHR
+        hrr1MinDropLive = nil
+        hrr2MinDropLive = nil
+        hrrStartDate = Date()
+        hrrCooldownRemainingSec = 120
+
+        hrrTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.tickHRRCooldown()
+            }
+        }
+    }
+
+    func cancelHRRCooldown() {
+        hrrTimer?.invalidate()
+        hrrTimer = nil
+        hrrStartDate = nil
+        hrrCooldownRemainingSec = 0
+        hrrBaselineHR = nil
+        hrrTargetActivityID = nil
+    }
+
+    private func tickHRRCooldown() {
+        guard let start = hrrStartDate, let baseHR = hrrBaselineHR, let targetID = hrrTargetActivityID else {
+            cancelHRRCooldown()
+            return
+        }
+        let elapsed = Int(Date().timeIntervalSince(start))
+        hrrCooldownRemainingSec = max(0, 120 - elapsed)
+
+        if elapsed >= 60 && hrr1MinDropLive == nil, let hr = heartRate {
+            let drop = max(0, baseHR - hr)
+            hrr1MinDropLive = drop
+            updateActivityHRR(id: targetID, drop1: drop, drop2: nil)
+        }
+        if elapsed >= 120 {
+            if let hr = heartRate {
+                let drop2 = max(0, baseHR - hr)
+                hrr2MinDropLive = drop2
+                updateActivityHRR(id: targetID, drop1: hrr1MinDropLive, drop2: drop2)
+            }
+            cancelHRRCooldown()
+        }
+    }
+
+    private func updateActivityHRR(id: UUID, drop1: Int?, drop2: Int?) {
+        let desc = FetchDescriptor<ActivitySessionRecord>(predicate: #Predicate { $0.id == id })
+        guard let rec = (try? modelContainer.mainContext.fetch(desc))?.first else { return }
+        if let d1 = drop1 { rec.hrr1MinDrop = d1 }
+        if let d2 = drop2 { rec.hrr2MinDrop = d2 }
+        try? modelContainer.mainContext.save()
+    }
+
+    // MARK: - Strava Upload
+
+    func uploadActivityToStrava(_ record: ActivitySessionRecord) async throws -> String {
+        let pts = record.routePoints
+        guard !pts.isEmpty else {
+            throw StravaError.uploadFailed("Keine GPS-Route gespeichert (Indoor-Aktivität).")
+        }
+        let gpx = WorkoutAnalytics.generateGPX(
+            name: "\(record.activityType.displayName) · H10 Sleep & ECG",
+            activityType: record.activityType,
+            startDate: record.startDate,
+            points: pts
+        )
+        var descParts: [String] = []
+        if let dfa = record.avgDFAAlpha1 {
+            descParts.append(String(format: "DFA-α1 Ø %.2f", dfa))
+        }
+        if let drift = record.cardiacDriftPercent {
+            descParts.append(String(format: "Cardiac Drift %.1f %%", drift))
+        }
+        if let hrr1 = record.hrr1MinDrop {
+            descParts.append("HRR 1m: -\(hrr1) bpm")
+        }
+        if let trimp = record.trimpScore {
+            descParts.append("TRIMP \(Int(trimp.rounded()))")
+        }
+        descParts.append("Polar H10 (\(record.highFrequencyECG ? "130 Hz EKG" : "1 Hz"))")
+
+        let uploadID = try await StravaAPIClient.shared.uploadGPX(
+            gpxString: gpx,
+            name: record.activityType.displayName,
+            description: descParts.joined(separator: " · "),
+            activityType: record.activityType
+        )
+        record.stravaUploadID = uploadID
+        try? modelContainer.mainContext.save()
+        return uploadID
+    }
+
+    private func setupLocationCallbacks() {
+        locationManager.onUpdate = { [weak self] update in
+            guard let self = self, self.activeActivity != nil else { return }
+            var pt = update.point
+            pt.hr = self.heartRate
+            pt.dfaAlpha1 = self.activeActivityCurrentDFAAlpha1
+
+            self.activeActivityDistanceMeters = update.totalDistanceMeters
+            self.activeActivityCurrentSpeedKmh = update.currentSpeedMps * 3.6
+            self.activeActivityCurrentPaceSecPerKm = update.currentSpeedMps > 0.35
+                ? (1000.0 / update.currentSpeedMps)
+                : nil
+            self.activeActivityElevationGain = update.elevationGainMeters
+            self.activeActivityElevationLoss = update.elevationLossMeters
+            self.activeActivityCurrentGradePercent = update.currentGradePercent
+            self.activeActivityIsAutoPaused = update.isAutoPaused
+
+            if self.activeActivityRoutePoints.count < 14_400 {
+                self.activeActivityRoutePoints.append(pt)
+            }
+
+            // 1 km voice coach split announcement
+            let fullKm = Int(update.totalDistanceMeters / 1000.0)
+            if fullKm > self.lastAnnouncedKm {
+                let now = Date()
+                let kmDur = max(60.0, now.timeIntervalSince(self.lastKmTimestamp))
+                self.lastAnnouncedKm = fullKm
+                self.lastKmTimestamp = now
+                if self.activityVoiceCoachEnabled {
+                    self.voiceCoach.announceKilometer(
+                        km: fullKm,
+                        paceSecPerKm: kmDur,
+                        avgHR: self.heartRate,
+                        zone: self.activeActivityZone
+                    )
+                }
+            }
+
+            // Off-route check for GPX breadcrumb guidance
+            if !self.activeActivityGuidanceRoute.isEmpty {
+                var minDist = Double.greatestFiniteMagnitude
+                let step = max(1, self.activeActivityGuidanceRoute.count / 250)
+                for idx in stride(from: 0, to: self.activeActivityGuidanceRoute.count, by: step) {
+                    let gp = self.activeActivityGuidanceRoute[idx]
+                    let d = WorkoutAnalytics.haversineMeters(lat1: pt.lat, lon1: pt.lon, lat2: gp.lat, lon2: gp.lon)
+                    if d < minDist { minDist = d }
+                }
+                let off = minDist > 45.0
+                self.activeActivityIsOffRoute = off
+                if off && self.activityVoiceCoachEnabled {
+                    self.voiceCoach.announceOffRouteIfNeeded()
+                }
+            }
+        }
+
+        locationManager.onAutoPauseChanged = { [weak self] paused in
+            guard let self = self, self.activeActivity != nil else { return }
+            self.activeActivityIsAutoPaused = paused
+            if self.activityVoiceCoachEnabled {
+                self.voiceCoach.announceAutoPause(paused)
+            }
+        }
+    }
+
     private func tickActivity() {
         guard let activity = activeActivity else { return }
         let now = Date()
         activeActivityDuration = max(0, now.timeIntervalSince(activity.startDate))
+        if !activeActivityIsAutoPaused {
+            activeActivityMovingSeconds += 1.0
+        }
+
+        // Interval assistant progression
+        if let plan = activeIntervalPlan {
+            updateIntervalAssistant(plan: plan, elapsedSec: Int(activeActivityMovingSeconds))
+        }
+
+        // Compute DFA-alpha1 every 15 s from the last 120 s of RR intervals
+        if now.timeIntervalSince(lastDFAComputeDate) >= 15.0 {
+            lastDFAComputeDate = now
+            let cutoff = now.timeIntervalSince1970 - 120.0
+            let windowRRs = rrHistory.filter { $0.t >= cutoff }.map(\.ms)
+            if let alpha1 = WorkoutAnalytics.computeDFAAlpha1(rrMs: windowRRs) {
+                activeActivityCurrentDFAAlpha1 = alpha1
+                activityDFASum += alpha1
+                activityDFACount += 1
+            } else {
+                activeActivityCurrentDFAAlpha1 = nil
+            }
+        }
 
         if let hr = heartRate, hr > 0 {
             activityHRSum += Double(hr)
             activityHRCount += 1
+            lastLapHRSum += Double(hr)
+            lastLapHRCount += 1
             activeActivityAvgHR = activityHRSum / Double(activityHRCount)
             activeActivityMaxHR = max(activeActivityMaxHR ?? hr, hr)
             activeActivityMinHR = min(activeActivityMinHR ?? hr, hr)
 
             let zone = HeartRateZone.zone(forHeartRate: Double(hr), maxHR: estimatedMaxHR)
             activeActivityZone = zone
-            activeActivityZoneSeconds[zone, default: 0] += 1.0
+            if !activeActivityIsAutoPaused {
+                activeActivityZoneSeconds[zone, default: 0] += 1.0
+            }
+
+            if activityVoiceCoachEnabled, let targetZ = activeActivityTargetZone, !activeActivityIsAutoPaused {
+                voiceCoach.announceZoneAlertIfNeeded(currentZone: zone, targetZone: targetZ)
+            }
 
             if let rmssd = hrv?.rmssd60, rmssd.isFinite, rmssd > 0 {
                 activityRMSSDSum += rmssd
@@ -808,6 +1184,10 @@ final class AppEngine {
 
         if now.timeIntervalSince(lastActivityPersistDate) >= 60.0 {
             activity.durationSeconds = activeActivityDuration
+            activity.movingSeconds = activeActivityMovingSeconds
+            activity.distanceMeters = activeActivityDistanceMeters
+            activity.elevationGainMeters = activeActivityElevationGain
+            activity.elevationLossMeters = activeActivityElevationLoss
             activity.avgHR = activeActivityAvgHR
             activity.maxHR = activeActivityMaxHR
             activity.minHR = activeActivityMinHR
@@ -820,8 +1200,52 @@ final class AppEngine {
             activity.zone4Seconds = activeActivityZoneSeconds[.zone4, default: 0]
             activity.zone5Seconds = activeActivityZoneSeconds[.zone5, default: 0]
             activity.hrSamples = activityHRSamples
+            activity.routePoints = activeActivityRoutePoints
             try? modelContainer.mainContext.save()
             lastActivityPersistDate = now
+        }
+    }
+
+    private func updateIntervalAssistant(plan: WorkoutIntervalPlan, elapsedSec: Int) {
+        let warmupSec = plan.warmupMinutes * 60
+        let cycleSec = plan.workSeconds + plan.restSeconds
+        let totalWorkBlock = plan.repeats * cycleSec
+        let stageKey: String
+        let statusText: String
+        let spoken: String
+
+        if elapsedSec < warmupSec {
+            let rem = warmupSec - elapsedSec
+            stageKey = "warmup"
+            statusText = "Einlaufen · noch \(AppFormatters.timer(seconds: Double(rem)))"
+            spoken = "Einlaufen für \(plan.warmupMinutes) Minuten."
+        } else if elapsedSec < warmupSec + totalWorkBlock {
+            let inBlock = elapsedSec - warmupSec
+            let rep = (inBlock / max(1, cycleSec)) + 1
+            let inCycle = inBlock % max(1, cycleSec)
+            if inCycle < plan.workSeconds {
+                let rem = plan.workSeconds - inCycle
+                stageKey = "work-\(rep)"
+                statusText = "Intervall \(rep)/\(plan.repeats) (\(plan.targetWorkZone.shortName)) · \(AppFormatters.timer(seconds: Double(rem)))"
+                spoken = "Intervall \(rep) von \(plan.repeats). Ziel \(plan.targetWorkZone.shortName)."
+            } else {
+                let rem = cycleSec - inCycle
+                stageKey = "rest-\(rep)"
+                statusText = "Erholung \(rep)/\(plan.repeats) · \(AppFormatters.timer(seconds: Double(rem)))"
+                spoken = "Erholung \(rep). Locker weiterlaufen."
+            }
+        } else {
+            stageKey = "cooldown"
+            statusText = "Auslaufen · Cool-Down"
+            spoken = "Alle Intervalle geschafft. Jetzt locker auslaufen."
+        }
+
+        activeActivityIntervalStatus = statusText
+        if stageKey != lastAnnouncedIntervalStage {
+            lastAnnouncedIntervalStage = stageKey
+            if activityVoiceCoachEnabled {
+                voiceCoach.announceInterval(spoken)
+            }
         }
     }
 

@@ -1,0 +1,365 @@
+import Foundation
+
+/// Pure, unit-testable endurance sports analytics for Polar H10 + GPS:
+/// - Real-time DFA-alpha1 (Detrended Fluctuation Analysis, scales 4...16) with artifact gate
+/// - Minetti Grade Adjusted Pace (GAP)
+/// - Aerobic Decoupling / Cardiac Drift (Pa:Hr %)
+/// - Kilometer Splits & Best Efforts (1 km, 3 km, 5 km, 10 km)
+/// - Edwards TRIMP training load
+/// - Standard GPX 1.1 export (with Garmin TrackPointExtension `<gpxtpx:hr>` & `<gpxtpx:cad>`) & GPX route parser
+public enum WorkoutAnalytics {
+    // MARK: - 1. Real-Time DFA-alpha1 (Short-term fractal correlation scaling exponent)
+
+    /// Computes short-term DFA-alpha1 over a ~2-minute RR window (typically 120–350 beats).
+    /// Returns `nil` if fewer than 60 valid beats are present or if the artifact fraction exceeds 5%
+    /// (preventing misleading alpha1 values during belt slips or frequent ectopy).
+    public static func computeDFAAlpha1(rrMs: [Double]) -> Double? {
+        guard rrMs.count >= 60 else { return nil }
+        let validFlags = RRFiltering.validityFlags(for: rrMs)
+        var validRRs: [Double] = []
+        validRRs.reserveCapacity(rrMs.count)
+        var invalidCount = 0
+        for i in 0..<rrMs.count {
+            if validFlags[i] {
+                validRRs.append(rrMs[i])
+            } else {
+                invalidCount += 1
+            }
+        }
+
+        let artifactFrac = Double(invalidCount) / Double(rrMs.count)
+        guard artifactFrac <= 0.05, validRRs.count >= 60 else { return nil }
+
+        let n = validRRs.count
+        let mean = validRRs.reduce(0.0, +) / Double(n)
+
+        // Integrated profile y(k) = sum_{i=0..k} (RR_i - mean)
+        var y = Array(repeating: 0.0, count: n)
+        var running = 0.0
+        for i in 0..<n {
+            running += validRRs[i] - mean
+            y[i] = running
+        }
+
+        let scales = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        var logN: [Double] = []
+        var logF: [Double] = []
+        logN.reserveCapacity(scales.count)
+        logF.reserveCapacity(scales.count)
+
+        for boxSize in scales {
+            let numBoxes = n / boxSize
+            guard numBoxes >= 3 else { continue }
+
+            // Precompute x stats for 0..<(boxSize)
+            let m = Double(boxSize)
+            let meanX = (m - 1.0) * 0.5
+            var varX = 0.0
+            for j in 0..<boxSize {
+                let dx = Double(j) - meanX
+                varX += dx * dx
+            }
+            guard varX > 1e-9 else { continue }
+
+            var sumSqErr = 0.0
+            for b in 0..<numBoxes {
+                let base = b * boxSize
+                var sumY = 0.0
+                for j in 0..<boxSize { sumY += y[base + j] }
+                let meanY = sumY / m
+
+                var covXY = 0.0
+                for j in 0..<boxSize {
+                    covXY += (Double(j) - meanX) * (y[base + j] - meanY)
+                }
+                let slope = covXY / varX
+                let intercept = meanY - slope * meanX
+
+                for j in 0..<boxSize {
+                    let trend = intercept + slope * Double(j)
+                    let diff = y[base + j] - trend
+                    sumSqErr += diff * diff
+                }
+            }
+
+            let rms = (sumSqErr / Double(numBoxes * boxSize)).squareRoot()
+            if rms > 1e-9 && rms.isFinite {
+                logN.append(log(m))
+                logF.append(log(rms))
+            }
+        }
+
+        guard logN.count >= 5 else { return nil }
+        let mx = logN.reduce(0.0, +) / Double(logN.count)
+        let my = logF.reduce(0.0, +) / Double(logF.count)
+        var num = 0.0
+        var den = 0.0
+        for i in 0..<logN.count {
+            let dx = logN[i] - mx
+            num += dx * (logF[i] - my)
+            den += dx * dx
+        }
+        guard den > 1e-9 else { return nil }
+        let alpha1 = num / den
+        guard alpha1.isFinite, alpha1 >= 0.15, alpha1 <= 2.0 else { return nil }
+        return alpha1
+    }
+
+    // MARK: - 2. Haversine Distance & Grade Adjusted Pace (GAP)
+
+    public static func haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double) -> Double {
+        let r = 6_371_000.0
+        let dLat = (lat2 - lat1) * .pi / 180.0
+        let dLon = (lon2 - lon1) * .pi / 180.0
+        let a = sin(dLat / 2) * sin(dLat / 2)
+            + cos(lat1 * .pi / 180.0) * cos(lat2 * .pi / 180.0) * sin(dLon / 2) * sin(dLon / 2)
+        let c = 2.0 * atan2(sqrt(a), sqrt(max(0.0, 1.0 - a)))
+        return r * c
+    }
+
+    /// Minetti (2002) metabolic cost polynomial for running on grade `g` (-0.30...+0.30).
+    /// Returns Grade Adjusted Pace in seconds/km (equivalent flat-ground pace).
+    public static func gradeAdjustedPace(paceSecondsPerKm: Double, grade: Double) -> Double {
+        guard paceSecondsPerKm.isFinite, paceSecondsPerKm > 0 else { return paceSecondsPerKm }
+        let g = min(0.30, max(-0.30, grade))
+        let costAtGrade = 155.4 * pow(g, 5) - 30.4 * pow(g, 4) - 43.3 * pow(g, 3) + 46.3 * pow(g, 2) + 19.5 * g + 3.6
+        let flatCost = 3.6
+        let factor = max(0.65, min(2.4, costAtGrade / flatCost))
+        return paceSecondsPerKm / factor
+    }
+
+    // MARK: - 3. Aerobic Decoupling / Cardiac Drift (Pa:Hr %)
+
+    /// Compares Speed/HR efficiency in the 1st half vs. 2nd half of the route.
+    /// Positive percentage indicates cardiac drift (HR rose for the same speed; < 5% = strong aerobic base).
+    public static func computeCardiacDriftPercent(points: [RoutePoint]) -> Double? {
+        let moving = points.filter { $0.speed >= 1.0 && ($0.hr ?? 0) >= 70 }
+        guard moving.count >= 40 else { return nil }
+        let mid = moving.count / 2
+        let first = moving[0..<mid]
+        let second = moving[mid..<moving.count]
+
+        let speed1 = first.reduce(0.0) { $0 + $1.speed } / Double(first.count)
+        let hr1 = first.reduce(0.0) { $0 + Double($1.hr ?? 0) } / Double(first.count)
+        let speed2 = second.reduce(0.0) { $0 + $1.speed } / Double(second.count)
+        let hr2 = second.reduce(0.0) { $0 + Double($1.hr ?? 0) } / Double(second.count)
+
+        guard hr1 > 1, hr2 > 1, speed1 > 0.1 else { return nil }
+        let ef1 = speed1 / hr1
+        let ef2 = speed2 / hr2
+        guard ef1 > 1e-9 else { return nil }
+        let drift = ((ef1 - ef2) / ef1) * 100.0
+        return drift.isFinite ? drift : nil
+    }
+
+    // MARK: - 4. Kilometer Splits
+
+    public static func computeKilometerSplits(points: [RoutePoint]) -> [KilometerSplit] {
+        guard points.count >= 2 else { return [] }
+        var splits: [KilometerSplit] = []
+
+        var kmIndex = 1
+        var accumDist = 0.0
+        var splitStartTime = points[0].t
+        var splitHRSum = 0.0
+        var splitHRCount = 0
+        var splitGain = 0.0
+        var splitLoss = 0.0
+        var lastAltRef = points[0].alt
+
+        for i in 1..<points.count {
+            let p0 = points[i - 1]
+            let p1 = points[i]
+            let segDist = haversineMeters(lat1: p0.lat, lon1: p0.lon, lat2: p1.lat, lon2: p1.lon)
+            if segDist > 200.0 { continue } // ignore GPS teleport gaps
+
+            accumDist += segDist
+            if let hr = p1.hr, hr > 30 {
+                splitHRSum += Double(hr)
+                splitHRCount += 1
+            }
+
+            let dAlt = p1.alt - lastAltRef
+            if dAlt >= 2.0 {
+                splitGain += dAlt
+                lastAltRef = p1.alt
+            } else if dAlt <= -2.0 {
+                splitLoss += abs(dAlt)
+                lastAltRef = p1.alt
+            }
+
+            if accumDist >= 1000.0 {
+                let dur = max(1.0, p1.t - splitStartTime)
+                let pace = dur / (accumDist / 1000.0)
+                let netGrade = (splitGain - splitLoss) / max(100.0, accumDist)
+                let gap = gradeAdjustedPace(paceSecondsPerKm: pace, grade: netGrade)
+                let avgHR = splitHRCount > 0 ? (splitHRSum / Double(splitHRCount)) : nil
+
+                splits.append(KilometerSplit(
+                    kmIndex: kmIndex,
+                    durationSeconds: dur,
+                    paceSecondsPerKm: pace,
+                    gapSecondsPerKm: gap,
+                    avgHR: avgHR,
+                    elevationGain: splitGain,
+                    elevationLoss: splitLoss
+                ))
+
+                kmIndex += 1
+                accumDist = 0.0
+                splitStartTime = p1.t
+                splitHRSum = 0.0
+                splitHRCount = 0
+                splitGain = 0.0
+                splitLoss = 0.0
+            }
+        }
+        return splits
+    }
+
+    // MARK: - 5. Best Efforts (Fastest 1 km, 3 km, 5 km, 10 km inside a workout)
+
+    public static func computeBestEfforts(points: [RoutePoint]) -> [BestEffort] {
+        guard points.count >= 4 else { return [] }
+        var cumDist = Array(repeating: 0.0, count: points.count)
+        for i in 1..<points.count {
+            let d = haversineMeters(
+                lat1: points[i - 1].lat, lon1: points[i - 1].lon,
+                lat2: points[i].lat, lon2: points[i].lon
+            )
+            cumDist[i] = cumDist[i - 1] + (d <= 200.0 ? d : 0.0)
+        }
+        let totalDist = cumDist.last ?? 0.0
+        let targets: [(String, Double)] = [
+            ("1 km", 1_000.0),
+            ("3 km", 3_000.0),
+            ("5 km", 5_000.0),
+            ("10 km", 10_000.0)
+        ]
+
+        var results: [BestEffort] = []
+        for (label, targetDist) in targets where totalDist >= targetDist {
+            var bestDur = Double.greatestFiniteMagnitude
+            var left = 0
+            for right in 1..<points.count {
+                while left < right && (cumDist[right] - cumDist[left]) >= targetDist {
+                    let segDist = cumDist[right] - cumDist[left]
+                    let rawDur = points[right].t - points[left].t
+                    if rawDur > 10.0 && segDist >= targetDist {
+                        let scaledDur = rawDur * (targetDist / segDist)
+                        if scaledDur < bestDur {
+                            bestDur = scaledDur
+                        }
+                    }
+                    left += 1
+                }
+            }
+            if bestDur < Double.greatestFiniteMagnitude {
+                let pace = bestDur / (targetDist / 1000.0)
+                results.append(BestEffort(
+                    label: label,
+                    distanceMeters: targetDist,
+                    durationSeconds: bestDur,
+                    paceSecondsPerKm: pace
+                ))
+            }
+        }
+        return results
+    }
+
+    // MARK: - 6. Edwards TRIMP Load
+
+    public static func computeEdwardsTRIMP(
+        zone1Sec: Double,
+        zone2Sec: Double,
+        zone3Sec: Double,
+        zone4Sec: Double,
+        zone5Sec: Double
+    ) -> Double {
+        (zone1Sec * 1.0 + zone2Sec * 2.0 + zone3Sec * 3.0 + zone4Sec * 4.0 + zone5Sec * 5.0) / 60.0
+    }
+
+    // MARK: - 7. Standard GPX 1.1 Export (Strava / Komoot / Garmin Compatible)
+
+    public static func generateGPX(
+        name: String,
+        activityType: ActivityType,
+        startDate: Date,
+        points: [RoutePoint]
+    ) -> String {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+
+        let gpxType: String
+        switch activityType {
+        case .running: gpxType = "running"
+        case .cycling: gpxType = "cycling"
+        case .walking: gpxType = "walking"
+        case .strength: gpxType = "workout"
+        case .other: gpxType = "other"
+        }
+
+        let safeName = name
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+
+        var xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <gpx creator="H10 Sleep &amp; ECG" version="1.1"
+             xmlns="http://www.topografix.com/GPX/1/1"
+             xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">
+          <metadata>
+            <name>\(safeName)</name>
+            <time>\(iso.string(from: startDate))</time>
+          </metadata>
+          <trk>
+            <name>\(safeName)</name>
+            <type>\(gpxType)</type>
+            <trkseg>
+        """
+
+        for pt in points {
+            let tStr = iso.string(from: Date(timeIntervalSince1970: pt.t))
+            xml += String(format: "\n      <trkpt lat=\"%.7f\" lon=\"%.7f\">\n", pt.lat, pt.lon)
+            xml += String(format: "        <ele>%.1f</ele>\n", pt.alt)
+            xml += "        <time>\(tStr)</time>\n"
+            if pt.hr != nil || pt.cadence != nil {
+                xml += "        <extensions><gpxtpx:TrackPointExtension>"
+                if let hr = pt.hr { xml += "<gpxtpx:hr>\(hr)</gpxtpx:hr>" }
+                if let cad = pt.cadence { xml += "<gpxtpx:cad>\(Int((cad / 2.0).rounded()))</gpxtpx:cad>" }
+                xml += "</gpxtpx:TrackPointExtension></extensions>\n"
+            }
+            xml += "      </trkpt>"
+        }
+
+        xml += """
+
+            </trkseg>
+          </trk>
+        </gpx>
+        """
+        return xml
+    }
+
+    // MARK: - 8. Lightweight GPX Route Parser (for Breadcrumb Navigation)
+
+    public static func parseGPXRoute(from data: Data) -> [RoutePoint] {
+        guard let text = String(data: data, encoding: .utf8) else { return [] }
+        // Fast, zero-dependency extraction of lat="..." lon="..." from <trkpt> or <rtept>
+        let pattern = #"(?:trkpt|rtept)[^>]*lat=\"([+-]?\d+(?:\.\d+)?)\"[^>]*lon=\"([+-]?\d+(?:\.\d+)?)\""#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        var pts: [RoutePoint] = []
+        pts.reserveCapacity(matches.count)
+        for (idx, m) in matches.enumerated() where m.numberOfRanges >= 3 {
+            let latStr = ns.substring(with: m.range(at: 1))
+            let lonStr = ns.substring(with: m.range(at: 2))
+            if let lat = Double(latStr), let lon = Double(lonStr) {
+                pts.append(RoutePoint(t: Double(idx), lat: lat, lon: lon, alt: 0, speed: 0))
+            }
+        }
+        return pts
+    }
+}

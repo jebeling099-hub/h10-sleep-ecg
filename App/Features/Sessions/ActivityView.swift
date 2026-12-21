@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 import H10Analysis
 
 struct ActivityView: View {
@@ -9,10 +10,28 @@ struct ActivityView: View {
     private let engine = AppEngine.shared
     @State private var selectedType: ActivityType = .running
     @State private var highFrequencyECG: Bool = true
+    @State private var gpsEnabled: Bool = true
+    @State private var autoPauseEnabled: Bool = true
+    @State private var voiceCoachEnabled: Bool = true
+    @State private var useTargetZone: Bool = false
+    @State private var targetZone: HeartRateZone = .zone2
+    @State private var useIntervalPlan: Bool = false
+    @State private var intervalPlan = WorkoutIntervalPlan()
+    @State private var showGPXImporter: Bool = false
+    @State private var gpxImportMessage: String?
+    @State private var showStopOptions: Bool = false
     @State private var openedActivity: ActivitySessionRecord?
 
     var body: some View {
         List {
+            if engine.hrrCooldownRemainingSec > 0 {
+                Section {
+                    hrrCooldownCard
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+            }
+
             Section {
                 activityControlCard
             }
@@ -43,6 +62,73 @@ struct ActivityView: View {
         .navigationDestination(item: $openedActivity) { record in
             ActivityReportView(record: record)
         }
+        .fileImporter(
+            isPresented: $showGPXImporter,
+            allowedContentTypes: [UTType(filenameExtension: "gpx") ?? .xml],
+            allowsMultipleSelection: false
+        ) { result in
+            if case let .success(urls) = result, let url = urls.first {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: url) {
+                    let count = engine.importGuidanceGPX(from: data)
+                    gpxImportMessage = count > 1
+                        ? "Route geladen (\(count) Wegpunkte)."
+                        : "Keine gültigen GPX-Wegpunkte gefunden."
+                }
+            }
+        }
+        .confirmationDialog("Aktivität beenden", isPresented: $showStopOptions, titleVisibility: .visible) {
+            Button("Beenden & 2-Min.-HRR-Erholung messen") {
+                if let finishedID = engine.stopActivity(startHRRCooldown: true) {
+                    openActivity(withID: finishedID)
+                }
+            }
+            Button("Direkt beenden & Bericht öffnen", role: .destructive) {
+                if let finishedID = engine.stopActivity(startHRRCooldown: false) {
+                    openActivity(withID: finishedID)
+                }
+            }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Die 2-Minuten-HRR-Messung erfasst nach dem Stoppen, wie schnell dein Puls in Ruhe abfällt.")
+        }
+    }
+
+    // MARK: - 2-Min HRR Cooldown Card
+
+    private var hrrCooldownCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("HRR-Cool-Down läuft", systemImage: "heart.text.square.fill")
+                    .font(.headline)
+                    .foregroundStyle(.green)
+                Spacer()
+                Text(AppFormatters.timer(seconds: Double(engine.hrrCooldownRemainingSec)))
+                    .font(.headline.monospacedDigit())
+                    .foregroundStyle(.green)
+            }
+            Text("Bleib 2 Minuten locker stehen oder gehen, um deinen 1- & 2-Minuten-Pulsabfall (HRR) zu messen.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 12) {
+                if let base = engine.hrrBaselineHR, let cur = engine.heartRate {
+                    miniStat(label: "Abfall live", value: "-\(max(0, base - cur)) bpm")
+                }
+                if let d1 = engine.hrr1MinDropLive {
+                    miniStat(label: "HRR 1 Min", value: "-\(d1) bpm")
+                }
+                Spacer()
+                Button("Überspringen") {
+                    engine.cancelHRRCooldown()
+                }
+                .font(.caption)
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding()
+        .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
     }
 
     // MARK: - Control / Live Workout Card
@@ -51,195 +137,384 @@ struct ActivityView: View {
     private var activityControlCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let active = engine.activeActivity {
-                HStack {
-                    Label(active.activityType.displayName, systemImage: active.activityType.iconName)
-                        .font(.headline)
-                        .foregroundStyle(.orange)
-                    Spacer()
-                    Text(active.highFrequencyECG ? "130 Hz EKG" : "1 Hz Stromsparmodus")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(active.highFrequencyECG ? .red : .green)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background((active.highFrequencyECG ? Color.red : Color.green).opacity(0.14), in: Capsule())
-                    if let zone = engine.activeActivityZone {
-                        Text(zone.shortName)
-                            .font(.caption.bold())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(zone.color, in: Capsule())
-                    }
-                }
-
-                Text(AppFormatters.timer(seconds: engine.activeActivityDuration))
-                    .font(.system(size: 38, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .frame(maxWidth: .infinity, alignment: .center)
-
-                HStack(alignment: .firstTextBaseline, spacing: 16) {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Image(systemName: "heart.fill")
-                            .foregroundStyle(.red)
-                        Text(engine.heartRate.map { "\($0)" } ?? "–")
-                            .font(.system(size: 36, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                        Text("bpm")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer()
-
-                    HStack(spacing: 12) {
-                        miniStat(label: "Ø", value: engine.activeActivityAvgHR.map { "\(Int($0.rounded()))" } ?? "–")
-                        miniStat(label: "Max", value: engine.activeActivityMaxHR.map { "\($0)" } ?? "–")
-                        miniStat(label: "Min", value: engine.activeActivityMinHR.map { "\($0)" } ?? "–")
-                    }
-                }
-
-                liveZoneBars
-
-                HStack(spacing: 12) {
-                    Text("VES: \(engine.activeActivityVESCount)")
-                        .foregroundStyle(.orange)
-                    Text("SVES: \(engine.activeActivitySVESCount)")
-                        .foregroundStyle(.yellow)
-                    Spacer()
-                    Text("Tachykardie-Alarm pausiert")
-                        .foregroundStyle(.secondary)
-                }
-                .font(.caption.monospacedDigit())
-
-                Button {
-                    if let finishedID = engine.stopActivity() {
-                        openActivity(withID: finishedID)
-                    }
-                } label: {
-                    Label("Aktivität beenden", systemImage: "stop.fill")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
+                liveWorkoutContent(active)
             } else {
-                HStack {
-                    Label("Aktivität starten", systemImage: "figure.run")
-                        .font(.headline)
-                    Spacer()
-                    Text("Max-HF \(Int(engine.estimatedMaxHR.rounded())) bpm")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-
-                if engine.activeSession != nil || engine.isFinishingSession {
-                    HStack(spacing: 8) {
-                        Image(systemName: "moon.zzz.fill")
-                            .foregroundStyle(.indigo)
-                        Text("Bitte zuerst die laufende Schlafaufzeichnung beenden.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                } else if engine.connection != .connected {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                        Text("Polar H10 ist noch nicht verbunden. Bitte Gurt anlegen und befeuchten.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(ActivityType.allCases) { type in
-                            Button {
-                                selectedType = type
-                            } label: {
-                                Label(type.displayName, systemImage: type.iconName)
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .foregroundStyle(selectedType == type ? .white : .primary)
-                                    .background(
-                                        selectedType == type ? Color.orange : Color(.tertiarySystemGroupedBackground),
-                                        in: Capsule()
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Messmodus")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Picker("Messmodus", selection: $highFrequencyECG) {
-                        Text("130 Hz (EKG)").tag(true)
-                        Text("1 Hz (Stromsparend)").tag(false)
-                    }
-                    .pickerStyle(.segmented)
-                    Text("130 Hz: Live-EKG & VES/SVES-Erkennung · 1 Hz: Nur HF/RR (deutlich längerer H10-Akku)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-
-                Text("Während einer Aktivität werden HF-Zonen (1–5) erfasst und normale Belastungs-Tachykardien ausgeblendet. VES, SVES, Pausen und AF-Verdacht bleiben aktiv.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Button {
-                    engine.startActivity(type: selectedType, highFrequencyECG: highFrequencyECG)
-                } label: {
-                    Label("\(selectedType.displayName) starten", systemImage: "play.fill")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.orange)
-                .disabled(engine.activeSession != nil || engine.isFinishingSession)
+                setupWorkoutContent
             }
         }
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private func miniStat(label: String, value: String) -> some View {
-        VStack(alignment: .trailing, spacing: 2) {
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.subheadline.bold().monospacedDigit())
+    private func liveWorkoutContent(_ active: ActivitySessionRecord) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(active.activityType.displayName, systemImage: active.activityType.iconName)
+                    .font(.headline)
+                    .foregroundStyle(.orange)
+                Spacer()
+                Text(active.highFrequencyECG ? "130 Hz" : "1 Hz")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(active.highFrequencyECG ? .red : .green)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background((active.highFrequencyECG ? Color.red : Color.green).opacity(0.14), in: Capsule())
+                if let zone = engine.activeActivityZone {
+                    Text(zone.shortName)
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(zone.color, in: Capsule())
+                }
+            }
+
+            if engine.activeActivityIsAutoPaused {
+                Label("Auto-Pause aktiv (Bewegung gestoppt)", systemImage: "pause.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if let intervalStatus = engine.activeActivityIntervalStatus {
+                Label(intervalStatus, systemImage: "stopwatch.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.indigo)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.indigo.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if engine.activeActivityIsOffRoute {
+                Label("Abseits der geladenen GPX-Route", systemImage: "location.slash.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.red)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if engine.activeActivityGPSEnabled {
+                LiveActivityMapView(
+                    routePoints: engine.activeActivityRoutePoints,
+                    guidanceRoute: engine.activeActivityGuidanceRoute
+                )
+
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    liveMetricTile(
+                        title: "Distanz",
+                        value: String(format: "%.2f km", engine.activeActivityDistanceMeters / 1000.0).replacingOccurrences(of: ".", with: ",")
+                    )
+                    if active.activityType == .cycling {
+                        liveMetricTile(
+                            title: "Tempo",
+                            value: String(format: "%.1f km/h", engine.activeActivityCurrentSpeedKmh).replacingOccurrences(of: ".", with: ",")
+                        )
+                    } else {
+                        liveMetricTile(
+                            title: "Akt. Pace",
+                            value: formatPace(engine.activeActivityCurrentPaceSecPerKm)
+                        )
+                    }
+                    liveMetricTile(
+                        title: "Höhe / Steig.",
+                        value: "+\(Int(engine.activeActivityElevationGain.rounded()))m · \(Int(engine.activeActivityCurrentGradePercent.rounded()))%"
+                    )
+                }
+            }
+
+            Text(AppFormatters.timer(seconds: engine.activeActivityGPSEnabled ? engine.activeActivityMovingSeconds : engine.activeActivityDuration))
+                .font(.system(size: 36, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .frame(maxWidth: .infinity, alignment: .center)
+
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Image(systemName: "heart.fill")
+                        .foregroundStyle(.red)
+                    Text(engine.heartRate.map { "\($0)" } ?? "–")
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                    Text("bpm")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                HStack(spacing: 12) {
+                    miniStat(label: "Ø", value: engine.activeActivityAvgHR.map { "\(Int($0.rounded()))" } ?? "–")
+                    miniStat(label: "Max", value: engine.activeActivityMaxHR.map { "\($0)" } ?? "–")
+                    if let dfa = engine.activeActivityCurrentDFAAlpha1 {
+                        VStack(spacing: 2) {
+                            Text("DFA-α1")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Text(String(format: "%.2f", dfa).replacingOccurrences(of: ".", with: ","))
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(dfa >= 0.75 ? .green : (dfa >= 0.50 ? .orange : .red))
+                        }
+                    }
+                }
+            }
+
+            liveZoneBars
+
+            HStack(spacing: 12) {
+                Text("VES: \(engine.activeActivityVESCount)")
+                    .foregroundStyle(.orange)
+                Text("SVES: \(engine.activeActivitySVESCount)")
+                    .foregroundStyle(.yellow)
+                Spacer()
+                if !engine.activeActivityLaps.isEmpty {
+                    Text("Runden: \(engine.activeActivityLaps.count)")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.caption.monospacedDigit())
+
+            HStack(spacing: 10) {
+                Button {
+                    engine.recordManualLap()
+                } label: {
+                    Label("Runde", systemImage: "flag.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+                .tint(.indigo)
+
+                Button {
+                    showStopOptions = true
+                } label: {
+                    Label("Beenden", systemImage: "stop.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+            }
         }
     }
 
-    private var liveZoneBars: some View {
-        let total = max(1.0, HeartRateZone.allCases.reduce(0.0) { $0 + (engine.activeActivityZoneSeconds[$1] ?? 0) })
+    private var setupWorkoutContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("Aktivität starten", systemImage: "figure.run")
+                    .font(.headline)
+                Spacer()
+                Text("Max-HF \(Int(engine.estimatedMaxHR.rounded())) bpm")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
 
+            if engine.activeSession != nil || engine.isFinishingSession {
+                HStack(spacing: 8) {
+                    Image(systemName: "moon.zzz.fill")
+                        .foregroundStyle(.indigo)
+                    Text("Bitte zuerst die laufende Schlafaufzeichnung beenden.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else if engine.connection != .connected {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text("Polar H10 ist noch nicht verbunden (GPS-Tracking funktioniert auch alleine).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(ActivityType.allCases) { type in
+                        Button {
+                            selectedType = type
+                            gpsEnabled = (type == .running || type == .cycling || type == .walking)
+                        } label: {
+                            Label(type.displayName, systemImage: type.iconName)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .foregroundStyle(selectedType == type ? .white : .primary)
+                                .background(
+                                    selectedType == type ? Color.orange : Color(.tertiarySystemGroupedBackground),
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("EKG-Messmodus")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Picker("Messmodus", selection: $highFrequencyECG) {
+                    Text("130 Hz (EKG)").tag(true)
+                    Text("1 Hz (Stromsparend)").tag(false)
+                }
+                .pickerStyle(.segmented)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("GPS-Karte, km & Barometer-Höhe", isOn: $gpsEnabled)
+                    .font(.subheadline)
+                    .tint(.orange)
+
+                if gpsEnabled {
+                    Toggle("Auto-Pause an Ampeln", isOn: $autoPauseEnabled)
+                        .font(.caption)
+                        .tint(.orange)
+                }
+
+                Toggle("Sprach-Coach (1 km & Zonen)", isOn: $voiceCoachEnabled)
+                    .font(.caption)
+                    .tint(.orange)
+
+                Toggle("Ziel-Herzfrequenzzone (z. B. Zone 2)", isOn: $useTargetZone)
+                    .font(.caption)
+                    .tint(.orange)
+
+                if useTargetZone {
+                    Picker("Zielzone", selection: $targetZone) {
+                        ForEach(HeartRateZone.allCases) { z in
+                            Text(z.displayName).tag(z)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+
+                Toggle("Intervall-Assistent (\(intervalPlan.repeats)× \(intervalPlan.workSeconds / 60)m/\(intervalPlan.restSeconds / 60)m)", isOn: $useIntervalPlan)
+                    .font(.caption)
+                    .tint(.indigo)
+
+                if useIntervalPlan {
+                    HStack {
+                        Stepper("Wdh.: \(intervalPlan.repeats)", value: $intervalPlan.repeats, in: 2...15)
+                            .font(.caption)
+                    }
+                    HStack {
+                        Stepper("Belastung: \(intervalPlan.workSeconds / 60) min", value: $intervalPlan.workSeconds, in: 60...600, step: 60)
+                            .font(.caption)
+                    }
+                }
+
+                if gpsEnabled {
+                    HStack {
+                        Button {
+                            showGPXImporter = true
+                        } label: {
+                            Label(
+                                engine.activeActivityGuidanceRoute.isEmpty ? "GPX-Route zum Nachlaufen laden" : "GPX-Route aktiv (\(engine.activeActivityGuidanceRoute.count) Pkt.)",
+                                systemImage: "map"
+                            )
+                            .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.blue)
+
+                        if !engine.activeActivityGuidanceRoute.isEmpty {
+                            Button(role: .destructive) {
+                                engine.clearGuidanceRoute()
+                                gpxImportMessage = nil
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if let msg = gpxImportMessage {
+                        Text(msg)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(10)
+            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+
+            Button {
+                engine.startActivity(
+                    type: selectedType,
+                    highFrequencyECG: highFrequencyECG,
+                    gpsEnabled: gpsEnabled,
+                    autoPause: autoPauseEnabled,
+                    voiceCoachEnabled: voiceCoachEnabled,
+                    targetZone: useTargetZone ? targetZone : nil,
+                    targetPaceSecPerKm: nil,
+                    intervalPlan: useIntervalPlan ? intervalPlan : nil
+                )
+            } label: {
+                Label("\(selectedType.displayName) starten", systemImage: "play.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
+            .disabled(engine.activeSession != nil || engine.isFinishingSession)
+        }
+    }
+
+    private func liveMetricTile(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func formatPace(_ secPerKm: Double?) -> String {
+        guard let s = secPerKm, s.isFinite, s > 60 && s < 2400 else { return "–" }
+        let m = Int(s) / 60
+        let sec = Int(s) % 60
+        return String(format: "%d:%02d /km", m, sec)
+    }
+
+    private var liveZoneBars: some View {
+        let total = max(1.0, engine.activeActivityZoneSeconds.values.reduce(0, +))
         return VStack(spacing: 6) {
             ForEach(HeartRateZone.allCases) { zone in
-                let secs = engine.activeActivityZoneSeconds[zone] ?? 0
+                let secs = engine.activeActivityZoneSeconds[zone, default: 0]
                 HStack(spacing: 8) {
                     Text(zone.shortName)
                         .font(.caption2.weight(.semibold))
-                        .frame(width: 44, alignment: .leading)
                         .foregroundStyle(zone.color)
+                        .frame(width: 48, alignment: .leading)
                     ProgressView(value: secs, total: total)
                         .tint(zone.color)
                     Text(AppFormatters.timer(seconds: secs))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .frame(width: 54, alignment: .trailing)
+                        .frame(width: 46, alignment: .trailing)
                 }
             }
         }
     }
 
-    // MARK: - Helpers
+    private func miniStat(label: String, value: String) -> some View {
+        VStack(spacing: 2) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+        }
+    }
 
     private func openActivity(withID id: UUID) {
         if let found = activities.first(where: { $0.id == id }) {
@@ -272,33 +547,31 @@ private struct ActivitySessionRow: View {
                 .frame(width: 40, height: 40)
                 .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(record.activityType.displayName)
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
+            VStack(alignment: .leading, spacing: 3) {
+                Text(record.activityType.displayName)
+                    .font(.subheadline.weight(.semibold))
+                HStack(spacing: 8) {
                     Text(AppFormatters.shortDateTime(record.startDate))
-                        .font(.caption)
+                    if record.distanceMeters >= 50 {
+                        Text(String(format: "%.2f km", record.distanceMeters / 1000.0).replacingOccurrences(of: ".", with: ","))
+                    }
+                    Text(AppFormatters.timer(seconds: record.durationSeconds))
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            if let avg = record.avgHR {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("\(Int(avg.rounded()))")
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.red)
+                    Text("Ø bpm")
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
-
-                HStack(spacing: 10) {
-                    Label(AppFormatters.duration(minutes: record.durationSeconds / 60.0), systemImage: "clock")
-                    if let avg = record.avgHR {
-                        Label("Ø \(Int(avg.rounded())) bpm", systemImage: "heart.fill")
-                    }
-                    Text(record.highFrequencyECG ? "130 Hz" : "1 Hz")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(record.highFrequencyECG ? .red : .green)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background((record.highFrequencyECG ? Color.red : Color.green).opacity(0.14), in: Capsule())
-                    if record.vesCount > 0 || record.svesCount > 0 {
-                        Text("VES \(record.vesCount) · SVES \(record.svesCount)")
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 4)

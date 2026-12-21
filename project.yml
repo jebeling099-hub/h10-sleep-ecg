@@ -27,9 +27,17 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSBluetoothAlwaysUsageDescription: "H10 Sleep & ECG benötigt Bluetooth, um sich mit deinem Polar H10 Brustgurt zu verbinden und EKG-, Herzfrequenz-, HRV- und Bewegungsdaten auch im Hintergrund aufzuzeichnen."
+        NSLocationWhenInUseUsageDescription: "H10 Sleep & ECG nutzt GPS, um deine Outdoor-Lauf-, Rad- und Gehstrecken auf der Karte mit Distanz, Pace und Höhenmetern aufzuzeichnen."
+        NSLocationAlwaysAndWhenInUseUsageDescription: "H10 Sleep & ECG benötigt Standortzugriff im Hintergrund, damit deine GPS-Strecke beim Laufen oder Radfahren auch bei gesperrtem Bildschirm lückenlos aufgezeichnet wird."
+        NSMotionUsageDescription: "H10 Sleep & ECG nutzt das Barometer deines Geräts für präzise Höhenmeter und Steigungsangaben bei Outdoor-Aktivitäten."
+        CFBundleURLTypes:
+          - CFBundleURLName: de.jebel.h10sleep
+            CFBundleURLSchemes:
+              - h10sleep
         UIBackgroundModes:
           - bluetooth-central
           - audio
+          - location
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

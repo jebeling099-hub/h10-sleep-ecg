@@ -1,15 +1,30 @@
 import SwiftUI
 import SwiftData
 import Charts
+import MapKit
 import H10Analysis
 
 struct ActivityReportView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @Query(sort: \ShoeRecord.name) private var shoes: [ShoeRecord]
 
     let record: ActivitySessionRecord
 
     @State private var decodedSamples: [ActivityHRSample] = []
+    @State private var decodedRoute: [RoutePoint] = []
+    @State private var decodedLaps: [ActivityLap] = []
+    @State private var splits: [KilometerSplit] = []
+    @State private var bestEfforts: [BestEffort] = []
+    @State private var rhythmPins: [(id: UUID, label: String, color: Color, coord: CLLocationCoordinate2D)] = []
+    @State private var mapColorMode: RouteColorMode = .hrZone
+    @State private var scrubbedDate: Date?
+    @State private var rpeRating: Int?
+    @State private var selectedShoeName: String = ""
+    @State private var gpxExportURL: URL?
+    @State private var isUploadingStrava: Bool = false
+    @State private var stravaStatusMessage: String?
+    @State private var stravaStatusIsError: Bool = false
     @State private var didLoad = false
     @State private var showDeleteConfirmation = false
     @State private var aiContext: AIAnalysisContext?
@@ -20,14 +35,47 @@ struct ActivityReportView: View {
         let hr: Int
     }
 
+    private struct RouteChartPoint: Identifiable {
+        let id: Int
+        let date: Date
+        let alt: Double
+        let speedKmh: Double
+    }
+
+    private var highlightedRoutePoint: RoutePoint? {
+        guard let targetDate = scrubbedDate, !decodedRoute.isEmpty else { return nil }
+        let targetTs = targetDate.timeIntervalSince1970
+        return decodedRoute.min(by: { abs($0.t - targetTs) < abs($1.t - targetTs) })
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerCard
                 aiAnalyzeButton
+                if !decodedRoute.isEmpty {
+                    routeMapCard
+                    stravaAndGPXCard
+                }
                 statsGrid
+                if hasEnduranceMetrics {
+                    enduranceMetricsCard
+                }
                 hrCurveCard
+                if decodedRoute.count >= 4 {
+                    elevationAndSpeedCard
+                }
+                if !splits.isEmpty {
+                    splitsCard
+                }
+                if !bestEfforts.isEmpty {
+                    bestEffortsCard
+                }
+                if !decodedLaps.isEmpty {
+                    lapsCard
+                }
                 zonesCard
+                rpeAndShoeCard
                 rhythmCard
                 ActivityEventsSection(sessionID: record.id)
 
@@ -81,10 +129,24 @@ struct ActivityReportView: View {
         .onAppear {
             if !didLoad {
                 decodedSamples = record.hrSamples
+                decodedRoute = record.routePoints
+                decodedLaps = record.laps
+                splits = WorkoutAnalytics.computeKilometerSplits(points: decodedRoute)
+                bestEfforts = WorkoutAnalytics.computeBestEfforts(points: decodedRoute)
+                rpeRating = record.rpeRating
+                selectedShoeName = record.shoeName ?? ""
+                loadRhythmPins()
+                prepareGPXExportFile()
                 didLoad = true
             }
         }
     }
+
+    private var hasEnduranceMetrics: Bool {
+        record.cardiacDriftPercent != nil || record.hrr1MinDrop != nil || record.avgDFAAlpha1 != nil || record.trimpScore != nil
+    }
+
+    // MARK: - Header & AI CTA
 
     private var headerCard: some View {
         HStack(spacing: 14) {
@@ -98,7 +160,7 @@ struct ActivityReportView: View {
                 HStack(spacing: 8) {
                     Text(record.activityType.displayName)
                         .font(.title3.bold())
-                    Text(record.highFrequencyECG ? "130 Hz EKG" : "1 Hz Stromsparmodus")
+                    Text(record.highFrequencyECG ? "130 Hz EKG" : "1 Hz")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(record.highFrequencyECG ? .red : .green)
                         .padding(.horizontal, 7)
@@ -108,9 +170,14 @@ struct ActivityReportView: View {
                 Text(AppFormatters.shortDateTime(record.startDate))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Text("Dauer: \(AppFormatters.timer(seconds: record.durationSeconds))")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Text("Dauer: \(AppFormatters.timer(seconds: record.durationSeconds))")
+                    if record.gpsEnabled && record.movingSeconds > 0 && abs(record.durationSeconds - record.movingSeconds) >= 5 {
+                        Text("Bewegung: \(AppFormatters.timer(seconds: record.movingSeconds))")
+                    }
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
             }
             Spacer()
         }
@@ -131,9 +198,18 @@ struct ActivityReportView: View {
                 Image(systemName: "sparkles")
                     .font(.headline)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Aktivität mit Gemini KI analysieren")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Belastung, Zonen, HRV & Regenerations-Empfehlung")
+                    HStack(spacing: 6) {
+                        Text("Aktivität mit Gemini KI analysieren")
+                            .font(.subheadline.weight(.semibold))
+                        if record.savedAIAnalysis != nil {
+                            Text("Gespeichert")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.white.opacity(0.22), in: Capsule())
+                        }
+                    }
+                    Text("Pacing, Zonen, Cardiac Drift, DFA-α1 & Regeneration")
                         .font(.caption2)
                         .opacity(0.85)
                 }
@@ -150,13 +226,176 @@ struct ActivityReportView: View {
         .buttonStyle(.plain)
     }
 
+    // MARK: - Route Map Card (with Scrubbing Sync)
+
+    private var routeMapCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Strecken-Karte")
+                    .font(.headline)
+                Spacer()
+                Picker("Farbe", selection: $mapColorMode) {
+                    ForEach(RouteColorMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 210)
+            }
+
+            ActivityReportMapView(
+                routePoints: decodedRoute,
+                maxHR: AppEngine.shared.estimatedMaxHR,
+                colorMode: mapColorMode,
+                rhythmPins: rhythmPins,
+                highlightedPoint: highlightedRoutePoint
+            )
+
+            if let hl = highlightedRoutePoint {
+                let paceStr = hl.speed > 0.35 ? formatPace(1000.0 / hl.speed) : "–"
+                let hrStr = hl.hr.map { "\($0) bpm" } ?? "–"
+                Text("Ausgewählter Punkt: \(AppFormatters.time(Date(timeIntervalSince1970: hl.t))) · \(paceStr) · \(hrStr) · Höhe \(Int(hl.alt.rounded())) m")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.indigo)
+            } else {
+                Text("Wische über das Höhen-/HF-Diagramm unten, um einen Punkt synchron auf der Karte zu verfolgen.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: - Strava & GPX Export Card
+
+    private var stravaAndGPXCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    uploadToStrava()
+                } label: {
+                    HStack {
+                        if isUploadingStrava {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: record.stravaUploadID != nil ? "checkmark.circle.fill" : "arrow.up.circle.fill")
+                        }
+                        Text(record.stravaUploadID != nil ? "Auf Strava hochgeladen" : "Zu Strava hochladen")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(record.stravaUploadID != nil ? .green : .orange)
+                .disabled(isUploadingStrava)
+
+                if let url = gpxExportURL {
+                    ShareLink(item: url) {
+                        Label("GPX", systemImage: "square.and.arrow.up")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.indigo)
+                }
+            }
+
+            if let msg = stravaStatusMessage {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(stravaStatusIsError ? .red : .green)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: - Stats Grid
+
     private var statsGrid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)], spacing: 10) {
+        let km = record.distanceMeters / 1000.0
+        let moveSec = record.movingSeconds > 0 ? record.movingSeconds : record.durationSeconds
+        let avgPaceSec: Double? = km >= 0.05 ? (moveSec / km) : nil
+        let avgSpeedKmh = moveSec > 0 ? (km / (moveSec / 3600.0)) : 0
+
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)], spacing: 10) {
+            if record.distanceMeters >= 50 {
+                statTile(
+                    title: "Distanz",
+                    value: String(format: "%.2f km", km).replacingOccurrences(of: ".", with: ","),
+                    icon: "figure.run",
+                    color: .orange
+                )
+                if record.activityType == .cycling {
+                    statTile(
+                        title: "Ø Tempo",
+                        value: String(format: "%.1f km/h", avgSpeedKmh).replacingOccurrences(of: ".", with: ","),
+                        icon: "speedometer",
+                        color: .blue
+                    )
+                } else {
+                    statTile(title: "Ø Pace", value: formatPace(avgPaceSec), icon: "speedometer", color: .blue)
+                }
+                statTile(
+                    title: "Höhenmeter",
+                    value: "+\(Int(record.elevationGainMeters.rounded())) / -\(Int(record.elevationLossMeters.rounded())) m",
+                    icon: "mountain.2.fill",
+                    color: .teal
+                )
+            }
             statTile(title: "Ø HF", value: AppFormatters.value(record.avgHR, decimals: 0, unit: "bpm"), icon: "heart.fill", color: .red)
             statTile(title: "Max HF", value: record.maxHR.map { "\($0) bpm" } ?? "–", icon: "arrow.up.heart.fill", color: .pink)
-            statTile(title: "Min HF", value: record.minHR.map { "\($0) bpm" } ?? "–", icon: "arrow.down.heart.fill", color: .blue)
             statTile(title: "Ø RMSSD", value: AppFormatters.value(record.avgRMSSD, decimals: 0, unit: "ms"), icon: "waveform.path.ecg", color: .green)
         }
+    }
+
+    // MARK: - Polar H10 Endurance Metrics
+
+    private var enduranceMetricsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Polar H10 Ausdauer-Kennzahlen")
+                .font(.headline)
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 10)], spacing: 10) {
+                if let drift = record.cardiacDriftPercent {
+                    statTile(
+                        title: "Cardiac Drift",
+                        value: String(format: "%.1f %%", drift).replacingOccurrences(of: ".", with: ","),
+                        icon: "chart.line.uptrend.xyaxis",
+                        color: drift < 5.0 ? .green : (drift < 9.0 ? .orange : .red)
+                    )
+                }
+                if let dfa = record.avgDFAAlpha1 {
+                    statTile(
+                        title: "Ø DFA-α1",
+                        value: String(format: "%.2f", dfa).replacingOccurrences(of: ".", with: ","),
+                        icon: "waveform",
+                        color: dfa >= 0.75 ? .green : (dfa >= 0.50 ? .orange : .red)
+                    )
+                }
+                if let hrr1 = record.hrr1MinDrop {
+                    let hrr2 = record.hrr2MinDrop.map { " / -\($0)" } ?? ""
+                    statTile(
+                        title: "HRR (1m / 2m)",
+                        value: "-\(hrr1)\(hrr2) bpm",
+                        icon: "arrow.down.heart.fill",
+                        color: hrr1 >= 25 ? .green : .orange
+                    )
+                }
+                if let trimp = record.trimpScore {
+                    statTile(
+                        title: "Belastung (TRIMP)",
+                        value: "\(Int(trimp.rounded()))",
+                        icon: "flame.fill",
+                        color: .orange
+                    )
+                }
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func statTile(title: String, value: String, icon: String, color: Color) -> some View {
@@ -169,8 +408,10 @@ struct ActivityReportView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
     }
+
+    // MARK: - Interactive HR Curve (with Map Scrubbing)
 
     private var hrCurveCard: some View {
         let points: [HRPoint] = decodedSamples.enumerated().map { idx, s in
@@ -189,13 +430,11 @@ struct ActivityReportView: View {
                     .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
             } else {
                 Chart(points) { pt in
-                    LineMark(
-                        x: .value("Zeit", pt.date),
-                        y: .value("HF (bpm)", pt.hr)
-                    )
-                    .foregroundStyle(.red)
-                    .lineStyle(StrokeStyle(lineWidth: 2))
+                    LineMark(x: .value("Zeit", pt.date), y: .value("HF (bpm)", pt.hr))
+                        .foregroundStyle(.red)
+                        .lineStyle(StrokeStyle(lineWidth: 2))
                 }
+                .chartXSelection(value: $scrubbedDate)
                 .chartYAxisLabel("bpm")
                 .frame(height: 160)
             }
@@ -203,6 +442,137 @@ struct ActivityReportView: View {
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
+
+    // MARK: - Elevation & Speed Curve (with Map Scrubbing)
+
+    private var elevationAndSpeedCard: some View {
+        let step = max(1, decodedRoute.count / 180)
+        let chartPts: [RouteChartPoint] = stride(from: 0, to: decodedRoute.count, by: step).enumerated().map { idx, rIdx in
+            let pt = decodedRoute[rIdx]
+            return RouteChartPoint(id: idx, date: Date(timeIntervalSince1970: pt.t), alt: pt.alt, speedKmh: pt.speed * 3.6)
+        }
+
+        return VStack(alignment: .leading, spacing: 14) {
+            Text("Höhenprofil & Tempo")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Höhe (m)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.teal)
+                Chart(chartPts) { pt in
+                    AreaMark(x: .value("Zeit", pt.date), y: .value("Höhe", pt.alt))
+                        .foregroundStyle(.teal.opacity(0.22))
+                    LineMark(x: .value("Zeit", pt.date), y: .value("Höhe", pt.alt))
+                        .foregroundStyle(.teal)
+                        .lineStyle(StrokeStyle(lineWidth: 2))
+                }
+                .chartXSelection(value: $scrubbedDate)
+                .frame(height: 110)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Geschwindigkeit (km/h)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.blue)
+                Chart(chartPts) { pt in
+                    LineMark(x: .value("Zeit", pt.date), y: .value("km/h", pt.speedKmh))
+                        .foregroundStyle(.blue)
+                        .lineStyle(StrokeStyle(lineWidth: 1.8))
+                }
+                .chartXSelection(value: $scrubbedDate)
+                .frame(height: 100)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: - Splits, Best Efforts & Laps
+
+    private var splitsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Kilometer-Splits")
+                .font(.headline)
+
+            HStack {
+                Text("km").frame(width: 30, alignment: .leading)
+                Text("Pace").frame(maxWidth: .infinity, alignment: .leading)
+                Text("GAP").frame(maxWidth: .infinity, alignment: .leading)
+                Text("Ø HF").frame(width: 55, alignment: .trailing)
+                Text("+m").frame(width: 42, alignment: .trailing)
+            }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+
+            Divider()
+
+            ForEach(splits) { sp in
+                HStack {
+                    Text("\(sp.kmIndex)").frame(width: 30, alignment: .leading)
+                    Text(formatPace(sp.paceSecondsPerKm)).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(formatPace(sp.gapSecondsPerKm)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(sp.avgHR.map { "\(Int($0.rounded()))" } ?? "–").foregroundStyle(.red).frame(width: 55, alignment: .trailing)
+                    Text("+\(Int(sp.elevationGain.rounded()))").foregroundStyle(.teal).frame(width: 42, alignment: .trailing)
+                }
+                .font(.caption.monospacedDigit())
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var bestEffortsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Schnellste Abschnitte (Best Efforts)", systemImage: "trophy.fill")
+                .font(.headline)
+                .foregroundStyle(.orange)
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 10)], spacing: 10) {
+                ForEach(bestEfforts) { eff in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(eff.label)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                        Text(AppFormatters.timer(seconds: eff.durationSeconds))
+                            .font(.headline.monospacedDigit())
+                        Text(formatPace(eff.paceSecondsPerKm))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var lapsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Manuelle Runden (Laps)")
+                .font(.headline)
+            ForEach(decodedLaps) { lap in
+                HStack {
+                    Text("Runde \(lap.index)")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                    Text(String(format: "%.2f km", lap.distanceMeters / 1000.0).replacingOccurrences(of: ".", with: ","))
+                    Text(AppFormatters.timer(seconds: max(0, lap.end - lap.start)))
+                    if let hr = lap.avgHR {
+                        Text("\(Int(hr.rounded())) bpm").foregroundStyle(.red)
+                    }
+                }
+                .font(.caption.monospacedDigit())
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: - Zones, RPE & Shoe, Rhythm
 
     private var zonesCard: some View {
         let total = max(1.0, HeartRateZone.allCases.reduce(0.0) { $0 + record.seconds(in: $1) })
@@ -227,6 +597,53 @@ struct ActivityReportView: View {
                         }
                         ProgressView(value: secs, total: total)
                             .tint(zone.color)
+                    }
+                }
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var rpeAndShoeCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Belastungsgefühl (RPE) & Schuh")
+                .font(.headline)
+
+            HStack(spacing: 6) {
+                ForEach(1...10, id: \.self) { val in
+                    let sel = rpeRating == val
+                    Button {
+                        rpeRating = sel ? nil : val
+                        record.rpeRating = rpeRating
+                        try? modelContext.save()
+                    } label: {
+                        Text("\(val)")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(sel ? Color.orange : Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 7))
+                            .foregroundStyle(sel ? .white : .primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if !shoes.isEmpty {
+                HStack {
+                    Text("Laufschuh")
+                        .font(.subheadline)
+                    Spacer()
+                    Picker("Laufschuh", selection: $selectedShoeName) {
+                        Text("Keiner").tag("")
+                        ForEach(shoes) { shoe in
+                            Text(shoe.name).tag(shoe.name)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .onChange(of: selectedShoeName) { _, newVal in
+                        record.shoeName = newVal.isEmpty ? nil : newVal
+                        try? modelContext.save()
                     }
                 }
             }
@@ -269,6 +686,65 @@ struct ActivityReportView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: - Helpers
+
+    private func formatPace(_ secPerKm: Double?) -> String {
+        guard let s = secPerKm, s.isFinite, s > 60 && s < 2400 else { return "–" }
+        let m = Int(s) / 60
+        let sec = Int(s) % 60
+        return String(format: "%d:%02d /km", m, sec)
+    }
+
+    private func loadRhythmPins() {
+        guard !decodedRoute.isEmpty else { return }
+        let sid: UUID? = record.id
+        let desc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == sid })
+        let events = (try? modelContext.fetch(desc)) ?? []
+        var pins: [(id: UUID, label: String, color: Color, coord: CLLocationCoordinate2D)] = []
+        for ev in events {
+            let ts = ev.start.timeIntervalSince1970
+            if let closest = decodedRoute.min(by: { abs($0.t - ts) < abs($1.t - ts) }), abs(closest.t - ts) <= 30.0 {
+                pins.append((
+                    id: ev.id,
+                    label: ev.type?.displayName ?? "Event",
+                    color: ev.type?.color ?? .orange,
+                    coord: CLLocationCoordinate2D(latitude: closest.lat, longitude: closest.lon)
+                ))
+            }
+        }
+        rhythmPins = pins
+    }
+
+    private func prepareGPXExportFile() {
+        guard !decodedRoute.isEmpty else { return }
+        let gpx = WorkoutAnalytics.generateGPX(
+            name: "\(record.activityType.displayName) \(AppFormatters.nightRowDate(record.startDate))",
+            activityType: record.activityType,
+            startDate: record.startDate,
+            points: decodedRoute
+        )
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("H10_\(record.id.uuidString.prefix(8)).gpx")
+        if (try? gpx.write(to: url, atomically: true, encoding: .utf8)) != nil {
+            gpxExportURL = url
+        }
+    }
+
+    private func uploadToStrava() {
+        isUploadingStrava = true
+        stravaStatusMessage = nil
+        Task {
+            do {
+                _ = try await AppEngine.shared.uploadActivityToStrava(record)
+                stravaStatusIsError = false
+                stravaStatusMessage = "Erfolgreich zu Strava hochgeladen!"
+            } catch {
+                stravaStatusIsError = true
+                stravaStatusMessage = error.localizedDescription
+            }
+            isUploadingStrava = false
+        }
     }
 }
 

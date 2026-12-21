@@ -161,13 +161,32 @@ final class ActivitySessionRecord {
     var zone5Seconds: Double
     /// Whether 130 Hz ECG streaming was enabled during this activity (false = 1 Hz HR/RR power-saving mode).
     var highFrequencyECG: Bool = true
+    /// Whether GPS outdoor tracking was enabled during this activity.
+    var gpsEnabled: Bool = false
+    var distanceMeters: Double = 0
+    var movingSeconds: Double = 0
+    var elevationGainMeters: Double = 0
+    var elevationLossMeters: Double = 0
+    var cardiacDriftPercent: Double?
+    var hrr1MinDrop: Int?
+    var hrr2MinDrop: Int?
+    var avgDFAAlpha1: Double?
+    var trimpScore: Double?
+    var rpeRating: Int?
+    var shoeName: String?
+    var notes: String?
+    var stravaUploadID: String?
     /// JSON-encoded `[ActivityHRSample]` (sampled ~every 2–5 s for report chart).
     @Attribute(.externalStorage) var hrSamplesData: Data?
+    /// LZFSE-compressed `[RoutePoint]` (`WorkoutRouteCodec`).
+    @Attribute(.externalStorage) var routeData: Data?
+    /// JSON-encoded `[ActivityLap]`.
+    @Attribute(.externalStorage) var lapsData: Data?
     /// Persisted Gemini AI analysis text & timestamp.
     var savedAIAnalysis: String?
     var savedAIAnalysisDate: Date?
 
-    init(id: UUID = UUID(), activityType: ActivityType, startDate: Date, highFrequencyECG: Bool = true) {
+    init(id: UUID = UUID(), activityType: ActivityType, startDate: Date, highFrequencyECG: Bool = true, gpsEnabled: Bool = false) {
         self.id = id
         self.activityTypeRaw = activityType.rawValue
         self.startDate = startDate
@@ -185,6 +204,22 @@ final class ActivitySessionRecord {
         self.zone4Seconds = 0
         self.zone5Seconds = 0
         self.highFrequencyECG = highFrequencyECG
+        self.gpsEnabled = gpsEnabled
+        self.distanceMeters = 0
+        self.movingSeconds = 0
+        self.elevationGainMeters = 0
+        self.elevationLossMeters = 0
+        self.cardiacDriftPercent = nil
+        self.hrr1MinDrop = nil
+        self.hrr2MinDrop = nil
+        self.avgDFAAlpha1 = nil
+        self.trimpScore = nil
+        self.rpeRating = nil
+        self.shoeName = nil
+        self.notes = nil
+        self.stravaUploadID = nil
+        self.routeData = nil
+        self.lapsData = nil
         self.savedAIAnalysis = nil
         self.savedAIAnalysisDate = nil
     }
@@ -196,6 +231,16 @@ final class ActivitySessionRecord {
     var hrSamples: [ActivityHRSample] {
         get { hrSamplesData.flatMap { try? jsonDecoder.decode([ActivityHRSample].self, from: $0) } ?? [] }
         set { hrSamplesData = try? jsonEncoder.encode(newValue) }
+    }
+
+    var routePoints: [RoutePoint] {
+        get { routeData.map { WorkoutRouteCodec.decode($0) } ?? [] }
+        set { routeData = WorkoutRouteCodec.encode(newValue) }
+    }
+
+    var laps: [ActivityLap] {
+        get { lapsData.flatMap { try? jsonDecoder.decode([ActivityLap].self, from: $0) } ?? [] }
+        set { lapsData = try? jsonEncoder.encode(newValue) }
     }
 
     func seconds(in zone: HeartRateZone) -> Double {
@@ -221,5 +266,22 @@ final class LiveSessionRecord {
         self.startDate = startDate
         self.endDate = nil
         self.deviceName = deviceName
+    }
+}
+
+@Model
+final class ShoeRecord {
+    @Attribute(.unique) var id: UUID
+    var name: String
+    var maxKm: Double
+    var initialKm: Double
+    var isDefault: Bool
+
+    init(id: UUID = UUID(), name: String, maxKm: Double = 700.0, initialKm: Double = 0.0, isDefault: Bool = false) {
+        self.id = id
+        self.name = name
+        self.maxKm = maxKm
+        self.initialKm = initialKm
+        self.isDefault = isDefault
     }
 }

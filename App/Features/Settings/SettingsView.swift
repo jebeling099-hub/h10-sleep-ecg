@@ -1,10 +1,29 @@
 import SwiftUI
+import SwiftData
 import H10Analysis
 
 struct SettingsView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \ShoeRecord.name) private var shoes: [ShoeRecord]
+    @Query private var allActivities: [ActivitySessionRecord]
+
     @Bindable private var engine = AppEngine.shared
     @State private var showForgetAlert = false
     @State private var showPowerSheet = false
+
+    // Strava API Settings (Keychain-backed)
+    @State private var stravaClientIDInput: String = StravaAPIClient.shared.clientID ?? ""
+    @State private var stravaSecretInput: String = ""
+    @State private var isStravaConnected: Bool = StravaAPIClient.shared.isConnected
+    @State private var stravaAthlete: String? = StravaAPIClient.shared.athleteName
+    @State private var stravaAutoUpload: Bool = StravaAPIClient.shared.autoUploadEnabled
+    @State private var isConnectingStrava: Bool = false
+    @State private var stravaStatusMsg: String?
+    @State private var stravaStatusIsError: Bool = false
+
+    // Running Shoe Manager
+    @State private var newShoeName: String = ""
+    @State private var newShoeMaxKm: Int = 700
 
     // Gemini API Settings (Keychain-backed)
     @State private var geminiKeyInput: String = ""
@@ -41,6 +60,8 @@ struct SettingsView: View {
             Form {
                 deviceSection
                 aiSection
+                stravaSection
+                shoesSection
                 profileSection
                 strictnessSection
                 thresholdsSection
@@ -52,6 +73,9 @@ struct SettingsView: View {
                 hasGeminiKey = KeychainHelper.hasGeminiAPIKey
                 availableGeminiModels = GeminiModelStore.availableModels
                 selectedGeminiModelID = GeminiModelStore.selectedModelID
+                isStravaConnected = StravaAPIClient.shared.isConnected
+                stravaAthlete = StravaAPIClient.shared.athleteName
+                stravaAutoUpload = StravaAPIClient.shared.autoUploadEnabled
             }
             .navigationTitle("Einstellungen")
             .sheet(isPresented: $showPowerSheet) {
@@ -324,6 +348,162 @@ struct SettingsView: View {
                 geminiStatusMessage = error.localizedDescription
             }
             isTestingGemini = false
+        }
+    }
+
+    // MARK: - Strava Integration Section
+
+    private var stravaSection: some View {
+        Section {
+            HStack {
+                Text("Status")
+                Spacer()
+                if isStravaConnected {
+                    Label(stravaAthlete ?? "Verbunden", systemImage: "checkmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.green)
+                } else {
+                    Text("Nicht verbunden")
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            TextField("Strava Client ID", text: $stravaClientIDInput)
+                .keyboardType(.numberPad)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
+            SecureField(StravaAPIClient.shared.isConfigured ? "Neues Client Secret eingeben…" : "Strava Client Secret", text: $stravaSecretInput)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
+            Button("Zugangsdaten in Keychain speichern") {
+                let secret = stravaSecretInput.isEmpty ? (StravaAPIClient.shared.clientSecret ?? "") : stravaSecretInput
+                StravaAPIClient.shared.saveCredentials(clientID: stravaClientIDInput, clientSecret: secret)
+                stravaSecretInput = ""
+                stravaStatusIsError = false
+                stravaStatusMsg = "Strava-Zugangsdaten sicher in der Keychain gespeichert."
+            }
+            .disabled(stravaClientIDInput.trimmingCharacters(in: .whitespaces).isEmpty)
+
+            if StravaAPIClient.shared.isConfigured {
+                if !isStravaConnected {
+                    Button {
+                        connectStrava()
+                    } label: {
+                        HStack {
+                            Label("Mit Strava verbinden", systemImage: "arrow.up.right.circle.fill")
+                            Spacer()
+                            if isConnectingStrava { ProgressView() }
+                        }
+                    }
+                    .disabled(isConnectingStrava)
+                } else {
+                    Toggle("Outdoor-Läufe automatisch hochladen", isOn: $stravaAutoUpload)
+                        .onChange(of: stravaAutoUpload) { _, val in
+                            StravaAPIClient.shared.autoUploadEnabled = val
+                        }
+
+                    Button("Strava trennen", role: .destructive) {
+                        StravaAPIClient.shared.disconnect()
+                        isStravaConnected = false
+                        stravaAthlete = nil
+                        stravaStatusIsError = false
+                        stravaStatusMsg = "Strava-Verbindung getrennt."
+                    }
+                }
+            }
+
+            if let msg = stravaStatusMsg {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(stravaStatusIsError ? .red : .green)
+            }
+
+            Link(destination: URL(string: "https://www.strava.com/settings/api")!) {
+                Label("Kostenlose Strava API-App einrichten", systemImage: "arrow.up.right.square")
+            }
+        } header: {
+            Text("Strava-Upload (API v3)")
+        } footer: {
+            Text("Trage in Strava als „Authorization Callback Domain“ einfach „strava-callback“ ein. Alle Schlüssel bleiben ausschließlich lokal in der iOS Keychain.")
+        }
+    }
+
+    private func connectStrava() {
+        isConnectingStrava = true
+        stravaStatusMsg = nil
+        Task {
+            do {
+                try await StravaAPIClient.shared.connect()
+                isStravaConnected = StravaAPIClient.shared.isConnected
+                stravaAthlete = StravaAPIClient.shared.athleteName
+                stravaStatusIsError = false
+                stravaStatusMsg = "Erfolgreich mit Strava verbunden."
+            } catch {
+                stravaStatusIsError = true
+                stravaStatusMsg = error.localizedDescription
+            }
+            isConnectingStrava = false
+        }
+    }
+
+    // MARK: - Running Shoes Section
+
+    private var shoesSection: some View {
+        Section {
+            ForEach(shoes) { shoe in
+                let loggedKm = allActivities
+                    .filter { $0.shoeName == shoe.name }
+                    .reduce(0.0) { $0 + ($1.distanceMeters / 1000.0) } + shoe.initialKm
+                let pct = min(1.0, loggedKm / max(1.0, shoe.maxKm))
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(shoe.name)
+                            .font(.subheadline.weight(.semibold))
+                        if shoe.isDefault {
+                            Text("Standard")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.16), in: Capsule())
+                                .foregroundStyle(.orange)
+                        }
+                        Spacer()
+                        Text(String(format: "%.0f / %.0f km", loggedKm, shoe.maxKm))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(pct >= 0.9 ? .red : .secondary)
+                    }
+                    ProgressView(value: pct, total: 1.0)
+                        .tint(pct >= 0.9 ? .red : .orange)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    for s in shoes { s.isDefault = (s.id == shoe.id) }
+                    try? modelContext.save()
+                }
+            }
+            .onDelete { offsets in
+                for idx in offsets { modelContext.delete(shoes[idx]) }
+                try? modelContext.save()
+            }
+
+            HStack {
+                TextField("Neuer Laufschuh (z. B. Pegasus 41)", text: $newShoeName)
+                Button("Hinzufügen") {
+                    let trimmed = newShoeName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    let shoe = ShoeRecord(name: trimmed, maxKm: Double(newShoeMaxKm), isDefault: shoes.isEmpty)
+                    modelContext.insert(shoe)
+                    try? modelContext.save()
+                    newShoeName = ""
+                }
+                .disabled(newShoeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        } header: {
+            Text("Laufschuhe (Kilometer-Tracker)")
+        } footer: {
+            Text("Tippe auf einen Schuh, um ihn als Standard für neue Läufe zu setzen.")
         }
     }
 

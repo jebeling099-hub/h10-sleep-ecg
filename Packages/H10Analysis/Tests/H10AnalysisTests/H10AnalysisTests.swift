@@ -1312,4 +1312,83 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertGreaterThan(fresh.score, fatigued.score)
         XCTAssertEqual(fresh.factors.count, 4)
     }
+
+    // MARK: - WorkoutAnalytics (DFA-alpha1, GAP, Cardiac Drift, Splits, GPX) Tests
+
+    func testWorkoutAnalyticsDFAAlpha1CorrelatedVsNoiseAndArtifactGate() {
+        // 1. Strongly correlated smooth respiratory wave -> alpha1 > 0.85
+        var correlated: [Double] = []
+        for i in 0..<180 {
+            let slow = 30.0 * sin(2.0 * .pi * Double(i) / 40.0)
+            correlated.append(750.0 + slow)
+        }
+        let a1Corr = WorkoutAnalytics.computeDFAAlpha1(rrMs: correlated)
+        XCTAssertNotNil(a1Corr)
+        if let val = a1Corr {
+            XCTAssertGreaterThan(val, 0.85, "Smoothly correlated RR series should yield high DFA-alpha1")
+        }
+
+        // 2. Uncorrelated pseudo-random white noise -> alpha1 near 0.50 (0.30...0.72)
+        var rng: UInt64 = 42
+        var white: [Double] = []
+        for _ in 0..<200 {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            let u = (Double(rng >> 33) / Double(UInt32.max >> 1)) - 1.0
+            white.append(600.0 + 18.0 * u)
+        }
+        let a1White = WorkoutAnalytics.computeDFAAlpha1(rrMs: white)
+        XCTAssertNotNil(a1White)
+        if let val = a1White {
+            XCTAssertLessThan(val, 0.75, "Uncorrelated RR series should yield lower DFA-alpha1 near 0.5")
+        }
+
+        // 3. > 5% artifacts -> must return nil
+        var corrupted = correlated
+        for i in stride(from: 0, to: 180, by: 10) { corrupted[i] = 1900.0 }
+        XCTAssertNil(WorkoutAnalytics.computeDFAAlpha1(rrMs: corrupted), "DFA-alpha1 must return nil when artifact fraction > 5%")
+    }
+
+    func testWorkoutAnalyticsSplitsDriftGAPBestEffortsAndGPXRoundTrip() {
+        // Simulate a 2.2 km run straight north at 3.33 m/s (5:00/km) with cardiac drift in 2nd half
+        let startT: Timestamp = 1_700_000_000.0
+        let metersPerDegLat = 111_132.0
+        var pts: [RoutePoint] = []
+        let totalSteps = 220 // 10 m per step = 2200 m, 3 s per step = 660 s
+        for i in 0...totalSteps {
+            let dist = Double(i) * 10.0
+            let t = startT + Double(i) * 3.0
+            let lat = 52.5200 + (dist / metersPerDegLat)
+            let alt = 40.0 + (dist / 100.0) * 1.0 // gentle +1% grade (+22 m total)
+            let hr = i < (totalSteps / 2) ? 148 : 162 // clear positive cardiac drift
+            pts.append(RoutePoint(t: t, lat: lat, lon: 13.4050, alt: alt, speed: 3.33, hr: hr))
+        }
+
+        // GAP uphill must be faster (smaller sec/km) than raw pace
+        let gapUphill = WorkoutAnalytics.gradeAdjustedPace(paceSecondsPerKm: 330.0, grade: 0.08)
+        XCTAssertLessThan(gapUphill, 300.0)
+
+        // Cardiac drift must be positive (~8-9%)
+        let drift = WorkoutAnalytics.computeCardiacDriftPercent(points: pts)
+        XCTAssertNotNil(drift)
+        XCTAssertGreaterThan(drift ?? 0, 5.0)
+
+        // Splits: 2 full km splits
+        let splits = WorkoutAnalytics.computeKilometerSplits(points: pts)
+        XCTAssertEqual(splits.count, 2)
+        XCTAssertEqual(splits[0].paceSecondsPerKm, 300.0, accuracy: 15.0)
+
+        // Best efforts: at least 1 km
+        let efforts = WorkoutAnalytics.computeBestEfforts(points: pts)
+        XCTAssertTrue(efforts.contains(where: { $0.label == "1 km" }))
+
+        // GPX export + parse round-trip & codec round-trip
+        let gpx = WorkoutAnalytics.generateGPX(name: "Testlauf", activityType: .running, startDate: Date(timeIntervalSince1970: startT), points: pts)
+        XCTAssertTrue(gpx.contains("<gpxtpx:hr>148</gpxtpx:hr>"))
+        let parsed = WorkoutAnalytics.parseGPXRoute(from: Data(gpx.utf8))
+        XCTAssertEqual(parsed.count, pts.count)
+
+        let encoded = WorkoutRouteCodec.encode(pts)
+        XCTAssertNotNil(encoded)
+        XCTAssertEqual(WorkoutRouteCodec.decode(encoded!).count, pts.count)
+    }
 }
