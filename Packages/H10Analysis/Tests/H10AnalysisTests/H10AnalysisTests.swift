@@ -1847,7 +1847,7 @@ final class H10AnalysisTests: XCTestCase {
             restingHR: .nan, avgRMSSD: .infinity, avgRespirationRate: nil,
             vesCount: 0, svesCount: 0, score: 70, scoreComponents: []
         )
-        let insights = SleepInsightsGenerator.generate(result: badResult, recordingStart: t0, history: [], userAge: 32)
+        let insights = SleepInsightsGenerator.generate(recordingStart: t0, result: badResult, epochs: [], history: [])
         XCTAssertGreaterThanOrEqual(insights.strengths.count + insights.improvements.count, 0)
 
         // 3. SmartAlarmEvaluator must NOT trigger lightSleepTransition at >=75% window on no-contact epoch
