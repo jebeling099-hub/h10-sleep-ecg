@@ -574,7 +574,6 @@ struct AICoachHubView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.indigo)
-                .disabled(isLoading)
                 .disabled(inlineAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .ipadReadableContainer(maxWidth: 640)
@@ -1140,7 +1139,6 @@ private struct AIDataPickerSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.indigo)
-                .disabled(isLoading)
                 .padding()
                 .background(.ultraThinMaterial)
             }
