@@ -18,6 +18,7 @@ struct SleepReportView: View {
     @State private var showDeleteConfirmation = false
     @State private var isDeleting = false
     @State private var cachedTitle: String = "Schlafbericht"
+    @State private var selectedSleepDate: Date?
 
     private struct HypnoPoint: Identifiable {
         let id: Int
@@ -561,29 +562,71 @@ struct SleepReportView: View {
                 stage: stage
             )
         }
+        let selectedPt: HypnoPoint? = selectedSleepDate.flatMap { target in
+            points.min(by: { abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target)) })
+        }
 
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Hypnogramm")
-                .font(.headline)
+            HStack {
+                Text("Hypnogramm")
+                    .font(.headline)
+                Spacer()
+                if let pt = selectedPt {
+                    Text("\(AppFormatters.time(pt.date)) Uhr · \(pt.stage.displayName)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(pt.stage.color.opacity(0.18), in: Capsule())
+                        .foregroundStyle(pt.stage.color)
+                } else {
+                    Text("Tippen & ziehen für Details")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             if points.count < 2 {
                 Text("Nicht genügend Epochen für ein Hypnogramm.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                Chart(points) { pt in
-                    LineMark(
-                        x: .value("Zeit", pt.date),
-                        y: .value("Phase", pt.level)
-                    )
-                    .interpolationMethod(.stepEnd)
-                    .foregroundStyle(.indigo)
-                    .lineStyle(StrokeStyle(lineWidth: 2))
+                Chart {
+                    ForEach(points) { pt in
+                        LineMark(
+                            x: .value("Zeit", pt.date),
+                            y: .value("Phase", pt.level)
+                        )
+                        .interpolationMethod(.stepEnd)
+                        .foregroundStyle(.indigo)
+                        .lineStyle(StrokeStyle(lineWidth: 2))
+                    }
+                    if let sel = selectedPt {
+                        RuleMark(x: .value("Auswahl", sel.date))
+                            .foregroundStyle(.secondary.opacity(0.6))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        PointMark(x: .value("Auswahl", sel.date), y: .value("Phase", sel.level))
+                            .foregroundStyle(sel.stage.color)
+                            .symbolSize(55)
+                    }
+                }
+                .chartXSelection(value: $selectedSleepDate)
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 6)) { value in
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel {
+                            if let d = value.as(Date.self) {
+                                Text(AppFormatters.time(d))
+                                    .font(.caption2.monospacedDigit())
+                            }
+                        }
+                    }
                 }
                 .chartYScale(domain: 0...3)
                 .chartYAxis {
                     AxisMarks(values: [0, 1, 2, 3]) { value in
                         AxisGridLine()
+                        AxisTick()
                         AxisValueLabel {
                             if let intVal = value.as(Int.self) {
                                 Text(SleepStage.fromChartLevel(intVal).displayName)
@@ -592,7 +635,7 @@ struct SleepReportView: View {
                         }
                     }
                 }
-                .frame(height: 170)
+                .frame(height: 175)
             }
         }
         .appCard()
@@ -626,9 +669,33 @@ struct SleepReportView: View {
     }
 
     private func metricChart(title: String, unit: String, color: Color, points: [EpochMetricPoint]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
+        let vals = points.map(\.value).filter(\.isFinite)
+        let rawMin = vals.min() ?? 0
+        let rawMax = vals.max() ?? 100
+        let pad = max(unit == "/min" ? 1.5 : 3.0, (rawMax - rawMin) * 0.12)
+        let minDomain = max(0, (rawMin - pad).rounded(.down))
+        let maxDomain = max(minDomain + 4.0, (rawMax + pad).rounded(.up))
+        let selectedPt: EpochMetricPoint? = selectedSleepDate.flatMap { target in
+            points.min(by: { abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target)) })
+        }
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if let pt = selectedPt {
+                    let valStr = unit == "/min"
+                        ? String(format: "%.1f", pt.value).replacingOccurrences(of: ".", with: ",")
+                        : "\(Int(pt.value.rounded()))"
+                    Text("\(AppFormatters.time(pt.date)) Uhr · \(valStr) \(unit)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(color.opacity(0.16), in: Capsule())
+                        .foregroundStyle(color)
+                }
+            }
 
             if points.count < 2 {
                 Text("Keine Verlaufsdaten verfügbar.")
@@ -637,16 +704,52 @@ struct SleepReportView: View {
                     .frame(maxWidth: .infinity, minHeight: 70)
                     .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
             } else {
-                Chart(points) { pt in
-                    LineMark(
-                        x: .value("Zeit", pt.date),
-                        y: .value(unit, pt.value)
-                    )
-                    .foregroundStyle(color)
-                    .lineStyle(StrokeStyle(lineWidth: 1.8))
+                Chart {
+                    ForEach(points) { pt in
+                        LineMark(
+                            x: .value("Zeit", pt.date),
+                            y: .value(unit, pt.value)
+                        )
+                        .foregroundStyle(color)
+                        .lineStyle(StrokeStyle(lineWidth: 1.8))
+                    }
+                    if let sel = selectedPt {
+                        RuleMark(x: .value("Auswahl", sel.date))
+                            .foregroundStyle(.secondary.opacity(0.6))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        PointMark(x: .value("Auswahl", sel.date), y: .value(unit, sel.value))
+                            .foregroundStyle(color)
+                            .symbolSize(50)
+                    }
                 }
-                .chartYAxisLabel(unit)
-                .frame(height: 120)
+                .chartYScale(domain: minDomain...maxDomain)
+                .chartXSelection(value: $selectedSleepDate)
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 6)) { value in
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel {
+                            if let d = value.as(Date.self) {
+                                Text(AppFormatters.time(d))
+                                    .font(.caption2.monospacedDigit())
+                            }
+                        }
+                    }
+                }
+                .chartYAxis {
+                    AxisMarks(values: .automatic(desiredCount: 5)) { value in
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel {
+                            if let v = value.as(Double.self) {
+                                Text("\(Int(v.rounded()))")
+                                    .font(.caption2.monospacedDigit())
+                            }
+                        }
+                    }
+                }
+                .frame(height: 135)
+                .clipped()
             }
         }
     }

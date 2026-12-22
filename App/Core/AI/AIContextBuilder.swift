@@ -169,7 +169,7 @@ enum AIContextBuilder {
             title: "KI-Coach",
             subtitle: "Gesamt-Überblick (Fitness & Schlaf)",
             dataSummary: holistic,
-            initialPrompt: "Gib mir eine kompakte Gesamteinordnung meines aktuellen Fitness- und Erholungszustands auf Basis meiner letzten Trainings, Schlafdaten und meines Profils: 1) Aktuelle Belastung vs. Erholung, 2) Auffälligkeiten im Schlaf/HRV-Trend, 3) Konkrete Empfehlung für heute und die nächsten Tage.",
+            initialPrompt: "Wie schätzt du meinen aktuellen Fitness- und Erholungsstand auf Basis meiner letzten Trainings und Schlafnächte ein? Worauf sollte ich heute und die nächsten Tage achten?",
             quickQuestions: [
                 "Wie intensiv sollte ich heute trainieren?",
                 "Passt meine Trainingsbelastung zu meinem Schlaf?",
@@ -233,11 +233,42 @@ enum AIContextBuilder {
             lines.append("Kontext-Tags: \(tagNames)")
         }
 
-        // 15-minute downsampled overnight trajectory (up to ~36 rows)
+        // Detailed 5-minute overnight trajectory (automatically widens to 10 min for > 10 h nights)
         if !epochs.isEmpty && epochs.count == result.stages.count {
+            let epDur = max(1.0, epochs[0].duration)
+            let totalHours = (Double(epochs.count) * epDur) / 3600.0
+            let blockSeconds: Double = totalHours > 9.5 ? 600.0 : 300.0
+            let blockMinutes = Int((blockSeconds / 60.0).rounded())
+            let bucketSize = max(1, Int(round(blockSeconds / epDur)))
+
+            // Key exact timestamps (HR min/max, RMSSD min/max)
+            let validHREpochs = epochs.compactMap { ep -> (Date, Double)? in
+                guard let hr = ep.meanHR, hr.isFinite else { return nil }
+                return (Date(timeIntervalSince1970: ep.start), hr)
+            }
+            if let minHRPt = validHREpochs.min(by: { $0.1 < $1.1 }),
+               let maxHRPt = validHREpochs.max(by: { $0.1 < $1.1 }) {
+                lines.append(String(
+                    format: "Extremwerte HF: Tiefstwert %.0f bpm um %@ Uhr | Höchstwert %.0f bpm um %@ Uhr",
+                    minHRPt.1, timeFormatter.string(from: minHRPt.0),
+                    maxHRPt.1, timeFormatter.string(from: maxHRPt.0)
+                ))
+            }
+            let validRMSSDEpochs = epochs.compactMap { ep -> (Date, Double)? in
+                guard let r = ep.rmssd, r.isFinite, r > 0, r <= 180.0 else { return nil }
+                return (Date(timeIntervalSince1970: ep.start), r)
+            }
+            if let minRPt = validRMSSDEpochs.min(by: { $0.1 < $1.1 }),
+               let maxRPt = validRMSSDEpochs.max(by: { $0.1 < $1.1 }) {
+                lines.append(String(
+                    format: "Extremwerte RMSSD: Minimum %.0f ms um %@ Uhr | Maximum %.0f ms um %@ Uhr",
+                    minRPt.1, timeFormatter.string(from: minRPt.0),
+                    maxRPt.1, timeFormatter.string(from: maxRPt.0)
+                ))
+            }
+
             lines.append("")
-            lines.append("Verlauf in 15-Minuten-Blöcken (Zeit | Phase | HF bpm | RMSSD ms | Atmung /min | Quelle):")
-            let bucketSize = max(1, Int(round(900.0 / max(1.0, epochs[0].duration))))
+            lines.append("Detaillierter Verlauf in \(blockMinutes)-Minuten-Blöcken (Zeit | Phase | HF Ø (min–max) | RMSSD ms | Atmung /min | Bew. mg | Artefakt% | Quelle):")
             var idx = 0
             while idx < epochs.count {
                 let end = min(epochs.count, idx + bucketSize)
@@ -248,18 +279,30 @@ enum AIContextBuilder {
                 for st in stageSlice { stageCounts[st, default: 0] += 1 }
                 let domStage = stageCounts.max(by: { $0.value < $1.value })?.key ?? .light
 
-                let hrs = slice.compactMap(\.meanHR)
-                let rmssds = slice.compactMap(\.rmssd).filter { $0 > 0 && $0 <= 180 }
-                let resps = slice.compactMap(\.respirationRate)
+                let hrs = slice.compactMap(\.meanHR).filter(\.isFinite)
+                let rmssds = slice.compactMap(\.rmssd).filter { $0.isFinite && $0 > 0 && $0 <= 180 }
+                let resps = slice.compactMap(\.respirationRate).filter(\.isFinite)
+                let acts = slice.compactMap(\.activity).filter(\.isFinite)
+                let artAvg = slice.reduce(0.0) { $0 + $1.artifactFraction } / Double(max(1, slice.count))
                 let hasBackup = slice.contains { $0.source == .backupRR }
 
                 let tStr = timeFormatter.string(from: Date(timeIntervalSince1970: epochs[idx].start))
-                let hrStr = hrs.isEmpty ? "–" : String(format: "%.0f", hrs.reduce(0, +) / Double(hrs.count))
+                let hrStr: String
+                if hrs.isEmpty {
+                    hrStr = "–"
+                } else {
+                    let avg = hrs.reduce(0, +) / Double(hrs.count)
+                    let lo = hrs.min() ?? avg
+                    let hi = hrs.max() ?? avg
+                    hrStr = String(format: "%.0f(%.0f-%.0f)", avg, lo, hi)
+                }
                 let rmssdStr = rmssds.isEmpty ? "–" : String(format: "%.0f", rmssds.reduce(0, +) / Double(rmssds.count))
                 let respStr = resps.isEmpty ? "–" : String(format: "%.1f", resps.reduce(0, +) / Double(resps.count))
+                let actStr = acts.isEmpty ? "–" : String(format: "%.0f", acts.reduce(0, +) / Double(acts.count))
+                let artStr = String(format: "%.0f%%", artAvg * 100.0)
                 let srcStr = hasBackup ? "Backup" : "Live"
 
-                lines.append("\(tStr) | \(domStage.displayName) | \(hrStr) | \(rmssdStr) | \(respStr) | \(srcStr)")
+                lines.append("\(tStr) | \(domStage.displayName) | \(hrStr) | \(rmssdStr) | \(respStr) | \(actStr) | \(artStr) | \(srcStr)")
                 idx = end
             }
         }
@@ -292,7 +335,7 @@ enum AIContextBuilder {
             title: "KI-Schlafanalyse",
             subtitle: AppFormatters.nightRowDate(record.startDate),
             dataSummary: lines.joined(separator: "\n"),
-            initialPrompt: "Analysiere diese Nacht strukturiert: 1) Gesamteindruck & Score, 2) Physiologische Erholung (Pulsverlauf, HRV, Atmung), 3) Plausibilität der Schlafphasen & eventuelle Messartefakte, 4) 2–3 konkrete, alltagstaugliche Empfehlungen.",
+            initialPrompt: "Wie bewertest du diese Nacht insgesamt? Schau dir auch den Verlauf von Puls, HRV und Schlafphasen genau an und sag mir ehrlich, ob die Daten plausibel wirken.",
             quickQuestions: [
                 "Gibt es Hinweise auf Messartefakte?",
                 "Wie war mein erster Tiefschlafzyklus?",
@@ -352,7 +395,7 @@ enum AIContextBuilder {
             title: "KI-Rhythmusanalyse",
             subtitle: record.type?.displayName ?? "Ereignis",
             dataSummary: lines.joined(separator: "\n"),
-            initialPrompt: "Ordne dieses Herzrhythmus-Ereignis ein: 1) Was wurde erkannt und was bedeuten die RR-/HF-Werte? 2) Wie plausibel ist das Ereignis im 1-Kanal-EKG (vs. mögliches Bewegungs-/Kontaktartefakt oder Atem-Sinusarrhythmie)? 3) Worauf sollte man achten?\(visualNote)",
+            initialPrompt: "Was hältst du von diesem Herzrhythmus-Ereignis? Wirkt es im 1-Kanal-EKG echt oder eher wie ein Fehlalarm bzw. Artefakt?\(visualNote)",
             quickQuestions: [
                 "Könnte das ein Fehlalarm sein?",
                 "Siehst du P-Wellen oder breite QRS?",
@@ -447,21 +490,74 @@ enum AIContextBuilder {
             lines.append("- \(z.displayName): \(fmtDuration(s / 60.0)) (\(String(format: "%.0f %%", pct)))")
         }
 
+        // Detailed time-series table (up to ~40 compact rows with clock time, HR, RMSSD, DFA-α1, cadence, speed/altitude)
         if samples.count >= 4 {
-            let step = max(1, samples.count / 16)
-            var pts: [String] = []
-            for i in stride(from: 0, to: samples.count, by: step) {
-                let relMin = max(0, (samples[i].t - record.startDate.timeIntervalSince1970) / 60.0)
-                pts.append("\(Int(relMin.rounded()))m:\(samples[i].hr)bpm")
+            let sortedSamples = samples.sorted { $0.t < $1.t }
+            let sortedRoute = route.sorted { $0.t < $1.t }
+            let hasRoute = !sortedRoute.isEmpty
+
+            if let peak = sortedSamples.max(by: { $0.hr < $1.hr }),
+               let low = sortedSamples.min(by: { $0.hr < $1.hr }) {
+                let pTime = timeFormatter.string(from: Date(timeIntervalSince1970: peak.t))
+                let lTime = timeFormatter.string(from: Date(timeIntervalSince1970: low.t))
+                lines.append("HF-Extremwerte: Min \(low.hr) bpm (\(lTime) Uhr) | Max \(peak.hr) bpm (\(pTime) Uhr)")
             }
-            lines.append("HF-Verlauf (Stichpunkte): \(pts.joined(separator: ", "))")
+            let dfaSamples = sortedSamples.compactMap { s -> (Timestamp, Double)? in
+                guard let d = s.dfaAlpha1, d.isFinite, d > 0.1, d <= 2.5 else { return nil }
+                return (s.t, d)
+            }
+            if let minDFA = dfaSamples.min(by: { $0.1 < $1.1 }) {
+                lines.append(String(
+                    format: "Niedrigster DFA-α1: %.2f um %@ Uhr",
+                    minDFA.1, timeFormatter.string(from: Date(timeIntervalSince1970: minDFA.0))
+                ))
+            }
+
+            lines.append("")
+            lines.append(hasRoute
+                ? "Zeitreihe (Min | Uhr | HF bpm | RMSSD ms | DFA-α1 | Kadenz spm | km/h | Höhe m):"
+                : "Zeitreihe (Min | Uhr | HF bpm | RMSSD ms | DFA-α1 | Kadenz spm):")
+            let bucketCount = min(40, sortedSamples.count)
+            let chunkSize = max(1, Int(ceil(Double(sortedSamples.count) / Double(bucketCount))))
+            var routeIdx = 0
+            var idx = 0
+            while idx < sortedSamples.count {
+                let end = min(sortedSamples.count, idx + chunkSize)
+                let slice = sortedSamples[idx..<end]
+                let mid = slice[slice.index(slice.startIndex, offsetBy: slice.count / 2)]
+                let relMin = max(0.0, (mid.t - record.startDate.timeIntervalSince1970) / 60.0)
+                let clockStr = timeFormatter.string(from: Date(timeIntervalSince1970: mid.t))
+
+                let avgHR = Double(slice.reduce(0) { $0 + $1.hr }) / Double(max(1, slice.count))
+                let rmssds = slice.compactMap(\.rmssd).filter { $0.isFinite && $0 > 0 && $0 <= 180.0 }
+                let dfas = slice.compactMap(\.dfaAlpha1).filter { $0.isFinite && $0 > 0.1 && $0 <= 2.5 }
+                let cads = slice.compactMap(\.cadenceSPM).filter { $0.isFinite && $0 >= 60.0 && $0 <= 240.0 }
+
+                let hrStr = String(format: "%.0f", avgHR)
+                let rmssdStr = rmssds.isEmpty ? "–" : String(format: "%.0f", rmssds.reduce(0, +) / Double(rmssds.count))
+                let dfaStr = dfas.isEmpty ? "–" : String(format: "%.2f", dfas.reduce(0, +) / Double(dfas.count))
+                let cadStr = cads.isEmpty ? "–" : String(format: "%.0f", cads.reduce(0, +) / Double(cads.count))
+
+                if hasRoute {
+                    while routeIdx + 1 < sortedRoute.count && sortedRoute[routeIdx].t < mid.t {
+                        routeIdx += 1
+                    }
+                    let rp = sortedRoute[routeIdx]
+                    let kmh = rp.speed.isFinite ? String(format: "%.1f", max(0, rp.speed * 3.6)) : "–"
+                    let alt = rp.alt.isFinite ? String(format: "%.0f", rp.alt) : "–"
+                    lines.append(String(format: "%.0fm | %@ | %@ | %@ | %@ | %@ | %@ | %@", relMin, clockStr, hrStr, rmssdStr, dfaStr, cadStr, kmh, alt))
+                } else {
+                    lines.append(String(format: "%.0fm | %@ | %@ | %@ | %@ | %@", relMin, clockStr, hrStr, rmssdStr, dfaStr, cadStr))
+                }
+                idx = end
+            }
         }
 
         return AIAnalysisContext(
             title: "KI-Aktivitätsanalyse",
             subtitle: record.activityType.displayName,
             dataSummary: lines.joined(separator: "\n"),
-            initialPrompt: "Analysiere diese Trainingseinheit: 1) Belastungsprofil & Zonenverteilung, 2) Herzfrequenzverlauf & Trainingsreiz, 3) Herzrhythmus/HRV-Eindruck, 4) Empfehlung für Regeneration und die nächste Einheit.",
+            initialPrompt: "Wie lief diese Einheit? Schau dir gerne auch den genauen Verlauf von Puls, HRV, DFA-α1 und Tempo an und gib mir eine ehrliche Einschätzung.",
             quickQuestions: [
                 "War die Intensität gut verteilt?",
                 "Wie viel Regeneration empfiehlst du?",

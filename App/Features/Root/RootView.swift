@@ -83,6 +83,7 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 engine.resumeSmartAlarmAudioIfNeededOnForeground()
+                AppSyncManager.shared.syncIfConfigured(context: engine.modelContainer.mainContext, silent: true)
             }
         }
     }

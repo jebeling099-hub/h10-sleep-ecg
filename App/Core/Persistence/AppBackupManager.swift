@@ -138,7 +138,7 @@ enum AppBackupError: LocalizedError {
 
 @MainActor
 enum AppBackupManager {
-    static func exportBackupFile(context: ModelContext) throws -> URL {
+    static func exportBackupData(context: ModelContext) throws -> Data {
         let engine = AppEngine.shared
         let sleeps = try context.fetch(FetchDescriptor<SleepSessionRecord>())
         let acts = try context.fetch(FetchDescriptor<ActivitySessionRecord>())
@@ -208,7 +208,11 @@ enum AppBackupManager {
             var container = enc.singleValueContainer()
             try container.encode(isoFractional.string(from: date))
         }
-        let data = try encoder.encode(payload)
+        return try encoder.encode(payload)
+    }
+
+    static func exportBackupFile(context: ModelContext) throws -> URL {
+        let data = try exportBackupData(context: context)
 
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")

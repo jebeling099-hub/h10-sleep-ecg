@@ -326,33 +326,46 @@ public final class RealtimeAnalyzer {
 
     /// Inspect raw ECG inside `(start + 0.25 ... end - 0.25)` to verify a pause is genuine:
     /// suppress if there is an undetected R-like peak (> 35% median R-peak amplitude),
-    /// saturation, no-contact, or strong ACC movement.
+    /// saturation, poor/no-contact, strap-slip baseline shift, electrode-pop step, or movement.
     private func verifyCleanPauseGap(
         start: Timestamp,
         end: Timestamp,
         beatQuality: SignalQuality,
         beatMovementMG: Double
     ) -> Bool {
-        guard beatQuality != .noContact else { return false }
-        guard beatMovementMG <= 150.0 else { return false }
+        guard beatQuality != .noContact && beatQuality != .poor else { return false }
+        // Brief chest-strap slips typically produce 50-150 mg ACC bursts; genuine pauses are still.
+        guard beatMovementMG <= 80.0 else { return false }
 
         let innerStart = start + 0.25
         let innerEnd = end - 0.25
         guard innerEnd > innerStart, !ecgBuffer.isEmpty else { return false }
 
         var gapSamples: [(t: Timestamp, uV: Double)] = []
+        var minUV = Double.infinity
+        var maxUV = -Double.infinity
         let n = ecgBuffer.count
         for i in 0..<n {
             let s = ecgBuffer[i]
             if s.t >= innerStart && s.t <= innerEnd {
                 let absUV = s.uV == Int32.min ? Int32.max : abs(s.uV)
                 if absUV >= 25_000 { return false } // saturation inside gap
-                gapSamples.append((t: s.t, uV: Double(s.uV)))
+                let val = Double(s.uV)
+                if val < minUV { minUV = val }
+                if val > maxUV { maxUV = val }
+                gapSamples.append((t: s.t, uV: val))
             }
         }
         // Require at least 50% ECG sample coverage inside the gap so BLE packet drops never emit false pauses
         let expectedSamples = max(5, Int(floor((innerEnd - innerStart) * config.ecgSampleRate * 0.50)))
         guard gapSamples.count >= expectedSamples else { return false }
+
+        let medAmp = medianNormalAmplitude() ?? 500.0
+
+        // Reject near-dead lifted-electrode flatline when accompanied by strap movement
+        if (maxUV - minUV) < 15.0 && beatMovementMG > 20.0 {
+            return false
+        }
 
         // Robust piecewise-median linear detrending (immune to T-wave tail near innerStart and P-wave near innerEnd)
         // so slow breathing baseline wander never masks a true cardiac pause while still catching missed R-peaks.
@@ -363,13 +376,23 @@ public final class RealtimeAnalyzer {
         let rightSorted = rightSlice.map(\.uV).sorted()
         let leftBase = leftSorted[leftSorted.count / 2]
         let rightBase = rightSorted[rightSorted.count / 2]
+
+        // Sharp DC baseline shift across the gap strongly indicates a strap slip / contact shift, not a pause
+        if abs(rightBase - leftBase) > max(400.0, 0.60 * medAmp) {
+            return false
+        }
+
         let leftT = leftSlice[leftSlice.index(leftSlice.startIndex, offsetBy: leftSlice.count / 2)].t
         let rightT = rightSlice[rightSlice.index(rightSlice.startIndex, offsetBy: rightSlice.count / 2)].t
         let dtSpan = max(1e-6, rightT - leftT)
-        let medAmp = medianNormalAmplitude() ?? 500.0
         let missedBeatThreshold = 0.35 * medAmp
+        let stepPopThreshold = max(220.0, 0.35 * medAmp)
 
-        for item in gapSamples {
+        for i in 0..<gapSamples.count {
+            let item = gapSamples[i]
+            if i > 0 && abs(item.uV - gapSamples[i - 1].uV) > stepPopThreshold {
+                return false // sudden electrode-pop step or steep missed QRS slope
+            }
             let frac = min(1.0, max(0.0, (item.t - leftT) / dtSpan))
             let trend = leftBase + frac * (rightBase - leftBase)
             if abs(item.uV - trend) > missedBeatThreshold {

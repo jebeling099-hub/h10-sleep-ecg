@@ -549,6 +549,7 @@ final class AppEngine {
             ensureActiveLiveSession()
         }
 
+        AppSyncManager.shared.syncIfConfigured(context: modelContainer.mainContext, silent: true)
         return sessionID
     }
 
@@ -1111,6 +1112,7 @@ final class AppEngine {
             ensureActiveLiveSession()
         }
 
+        AppSyncManager.shared.syncIfConfigured(context: modelContainer.mainContext, silent: true)
         return finishedID
     }
 

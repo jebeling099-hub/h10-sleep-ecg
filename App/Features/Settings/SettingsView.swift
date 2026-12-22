@@ -16,8 +16,10 @@ struct SettingsView: View {
     @State private var showPowerSheet = false
     @State private var backupExportURL: URL?
     @State private var showBackupImporter = false
+    @State private var showSyncFolderPicker = false
     @State private var backupStatusMessage: String?
     @State private var backupStatusIsError = false
+    private let syncManager = AppSyncManager.shared
 
     // Strava API Settings (Keychain-backed)
     @State private var stravaClientIDInput: String = StravaAPIClient.shared.clientID ?? ""
@@ -108,6 +110,13 @@ struct SettingsView: View {
                 allowsMultipleSelection: false
             ) { result in
                 handleBackupImport(result)
+            }
+            .fileImporter(
+                isPresented: $showSyncFolderPicker,
+                allowedContentTypes: [.folder],
+                allowsMultipleSelection: false
+            ) { result in
+                handleSyncFolderSelection(result)
             }
             .alert("Gerät vergessen?", isPresented: $showForgetAlert) {
                 Button("Abbrechen", role: .cancel) {}
@@ -215,6 +224,63 @@ struct SettingsView: View {
 
     private var backupSection: some View {
         Section {
+            if syncManager.isConfigured {
+                HStack {
+                    Label(syncManager.folderName ?? "Sync-Ordner", systemImage: "icloud.fill")
+                        .foregroundStyle(.blue)
+                    Spacer()
+                    if let last = syncManager.lastSyncDate {
+                        Text(AppFormatters.shortDateTime(last))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Verbunden")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                }
+
+                Toggle("Automatisch synchronisieren", isOn: Bindable(syncManager).autoSyncEnabled)
+                    .tint(.blue)
+
+                Button {
+                    Task {
+                        await syncManager.performSync(context: modelContext, silent: false)
+                    }
+                } label: {
+                    HStack {
+                        Label("Jetzt mit iPhone / iPad synchronisieren", systemImage: "arrow.triangle.2.circlepath.icloud")
+                        Spacer()
+                        if syncManager.isSyncing {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(syncManager.isSyncing)
+
+                Button("Sync-Ordner wechseln") {
+                    showSyncFolderPicker = true
+                }
+
+                Button("Sync trennen", role: .destructive) {
+                    syncManager.disconnectFolder()
+                }
+            } else {
+                Button {
+                    showSyncFolderPicker = true
+                } label: {
+                    Label("iCloud-Drive-Ordner für Sync wählen", systemImage: "icloud.and.arrow.up")
+                }
+            }
+
+            if let sMsg = syncManager.lastStatusMessage {
+                Text(sMsg)
+                    .font(.caption)
+                    .foregroundStyle(syncManager.lastStatusIsError ? .red : .green)
+            }
+
+            Divider()
+
             if let url = backupExportURL {
                 ShareLink(item: url) {
                     Label("Backup-Datei jetzt speichern / teilen", systemImage: "square.and.arrow.up.fill")
@@ -249,9 +315,28 @@ struct SettingsView: View {
                     .foregroundStyle(backupStatusIsError ? .red : .green)
             }
         } header: {
-            Text("Datensicherheit & Backup")
+            Text("iPhone ↔ iPad Sync & Backup")
         } footer: {
-            Text("Sichert alle Nächte, Aktivitäten, EKG-Ereignisse, Laufschuhe, Profileinstellungen und dein KI-Gedächtnis in einer Datei – ideal bei Sideloadly/Gerätewechsel. API-Keys werden aus Sicherheitsgründen nie exportiert.")
+            Text("Für Synchronisation zwischen iPhone & iPad (auch mit Sideloadly / kostenloser Apple-ID): Wähle auf beiden Geräten denselben Ordner in iCloud Drive (z. B. „H10Sync“). Änderungen werden automatisch per Datei-Merge abgeglichen. API-Keys bleiben aus Sicherheitsgründen lokal in der Keychain.")
+        }
+    }
+
+    private func handleSyncFolderSelection(_ result: Result<[URL], Error>) {
+        switch result {
+        case let .success(urls):
+            guard let url = urls.first else { return }
+            do {
+                try syncManager.setSyncFolder(url)
+                Task {
+                    await syncManager.performSync(context: modelContext, silent: false)
+                }
+            } catch {
+                backupStatusIsError = true
+                backupStatusMessage = "Ordner konnte nicht gespeichert werden: \(error.localizedDescription)"
+            }
+        case let .failure(err):
+            backupStatusIsError = true
+            backupStatusMessage = "Ordnerauswahl fehlgeschlagen: \(err.localizedDescription)"
         }
     }
 

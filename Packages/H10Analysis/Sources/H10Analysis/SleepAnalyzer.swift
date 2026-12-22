@@ -194,9 +194,9 @@ public enum SleepAnalyzer {
             // REM increases across the night (after 45 min) and in later cycles.
             let deepCircadianBias: Double
             if progress < 0.38 {
-                deepCircadianBias = 0.8
+                deepCircadianBias = 1.1
             } else if progress < 0.60 {
-                deepCircadianBias = -0.5
+                deepCircadianBias = -0.3
             } else {
                 deepCircadianBias = -3.0
             }
@@ -223,15 +223,22 @@ public enum SleepAnalyzer {
             // Neutralize relative HR penalty ONLY at night start (< 15 min) or if < 15 non-awake epochs in window
             let neutralizeHRPenalty = (sinceOnset < 900.0) || (localSleepHR.count < 15)
 
-            // Deep evidence
+            // Deep evidence (balanced so restless/poor nights can still capture real short N3 bouts
+            // in the first half without letting morning REM/light sleep leak into deep sleep)
             var deepScore = deepCircadianBias
-            if veryStill { deepScore += 0.6 } else { deepScore -= 2.8 }
+            if veryStill {
+                deepScore += 0.9
+            } else if still {
+                deepScore += 0.0
+            } else {
+                deepScore -= 2.5
+            }
             if let hr = ep.meanHR, let rest = restingHR, let med = medianHR {
                 if progress < 0.38 {
                     let refMed = localSleepHR.median ?? med
-                    if hr <= rest + 2.5 { deepScore += 1.6 }
-                    else if hr <= refMed - 1.5 { deepScore += 0.9 }
-                    else if hr >= refMed - 0.5 && !neutralizeHRPenalty { deepScore -= 0.8 }
+                    if hr <= rest + 3.0 { deepScore += 1.7 }
+                    else if hr <= refMed - 1.0 { deepScore += 1.0 }
+                    else if hr >= refMed + 0.5 && !neutralizeHRPenalty { deepScore -= 0.7 }
                 } else {
                     if hr <= rest + 2.5 { deepScore += 1.6 }
                     else if hr <= med - 1.5 { deepScore += 0.9 }
@@ -239,21 +246,21 @@ public enum SleepAnalyzer {
                 }
             }
             if let hStd = hrStd {
-                if hStd < 1.3 { deepScore += (progress < 0.38 ? 0.9 : 0.7) }
-                else if hStd > 2.4 { deepScore -= 1.8 }
+                if hStd < 1.5 { deepScore += (progress < 0.38 ? 0.9 : 0.7) }
+                else if hStd > 2.8 { deepScore -= 1.5 }
             }
             if let r = cleanRMSSDPerEpoch[i], let medR = medianRMSSD {
-                let rStable = (rmssdStd ?? 0) < max(6.0, medR * 0.28)
-                if r >= medR * 1.10 && rStable { deepScore += (progress < 0.38 ? 1.4 : 1.3) }
-                else if r >= medR * 0.98 && rStable { deepScore += 0.5 }
-                else if !rStable { deepScore -= 1.4 }
+                let rStable = (rmssdStd ?? 0) < max(7.5, medR * 0.32)
+                if r >= medR * 1.08 && rStable { deepScore += (progress < 0.38 ? 1.4 : 1.3) }
+                else if r >= medR * 0.92 && rStable { deepScore += 0.6 }
+                else if !rStable { deepScore -= 0.9 }
             }
             if let rStd = respStd {
-                if rStd < 1.0 { deepScore += (progress < 0.38 ? 0.7 : 0.6) }
-                else if rStd > 1.6 { deepScore -= 1.2 }
+                if rStd < 1.1 { deepScore += (progress < 0.38 ? 0.7 : 0.6) }
+                else if rStd > 1.8 { deepScore -= 1.0 }
             }
             if ep.source == .backupRR {
-                deepScore -= 0.8
+                deepScore -= 0.4
             }
 
             // REM evidence
@@ -288,7 +295,7 @@ public enum SleepAnalyzer {
         let trans: [[Double]] = [
             // to: awake, light, deep,  rem
             [ 0.0,  -1.8, -6.0, -6.0], // from awake
-            [-2.2,   0.0, -2.0, -2.2], // from light
+            [-2.2,   0.0, -1.5, -2.0], // from light
             [-5.0,  -1.8,  0.0, -7.5], // from deep
             [-4.5,  -1.8, -7.5,  0.0]  // from rem
         ]

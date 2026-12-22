@@ -567,10 +567,31 @@ struct ActivityReportView: View {
         let points: [HRPoint] = decodedSamples.enumerated().map { idx, s in
             HRPoint(id: idx, date: Date(timeIntervalSince1970: s.t), hr: s.hr)
         }
+        let minHR = max(30, (points.map(\.hr).min() ?? 60) - 6)
+        let maxHR = min(235, max(minHR + 15, (points.map(\.hr).max() ?? 160) + 6))
+        let selHR: HRPoint? = scrubbedDate.flatMap { target in
+            points.min(by: { abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target)) })
+        }
 
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Herzfrequenz-Verlauf")
-                .font(.headline)
+            HStack {
+                Text("Herzfrequenz-Verlauf")
+                    .font(.headline)
+                Spacer()
+                if let pt = selHR {
+                    let relMin = max(0, Int((pt.date.timeIntervalSince(record.startDate) / 60.0).rounded()))
+                    Text("\(AppFormatters.time(pt.date)) (\(relMin) min) · \(pt.hr) bpm")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.red.opacity(0.16), in: Capsule())
+                        .foregroundStyle(.red)
+                } else {
+                    Text("Tippen & ziehen für Details")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             if points.count < 2 {
                 Text("Keine Verlaufsdaten verfügbar.")
@@ -579,14 +600,49 @@ struct ActivityReportView: View {
                     .frame(maxWidth: .infinity, minHeight: 80)
                     .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
             } else {
-                Chart(points) { pt in
-                    LineMark(x: .value("Zeit", pt.date), y: .value("HF (bpm)", pt.hr))
-                        .foregroundStyle(.red)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
+                Chart {
+                    ForEach(points) { pt in
+                        LineMark(x: .value("Zeit", pt.date), y: .value("HF (bpm)", pt.hr))
+                            .foregroundStyle(.red)
+                            .lineStyle(StrokeStyle(lineWidth: 2))
+                    }
+                    if let sel = selHR {
+                        RuleMark(x: .value("Auswahl", sel.date))
+                            .foregroundStyle(.secondary.opacity(0.6))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        PointMark(x: .value("Auswahl", sel.date), y: .value("HF (bpm)", sel.hr))
+                            .foregroundStyle(.red)
+                            .symbolSize(55)
+                    }
                 }
+                .chartYScale(domain: minHR...maxHR)
                 .chartXSelection(value: $scrubbedDate)
-                .chartYAxisLabel("bpm")
-                .frame(height: 160)
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 6)) { value in
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel {
+                            if let d = value.as(Date.self) {
+                                Text(AppFormatters.time(d))
+                                    .font(.caption2.monospacedDigit())
+                            }
+                        }
+                    }
+                }
+                .chartYAxis {
+                    AxisMarks(values: .automatic(desiredCount: 5)) { value in
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel {
+                            if let v = value.as(Int.self) {
+                                Text("\(v)")
+                                    .font(.caption2.monospacedDigit())
+                            }
+                        }
+                    }
+                }
+                .frame(height: 170)
+                .clipped()
             }
         }
         .appCard()
@@ -608,10 +664,31 @@ struct ActivityReportView: View {
             return MetricPoint(id: idx, date: Date(timeIntervalSince1970: s.t), value: c)
         }
 
+        let selRMSSD: MetricPoint? = scrubbedDate.flatMap { target in
+            rmssdPoints.min(by: { abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target)) })
+        }
+        let selDFA: MetricPoint? = scrubbedDate.flatMap { target in
+            dfaPoints.min(by: { abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target)) })
+        }
+        let selCadence: MetricPoint? = scrubbedDate.flatMap { target in
+            cadencePoints.min(by: { abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target)) })
+        }
+
         return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("HRV / RMSSD-Verlauf (ms)")
-                    .font(.headline)
+                HStack {
+                    Text("HRV / RMSSD-Verlauf (ms)")
+                        .font(.headline)
+                    Spacer()
+                    if let pt = selRMSSD {
+                        Text("\(AppFormatters.time(pt.date)) · \(Int(pt.value.rounded())) ms")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.16), in: Capsule())
+                            .foregroundStyle(.green)
+                    }
+                }
 
                 if rmssdPoints.count < 2 {
                     Text("Keine HRV-Verlaufsdaten verfügbar.")
@@ -620,14 +697,52 @@ struct ActivityReportView: View {
                         .frame(maxWidth: .infinity, minHeight: 70)
                         .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
                 } else {
-                    Chart(rmssdPoints) { pt in
-                        LineMark(x: .value("Zeit", pt.date), y: .value("RMSSD (ms)", pt.value))
-                            .foregroundStyle(.green)
-                            .lineStyle(StrokeStyle(lineWidth: 1.8))
+                    let rVals = rmssdPoints.map(\.value)
+                    let rMin = max(0, ((rVals.min() ?? 0) - 5).rounded(.down))
+                    let rMax = max(rMin + 10, ((rVals.max() ?? 60) + 5).rounded(.up))
+                    Chart {
+                        ForEach(rmssdPoints) { pt in
+                            LineMark(x: .value("Zeit", pt.date), y: .value("RMSSD (ms)", pt.value))
+                                .foregroundStyle(.green)
+                                .lineStyle(StrokeStyle(lineWidth: 1.8))
+                        }
+                        if let sel = selRMSSD {
+                            RuleMark(x: .value("Auswahl", sel.date))
+                                .foregroundStyle(.secondary.opacity(0.6))
+                                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            PointMark(x: .value("Auswahl", sel.date), y: .value("RMSSD (ms)", sel.value))
+                                .foregroundStyle(.green)
+                                .symbolSize(50)
+                        }
                     }
+                    .chartYScale(domain: rMin...rMax)
                     .chartXSelection(value: $scrubbedDate)
-                    .chartYAxisLabel("ms")
-                    .frame(height: 130)
+                    .chartXAxis {
+                        AxisMarks(values: .automatic(desiredCount: 6)) { value in
+                            AxisGridLine()
+                            AxisTick()
+                            AxisValueLabel {
+                                if let d = value.as(Date.self) {
+                                    Text(AppFormatters.time(d))
+                                        .font(.caption2.monospacedDigit())
+                                }
+                            }
+                        }
+                    }
+                    .chartYAxis {
+                        AxisMarks(values: .automatic(desiredCount: 5)) { value in
+                            AxisGridLine()
+                            AxisTick()
+                            AxisValueLabel {
+                                if let v = value.as(Double.self) {
+                                    Text("\(Int(v.rounded()))")
+                                        .font(.caption2.monospacedDigit())
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 140)
+                    .clipped()
                 }
             }
 
@@ -638,9 +753,18 @@ struct ActivityReportView: View {
                     Text("DFA-α1-Verlauf (Schwelle)")
                         .font(.headline)
                     Spacer()
-                    Text("0,75 = LT1 · 0,50 = LT2")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    if let pt = selDFA {
+                        Text("\(AppFormatters.time(pt.date)) · \(String(format: "%.2f", pt.value).replacingOccurrences(of: ".", with: ","))")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color.indigo.opacity(0.16), in: Capsule())
+                            .foregroundStyle(.indigo)
+                    } else {
+                        Text("0,75 = LT1 · 0,50 = LT2")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 if dfaPoints.count < 2 {
@@ -662,10 +786,42 @@ struct ActivityReportView: View {
                                 .foregroundStyle(.indigo)
                                 .lineStyle(StrokeStyle(lineWidth: 2))
                         }
+                        if let sel = selDFA {
+                            RuleMark(x: .value("Auswahl", sel.date))
+                                .foregroundStyle(.secondary.opacity(0.6))
+                                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            PointMark(x: .value("Auswahl", sel.date), y: .value("DFA-α1", sel.value))
+                                .foregroundStyle(.indigo)
+                                .symbolSize(50)
+                        }
                     }
                     .chartYScale(domain: 0.2...1.5)
                     .chartXSelection(value: $scrubbedDate)
-                    .frame(height: 140)
+                    .chartXAxis {
+                        AxisMarks(values: .automatic(desiredCount: 6)) { value in
+                            AxisGridLine()
+                            AxisTick()
+                            AxisValueLabel {
+                                if let d = value.as(Date.self) {
+                                    Text(AppFormatters.time(d))
+                                        .font(.caption2.monospacedDigit())
+                                }
+                            }
+                        }
+                    }
+                    .chartYAxis {
+                        AxisMarks(values: [0.25, 0.50, 0.75, 1.00, 1.25, 1.50]) { value in
+                            AxisGridLine()
+                            AxisTick()
+                            AxisValueLabel {
+                                if let v = value.as(Double.self) {
+                                    Text(String(format: "%.2f", v).replacingOccurrences(of: ".", with: ","))
+                                        .font(.caption2.monospacedDigit())
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 150)
                     .clipped()
                 }
             }
@@ -679,18 +835,62 @@ struct ActivityReportView: View {
                         Text("Laufdynamik: Kadenz-Verlauf (spm)")
                             .font(.headline)
                         Spacer()
-                        Text("H10 25-Hz-ACC")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        if let pt = selCadence {
+                            Text("\(AppFormatters.time(pt.date)) · \(Int(pt.value.rounded())) spm")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.16), in: Capsule())
+                                .foregroundStyle(.orange)
+                        } else {
+                            Text("H10 25-Hz-ACC")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    Chart(cadencePoints) { pt in
-                        LineMark(x: .value("Zeit", pt.date), y: .value("Kadenz", pt.value))
-                            .foregroundStyle(.orange)
-                            .lineStyle(StrokeStyle(lineWidth: 1.8))
+                    Chart {
+                        ForEach(cadencePoints) { pt in
+                            LineMark(x: .value("Zeit", pt.date), y: .value("Kadenz", pt.value))
+                                .foregroundStyle(.orange)
+                                .lineStyle(StrokeStyle(lineWidth: 1.8))
+                        }
+                        if let sel = selCadence {
+                            RuleMark(x: .value("Auswahl", sel.date))
+                                .foregroundStyle(.secondary.opacity(0.6))
+                                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            PointMark(x: .value("Auswahl", sel.date), y: .value("Kadenz", sel.value))
+                                .foregroundStyle(.orange)
+                                .symbolSize(50)
+                        }
                     }
                     .chartYScale(domain: minCad...max(maxCad, minCad + 20.0))
                     .chartXSelection(value: $scrubbedDate)
-                    .frame(height: 120)
+                    .chartXAxis {
+                        AxisMarks(values: .automatic(desiredCount: 6)) { value in
+                            AxisGridLine()
+                            AxisTick()
+                            AxisValueLabel {
+                                if let d = value.as(Date.self) {
+                                    Text(AppFormatters.time(d))
+                                        .font(.caption2.monospacedDigit())
+                                }
+                            }
+                        }
+                    }
+                    .chartYAxis {
+                        AxisMarks(values: .automatic(desiredCount: 5)) { value in
+                            AxisGridLine()
+                            AxisTick()
+                            AxisValueLabel {
+                                if let v = value.as(Double.self) {
+                                    Text("\(Int(v.rounded()))")
+                                        .font(.caption2.monospacedDigit())
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 130)
+                    .clipped()
                 }
             }
         }
@@ -717,38 +917,131 @@ struct ActivityReportView: View {
             let minAltDomain = (rawMinAlt - altPad).rounded(.down)
             let maxAltDomain = max(minAltDomain + 10.0, (rawMaxAlt + altPad).rounded(.up))
 
+            let validSpds = chartPts.map(\.speedKmh).filter(\.isFinite)
+            let maxSpdDomain = max(5.0, ((validSpds.max() ?? 12.0) * 1.15).rounded(.up))
+            let selRoutePt: RouteChartPoint? = scrubbedDate.flatMap { target in
+                chartPts.min(by: { abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target)) })
+            }
+
             VStack(alignment: .leading, spacing: 4) {
-                Text("Höhe (m)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.teal)
-                Chart(chartPts) { pt in
-                    AreaMark(
-                        x: .value("Zeit", pt.date),
-                        yStart: .value("Min", minAltDomain),
-                        yEnd: .value("Höhe", pt.alt)
-                    )
-                    .foregroundStyle(.teal.opacity(0.22))
-                    LineMark(x: .value("Zeit", pt.date), y: .value("Höhe", pt.alt))
+                HStack {
+                    Text("Höhe (m)")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.teal)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
+                    Spacer()
+                    if let pt = selRoutePt {
+                        Text("\(AppFormatters.time(pt.date)) · \(Int(pt.alt.rounded())) m")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.teal)
+                    }
+                }
+                Chart {
+                    ForEach(chartPts) { pt in
+                        AreaMark(
+                            x: .value("Zeit", pt.date),
+                            yStart: .value("Min", minAltDomain),
+                            yEnd: .value("Höhe", pt.alt)
+                        )
+                        .foregroundStyle(.teal.opacity(0.22))
+                        LineMark(x: .value("Zeit", pt.date), y: .value("Höhe", pt.alt))
+                            .foregroundStyle(.teal)
+                            .lineStyle(StrokeStyle(lineWidth: 2))
+                    }
+                    if let sel = selRoutePt {
+                        RuleMark(x: .value("Auswahl", sel.date))
+                            .foregroundStyle(.secondary.opacity(0.6))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        PointMark(x: .value("Auswahl", sel.date), y: .value("Höhe", sel.alt))
+                            .foregroundStyle(.teal)
+                            .symbolSize(50)
+                    }
                 }
                 .chartYScale(domain: minAltDomain...maxAltDomain)
                 .chartXSelection(value: $scrubbedDate)
-                .frame(height: 110)
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 6)) { value in
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel {
+                            if let d = value.as(Date.self) {
+                                Text(AppFormatters.time(d))
+                                    .font(.caption2.monospacedDigit())
+                            }
+                        }
+                    }
+                }
+                .chartYAxis {
+                    AxisMarks(values: .automatic(desiredCount: 5)) { value in
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel {
+                            if let v = value.as(Double.self) {
+                                Text("\(Int(v.rounded()))")
+                                    .font(.caption2.monospacedDigit())
+                            }
+                        }
+                    }
+                }
+                .frame(height: 120)
                 .clipped()
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Geschwindigkeit (km/h)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.blue)
-                Chart(chartPts) { pt in
-                    LineMark(x: .value("Zeit", pt.date), y: .value("km/h", pt.speedKmh))
+                HStack {
+                    Text("Geschwindigkeit (km/h)")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.blue)
-                        .lineStyle(StrokeStyle(lineWidth: 1.8))
+                    Spacer()
+                    if let pt = selRoutePt {
+                        let spdStr = String(format: "%.1f km/h", pt.speedKmh).replacingOccurrences(of: ".", with: ",")
+                        Text("\(AppFormatters.time(pt.date)) · \(spdStr)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.blue)
+                    }
                 }
+                Chart {
+                    ForEach(chartPts) { pt in
+                        LineMark(x: .value("Zeit", pt.date), y: .value("km/h", pt.speedKmh))
+                            .foregroundStyle(.blue)
+                            .lineStyle(StrokeStyle(lineWidth: 1.8))
+                    }
+                    if let sel = selRoutePt {
+                        RuleMark(x: .value("Auswahl", sel.date))
+                            .foregroundStyle(.secondary.opacity(0.6))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        PointMark(x: .value("Auswahl", sel.date), y: .value("km/h", sel.speedKmh))
+                            .foregroundStyle(.blue)
+                            .symbolSize(50)
+                    }
+                }
+                .chartYScale(domain: 0...maxSpdDomain)
                 .chartXSelection(value: $scrubbedDate)
-                .frame(height: 100)
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 6)) { value in
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel {
+                            if let d = value.as(Date.self) {
+                                Text(AppFormatters.time(d))
+                                    .font(.caption2.monospacedDigit())
+                            }
+                        }
+                    }
+                }
+                .chartYAxis {
+                    AxisMarks(values: .automatic(desiredCount: 5)) { value in
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel {
+                            if let v = value.as(Double.self) {
+                                Text(String(format: "%.0f", v))
+                                    .font(.caption2.monospacedDigit())
+                            }
+                        }
+                    }
+                }
+                .frame(height: 115)
+                .clipped()
             }
         }
         .appCard()
