@@ -132,7 +132,9 @@ enum ECGSnippetRenderer {
 
             // Beat markers & RR labels
             let sliceEndTime = sliceStartTime + durationSec
-            let visibleBeats = snippet.beats.filter { $0.t >= sliceStartTime && $0.t <= sliceEndTime }
+            let visibleBeats = snippet.beats
+                .filter { $0.t >= sliceStartTime && $0.t <= sliceEndTime }
+                .sorted { $0.t < $1.t }
             let rrAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.monospacedSystemFont(ofSize: 10, weight: .semibold),
                 .foregroundColor: UIColor(red: 0.2, green: 0.2, blue: 0.35, alpha: 0.9)
@@ -161,15 +163,25 @@ enum ECGSnippetRenderer {
                         .font: UIFont.boldSystemFont(ofSize: 11),
                         .foregroundColor: markerColor
                     ]
-                    (label as NSString).draw(at: CGPoint(x: bx - 12, y: plotRect.minY + 15), withAttributes: bAttrs)
+                    let labelSize = (label as NSString).size(withAttributes: bAttrs)
+                    let clampedX = min(plotRect.maxX - labelSize.width - 2, max(plotRect.minX + 2, bx - labelSize.width / 2))
+                    (label as NSString).draw(at: CGPoint(x: clampedX, y: plotRect.minY + 15), withAttributes: bAttrs)
                 }
 
-                if idx > 0, let rr = beat.rrMs, rr > 200 && rr < 4000 {
-                    let prevX = plotRect.minX + CGFloat(visibleBeats[idx - 1].t - sliceStartTime) * pxPerSec
-                    let midX = (prevX + bx) * 0.5
-                    let rrStr = "\(Int(rr.rounded()))ms" as NSString
-                    let sz = rrStr.size(withAttributes: rrAttrs)
-                    rrStr.draw(at: CGPoint(x: midX - sz.width / 2, y: plotRect.maxY - 18), withAttributes: rrAttrs)
+                if idx > 0,
+                   beat.cls != .artifact,
+                   visibleBeats[idx - 1].cls != .artifact,
+                   let rr = beat.rrMs, rr > 200 && rr < 4000 {
+                    let prevBeat = visibleBeats[idx - 1]
+                    let actualDtMs = (beat.t - prevBeat.t) * 1000.0
+                    if abs(actualDtMs - rr) <= 150.0 {
+                        let prevX = plotRect.minX + CGFloat(prevBeat.t - sliceStartTime) * pxPerSec
+                        let midX = (prevX + bx) * 0.5
+                        let rrStr = "\(Int(rr.rounded()))ms" as NSString
+                        let sz = rrStr.size(withAttributes: rrAttrs)
+                        let clampedRRX = min(plotRect.maxX - sz.width - 2, max(plotRect.minX + 2, midX - sz.width / 2))
+                        rrStr.draw(at: CGPoint(x: clampedRRX, y: plotRect.maxY - 18), withAttributes: rrAttrs)
+                    }
                 }
             }
 

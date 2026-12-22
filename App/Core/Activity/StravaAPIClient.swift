@@ -95,10 +95,16 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
         }
 
         let callbackURL: URL = try await withCheckedThrowingContinuation { continuation in
+            self.authSession?.cancel()
+            self.authSession = nil
+
             let session = ASWebAuthenticationSession(
                 url: authURL,
                 callbackURLScheme: Self.callbackScheme
-            ) { url, error in
+            ) { [weak self] url, error in
+                Task { @MainActor in
+                    self?.authSession = nil
+                }
                 if let err = error as? ASWebAuthenticationSessionError, err.code == .canceledLogin {
                     continuation.resume(throwing: StravaError.cancelled)
                 } else if let err = error {
@@ -112,7 +118,10 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
             session.presentationContextProvider = self
             session.prefersEphemeralWebBrowserSession = false
             self.authSession = session
-            session.start()
+            if !session.start() {
+                self.authSession = nil
+                continuation.resume(throwing: StravaError.oauthFailed("Anmeldefenster konnte nicht geöffnet werden"))
+            }
         }
 
         let code = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?
@@ -272,7 +281,10 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         MainActor.assumeIsolated {
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            return scenes.first?.windows.first(where: \.isKeyWindow) ?? ASPresentationAnchor()
+            let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+            return activeScene?.windows.first(where: \.isKeyWindow)
+                ?? activeScene?.windows.first
+                ?? ASPresentationAnchor()
         }
     }
 

@@ -1590,4 +1590,50 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertNotNil(reg)
         XCTAssertGreaterThan(reg?.regularityScore ?? 0, 85)
     }
+
+    func testBugFixesRoundingInvariantAndPostMidnightEveningSynergy() {
+        // Bug 17: Even when deep & rem both round up, deep + rem + light must strictly equal totalSleep
+        let onset: Timestamp = 1_700_000_000.0
+        let edgeResult = SleepAnalysisResult(
+            sleepOnset: onset,
+            wakeTime: onset + 21.2 * 60.0,
+            totalSleepMinutes: 21.2,
+            sleepEfficiency: 1.0,
+            stages: [],
+            awakeMinutes: 0,
+            lightMinutes: 0.0,
+            deepMinutes: 10.6,
+            remMinutes: 10.6,
+            restingHR: 58,
+            avgRMSSD: 40,
+            avgRespirationRate: 14,
+            vesCount: 0,
+            svesCount: 0,
+            score: 50,
+            scoreComponents: []
+        )
+        let insights = SleepInsightsGenerator.generate(
+            recordingStart: onset,
+            result: edgeResult,
+            epochs: []
+        )
+        XCTAssertEqual(
+            insights.displayDeepMinutes + insights.displayRemMinutes + insights.displayLightMinutes,
+            insights.displayTotalSleepMinutes,
+            "Rounded stage sum must strictly equal total sleep even under double round-up"
+        )
+
+        // Bug 19: Post-midnight workout ending at 00:15 before 01:00 sleep must be classified as Abend-Training, not Tag-Training
+        let cal = Calendar.current
+        let day = cal.startOfDay(for: Date())
+        let lateWorkoutEnd = cal.date(bySettingHour: 0, minute: 15, second: 0, of: day)!
+        let nightStart = cal.date(bySettingHour: 1, minute: 0, second: 0, of: day)!
+        let syn = TrainingSleepSynergyAnalyzer.analyze(
+            nights: [.init(startDate: nightStart, score: 75, restingHR: 60, avgRMSSD: 35, deepPercent: 18, hammockHoursAfterOnset: 3.5)],
+            workouts: [.init(startDate: lateWorkoutEnd.addingTimeInterval(-3600), endDate: lateWorkoutEnd, trimp: 60, highZoneMinutes: 5)],
+            calendar: cal
+        )
+        XCTAssertTrue(syn.buckets.contains(where: { $0.id == "evening" }), "00:15 workout must be categorized as Abend-Training")
+        XCTAssertFalse(syn.buckets.contains(where: { $0.id == "day" }), "00:15 workout must not be categorized as Tag-Training")
+    }
 }

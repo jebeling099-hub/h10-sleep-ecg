@@ -81,8 +81,8 @@ public enum SleepInsightsGenerator {
 
         // 2. Reconcile rounded display minutes so deep + rem + light ALWAYS equals totalSleep exactly
         let totalRounded = max(0, Int(result.totalSleepMinutes.rounded()))
-        let deepRounded = max(0, Int(result.deepMinutes.rounded()))
-        let remRounded = max(0, Int(result.remMinutes.rounded()))
+        let deepRounded = min(totalRounded, max(0, Int(result.deepMinutes.rounded())))
+        let remRounded = min(totalRounded - deepRounded, max(0, Int(result.remMinutes.rounded())))
         let lightRounded = max(0, totalRounded - deepRounded - remRounded)
         let wasoRounded = max(0, Int(wasoMin.rounded()))
 

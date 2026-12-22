@@ -491,7 +491,7 @@ public enum TrainingSleepSynergyAnalyzer {
                 let endedLate = dayWorkouts.contains { w in
                     let comps = calendar.dateComponents([.hour, .minute], from: w.endDate)
                     let mins = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
-                    return mins >= 18 * 60 + 30 // 18:30 or later
+                    return mins >= 18 * 60 + 30 || mins < 4 * 60 // 18:30 through 03:59
                 }
                 if endedLate {
                     eveningTraining.append(night)

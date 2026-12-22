@@ -125,6 +125,17 @@ struct AppBackupRestoreReport {
     }
 }
 
+enum AppBackupError: LocalizedError {
+    case unsupportedSchema(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case let .unsupportedSchema(ver):
+            return "Backup-Format (Version \(ver)) wird von dieser App-Version nicht unterstützt."
+        }
+    }
+}
+
 @MainActor
 enum AppBackupManager {
     static func exportBackupFile(context: ModelContext) throws -> URL {
@@ -206,8 +217,11 @@ enum AppBackupManager {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let payload = try decoder.decode(AppBackupPayload.self, from: data)
+        guard payload.schemaVersion == 1 else {
+            throw AppBackupError.unsupportedSchema(payload.schemaVersion)
+        }
 
-        // Restore profile & zone preferences
+        // Restore profile & zone preferences (clamped via AppEngine didSet)
         let engine = AppEngine.shared
         engine.userAge = payload.userAge
         engine.useCustomMaxHR = payload.useCustomMaxHR
@@ -321,7 +335,7 @@ enum AppBackupManager {
         }
 
         try context.save()
-        engine.refreshMeasuredRestingHR()
+        engine.refreshAfterBackupRestore()
 
         var impMemories = 0
         for m in payload.aiMemory {

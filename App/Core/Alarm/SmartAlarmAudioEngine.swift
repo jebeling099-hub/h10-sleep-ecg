@@ -80,6 +80,8 @@ struct SmartAlarmConfig: Codable, Equatable, Sendable {
 /// (plays reliably even when the silent switch is enabled).
 @MainActor
 final class SmartAlarmAudioEngine {
+    private static let chimeFreqs: [Double] = [523.25, 659.25, 783.99, 987.77, 1174.66] // C5, E5, G5, B5, D6
+
     private var engine: AVAudioEngine?
     private var sourceNode: AVAudioSourceNode?
     private var previewTask: Task<Void, Never>?
@@ -119,6 +121,7 @@ final class SmartAlarmAudioEngine {
     func stop() {
         previewTask?.cancel()
         previewTask = nil
+        let hadEngine = (engine != nil)
         if let engine = engine {
             engine.stop()
             if let node = sourceNode {
@@ -128,7 +131,9 @@ final class SmartAlarmAudioEngine {
         sourceNode = nil
         engine = nil
         synthState = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if hadEngine {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     private func startSynth(sound: SmartAlarmSound, fadeInSeconds: Double, maxGain: Double, isPreview: Bool) {
@@ -155,12 +160,12 @@ final class SmartAlarmAudioEngine {
         state.isPreview = isPreview
         self.synthState = state
 
+        let freqs = Self.chimeFreqs
         let node = AVAudioSourceNode { _, _, frameCount, audioBufferList -> OSStatus in
             let ablPointer = UnsafeMutableAudioBufferListPointer(audioBufferList)
             let sr = state.sampleRate
             let fadeSec = max(0.5, state.fadeInSeconds)
             let maxG = state.maxGain
-            let chimeFreqs: [Double] = [523.25, 659.25, 783.99, 987.77, 1174.66] // C5, E5, G5, B5, D6
 
             for frame in 0..<Int(frameCount) {
                 let t = Double(state.sampleIndex) / sr
@@ -177,11 +182,11 @@ final class SmartAlarmAudioEngine {
                 switch state.sound {
                 case .gentleChimes:
                     let stepDur = 1.65
-                    let noteIdx = Int(floor(t / stepDur)) % chimeFreqs.count
+                    let noteIdx = Int(floor(t / stepDur)) % freqs.count
                     let localT = t - floor(t / stepDur) * stepDur
                     let attack = min(1.0, localT / 0.025)
                     let decay = exp(-localT * 2.1)
-                    let f = chimeFreqs[noteIdx]
+                    let f = freqs[noteIdx]
                     let tone = sin(2.0 * .pi * f * localT) * 0.70
                         + sin(2.0 * .pi * (f * 2.0) * localT) * 0.20 * exp(-localT * 3.5)
                         + sin(2.0 * .pi * (f * 0.5) * localT) * 0.10

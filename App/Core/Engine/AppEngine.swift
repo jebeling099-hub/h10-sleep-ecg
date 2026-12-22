@@ -240,6 +240,8 @@ final class AppEngine {
     @ObservationIgnored private var alarmTimer: Timer?
     @ObservationIgnored private var alarmRingStartedAt: Date?
     @ObservationIgnored private var alarmSnoozeStartedAt: Date?
+    @ObservationIgnored private var lastSmartAlarmTickDate: Date = .distantPast
+    @ObservationIgnored private var lastActivityTickDate: Date = .distantPast
     @ObservationIgnored private var pipeline: AnalysisPipeline!
     @ObservationIgnored private var bleManager: PolarH10Manager!
 
@@ -421,6 +423,7 @@ final class AppEngine {
 
     func startNight() {
         guard activeSession == nil, activeActivity == nil, !isFinishingSession else { return }
+        closeActiveLiveSession()
 
         let now = Date()
         let session = SleepSessionRecord(startDate: now)
@@ -701,6 +704,8 @@ final class AppEngine {
     private func tickSmartAlarm() {
         guard activeSession != nil, isSmartAlarmArmed else { return }
         let now = Date()
+        guard now.timeIntervalSince(lastSmartAlarmTickDate) >= 0.8 else { return }
+        lastSmartAlarmTickDate = now
 
         if isSmartAlarmRinging {
             let fadeSec = Double(max(5, smartAlarmConfig.fadeInSeconds))
@@ -819,6 +824,7 @@ final class AppEngine {
     ) {
         guard activeSession == nil, activeActivity == nil, !isFinishingSession else { return }
         cancelHRRCooldown()
+        closeActiveLiveSession()
 
         preActivityECGEnabled = isECGStreamEnabled
 
@@ -884,6 +890,7 @@ final class AppEngine {
         activityHRSamples = []
         lastActivitySampleDate = .distantPast
         lastActivityPersistDate = now
+        lastActivityTickDate = now
 
         isECGStreamEnabled = highFrequencyECG
         pipeline.setActivityActive(true)
@@ -1315,21 +1322,25 @@ final class AppEngine {
                 }
             }
 
-            // Off-route check for GPX breadcrumb guidance
+            // Off-route check for GPX breadcrumb guidance (check all points with early exit to avoid skipping turns)
             if !self.activeActivityGuidanceRoute.isEmpty {
-                var minDist = Double.greatestFiniteMagnitude
-                let step = max(1, self.activeActivityGuidanceRoute.count / 250)
-                for idx in stride(from: 0, to: self.activeActivityGuidanceRoute.count, by: step) {
-                    let gp = self.activeActivityGuidanceRoute[idx]
+                var onRoute = false
+                for gp in self.activeActivityGuidanceRoute {
                     let d = WorkoutAnalytics.haversineMeters(lat1: pt.lat, lon1: pt.lon, lat2: gp.lat, lon2: gp.lon)
-                    if d < minDist { minDist = d }
+                    if d <= 45.0 {
+                        onRoute = true
+                        break
+                    }
                 }
-                let off = minDist > 45.0
+                let off = !onRoute
                 self.activeActivityIsOffRoute = off
                 if off && self.activityVoiceCoachEnabled {
                     self.voiceCoach.announceOffRouteIfNeeded()
                 }
             }
+
+            // Keep activity metrics ticking reliably even when backgrounded
+            self.tickActivity()
         }
 
         locationManager.onAutoPauseChanged = { [weak self] paused in
@@ -1344,9 +1355,14 @@ final class AppEngine {
     private func tickActivity() {
         guard let activity = activeActivity else { return }
         let now = Date()
+        let rawDt = now.timeIntervalSince(lastActivityTickDate)
+        guard rawDt >= 0.8 else { return }
+        let dt = min(10.0, max(0.0, rawDt))
+        lastActivityTickDate = now
+
         activeActivityDuration = max(0, now.timeIntervalSince(activity.startDate))
         if !activeActivityIsAutoPaused {
-            activeActivityMovingSeconds += 1.0
+            activeActivityMovingSeconds += dt
         }
 
         // Interval assistant progression
@@ -1386,7 +1402,7 @@ final class AppEngine {
             let zone = HeartRateZone.zone(forHeartRate: Double(hr), maxHR: estimatedMaxHR, restingHR: zoneRestingHR)
             activeActivityZone = zone
             if !activeActivityIsAutoPaused {
-                activeActivityZoneSeconds[zone, default: 0] += 1.0
+                activeActivityZoneSeconds[zone, default: 0] += dt
             }
 
             if activityVoiceCoachEnabled, let targetZ = activeActivityTargetZone, !activeActivityIsAutoPaused {
@@ -1550,6 +1566,12 @@ final class AppEngine {
         if hrrStartDate != nil {
             tickHRRCooldown()
         }
+        if activeSession != nil && isSmartAlarmArmed {
+            tickSmartAlarm()
+        }
+        if activeActivity != nil {
+            tickActivity()
+        }
 
         let nowTimestamp = Date().timeIntervalSince1970
 
@@ -1636,6 +1658,13 @@ final class AppEngine {
         if state == .connected {
             if activeSession == nil && activeActivity == nil {
                 ensureActiveLiveSession()
+            } else if activeSession != nil && !isOfflineBackupActive, let exId = activeExerciseId {
+                Task { [weak self] in
+                    guard let self = self else { return }
+                    let started = await self.bleManager.startH10RRRecording(exerciseId: exId)
+                    self.isOfflineBackupActive = started
+                    self.recomputePowerMetrics()
+                }
             }
             startPowerTimer()
         } else {
@@ -1800,9 +1829,19 @@ final class AppEngine {
         if smartAlarmConfig.isEnabled {
             let savedTs = userDefaults.double(forKey: DefaultsKey.smartAlarmTargetTimestamp)
             if savedTs > 0 {
-                armSmartAlarm(from: Date(), restoredTarget: Date(timeIntervalSince1970: savedTs))
+                let targetDate = Date(timeIntervalSince1970: savedTs)
+                if targetDate > Date().addingTimeInterval(-900.0) {
+                    armSmartAlarm(from: Date(), restoredTarget: targetDate)
+                } else {
+                    userDefaults.removeObject(forKey: DefaultsKey.smartAlarmTargetTimestamp)
+                }
             }
         }
+    }
+
+    func refreshAfterBackupRestore() {
+        refreshMeasuredRestingHR()
+        loadTodayCounts()
     }
 
     private func closeStaleUnfinishedActivities() {
@@ -1814,7 +1853,26 @@ final class AppEngine {
         guard !unfinished.isEmpty else { return }
 
         for record in unfinished {
+            let hasData = !record.hrSamples.isEmpty || !record.routePoints.isEmpty || record.durationSeconds >= 5.0
+            if !hasData {
+                modelContainer.mainContext.delete(record)
+                continue
+            }
             record.endDate = record.startDate.addingTimeInterval(max(record.durationSeconds, 1))
+            if record.trimpScore == nil {
+                let zTotal = record.zone1Seconds + record.zone2Seconds + record.zone3Seconds + record.zone4Seconds + record.zone5Seconds
+                if zTotal > 0 {
+                    record.trimpScore = WorkoutAnalytics.computeEdwardsTRIMP(
+                        zone1Sec: record.zone1Seconds,
+                        zone2Sec: record.zone2Seconds,
+                        zone3Sec: record.zone3Seconds,
+                        zone4Sec: record.zone4Seconds,
+                        zone5Sec: record.zone5Seconds
+                    )
+                } else {
+                    _ = recalculateActivityZonesAndTRIMP(for: record)
+                }
+            }
         }
         try? modelContainer.mainContext.save()
     }

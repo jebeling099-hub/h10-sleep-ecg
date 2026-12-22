@@ -357,6 +357,10 @@ struct ECGQuickCheckSheet: View {
             guard !Task.isCancelled else { return }
 
             let summary = buildSummary()
+            if temporarilyEnabledECG {
+                temporarilyEnabledECG = false
+                engine.isECGStreamEnabled = false
+            }
             phase = .completed(summary)
         }
     }
@@ -367,8 +371,16 @@ struct ECGQuickCheckSheet: View {
         let endT = samples.last?.t ?? Date().timeIntervalSince1970
         let beats = engine.recentBeats.filter { $0.t >= startT && $0.t <= endT }
 
-        let rrs = beats.compactMap(\.rrMs)
-        let valid = RRFiltering.validityFlags(for: rrs)
+        // Exclude .artifact beats from RR validity mask so artifacts cannot skew HR or RMSSD
+        let beatsWithRR = beats.compactMap { b -> (rr: Double, isArtifact: Bool)? in
+            guard let rr = b.rrMs, rr.isFinite, rr > 0 else { return nil }
+            return (rr, b.cls == .artifact)
+        }
+        let rrs = beatsWithRR.map(\.rr)
+        var valid = RRFiltering.validityFlags(for: rrs)
+        for i in 0..<beatsWithRR.count where beatsWithRR[i].isArtifact {
+            valid[i] = false
+        }
         let stats = RRFiltering.hrStats(rrs: rrs, valid: valid)
         let rmssd = RRFiltering.pairMaskedRMSSD(rrs: rrs, valid: valid, epochSeconds: 30.0)
         let validRRs = zip(rrs, valid).compactMap { $0.1 ? $0.0 : nil }

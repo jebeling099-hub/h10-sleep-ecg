@@ -25,8 +25,15 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
     private var autoPauseEnabled: Bool = true
     private var autoPauseThresholdMps: Double = 0.6
 
+    private struct RecentSample {
+        let location: CLLocation
+        let fusedAlt: Double
+    }
+
     private var lastValidLocation: CLLocation?
-    private var recentLocations: [CLLocation] = []
+    private var lastLocationReceivedAt: Date?
+    private var recentSamples: [RecentSample] = []
+    private var autoPauseWatchdog: Timer?
     private var totalDistance: Double = 0.0
     private var elevationGain: Double = 0.0
     private var elevationLoss: Double = 0.0
@@ -86,7 +93,8 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
 
         isTracking = true
         lastValidLocation = nil
-        recentLocations = []
+        lastLocationReceivedAt = Date()
+        recentSamples = []
         totalDistance = 0.0
         elevationGain = 0.0
         elevationLoss = 0.0
@@ -101,6 +109,15 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
         locationManager.showsBackgroundLocationIndicator = true
         locationManager.startUpdatingLocation()
 
+        autoPauseWatchdog?.invalidate()
+        if autoPause {
+            autoPauseWatchdog = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.checkStationaryAutoPause()
+                }
+            }
+        }
+
         if CMAltimeter.isRelativeAltitudeAvailable() {
             altimeter.startRelativeAltitudeUpdates(to: .main) { [weak self] data, _ in
                 guard let self = self, self.isTracking, let rel = data?.relativeAltitude.doubleValue else { return }
@@ -111,10 +128,22 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
 
     func stop() {
         isTracking = false
+        autoPauseWatchdog?.invalidate()
+        autoPauseWatchdog = nil
         locationManager.stopUpdatingLocation()
         locationManager.allowsBackgroundLocationUpdates = false
         locationManager.showsBackgroundLocationIndicator = false
         altimeter.stopRelativeAltitudeUpdates()
+    }
+
+    /// Triggers auto-pause when the user comes to a full stop and CoreLocation stops firing
+    /// callbacks because movement is below `distanceFilter` (e.g. waiting at a red light).
+    private func checkStationaryAutoPause() {
+        guard isTracking, autoPauseEnabled, !isAutoPaused, let lastAt = lastLocationReceivedAt else { return }
+        if Date().timeIntervalSince(lastAt) >= 5.0 {
+            isAutoPaused = true
+            onAutoPauseChanged?(true)
+        }
     }
 
     // MARK: - CLLocationManagerDelegate
@@ -155,24 +184,36 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
             }
         }
 
-        // 3. Smoothed 10-second speed window
-        recentLocations.append(loc)
+        // 3. Fused Barometer + GPS altitude (computed BEFORE recentSamples so grade uses fused altitudes)
+        let fusedAlt: Double
+        if let baroRel = latestBarometerRelAlt {
+            if barometerBaseGPSAlt == nil && loc.verticalAccuracy >= 0 && loc.verticalAccuracy <= 25.0 {
+                barometerBaseGPSAlt = loc.altitude - baroRel
+            }
+            fusedAlt = (barometerBaseGPSAlt ?? loc.altitude) + baroRel
+        } else {
+            fusedAlt = loc.altitude
+        }
+
+        // 4. Smoothed 10-second speed window
+        lastLocationReceivedAt = Date()
+        recentSamples.append(RecentSample(location: loc, fusedAlt: fusedAlt))
         let cutoff = loc.timestamp.addingTimeInterval(-10.0)
-        recentLocations.removeAll { $0.timestamp < cutoff }
+        recentSamples.removeAll { $0.location.timestamp < cutoff }
 
         let smoothedSpeed: Double
-        if let first = recentLocations.first, recentLocations.count >= 2 {
-            let dt = loc.timestamp.timeIntervalSince(first.timestamp)
+        if let first = recentSamples.first, recentSamples.count >= 2 {
+            let dt = loc.timestamp.timeIntervalSince(first.location.timestamp)
             var windowDist = 0.0
-            for i in 1..<recentLocations.count {
-                windowDist += recentLocations[i].distance(from: recentLocations[i - 1])
+            for i in 1..<recentSamples.count {
+                windowDist += recentSamples[i].location.distance(from: recentSamples[i - 1].location)
             }
             smoothedSpeed = dt >= 1.5 ? max(0.0, windowDist / dt) : max(0.0, loc.speed)
         } else {
             smoothedSpeed = max(0.0, loc.speed)
         }
 
-        // 4. Auto-pause state machine
+        // 5. Auto-pause state machine
         if autoPauseEnabled {
             if smoothedSpeed < autoPauseThresholdMps {
                 if slowSince == nil { slowSince = loc.timestamp }
@@ -193,17 +234,6 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
             totalDistance += stepDist
         }
 
-        // 5. Fused Barometer + GPS altitude
-        let fusedAlt: Double
-        if let baroRel = latestBarometerRelAlt {
-            if barometerBaseGPSAlt == nil && loc.verticalAccuracy >= 0 && loc.verticalAccuracy <= 25.0 {
-                barometerBaseGPSAlt = loc.altitude - baroRel
-            }
-            fusedAlt = (barometerBaseGPSAlt ?? loc.altitude) + baroRel
-        } else {
-            fusedAlt = loc.altitude
-        }
-
         // Hysteresis elevation gain/loss (barometer threshold 1.5 m, GPS-only 3.0 m)
         let altStepThreshold = latestBarometerRelAlt != nil ? 1.5 : 3.0
         if let ref = lastAltRef {
@@ -219,11 +249,11 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
             lastAltRef = fusedAlt
         }
 
-        // Smoothed grade (%) over last ~25-40 m
-        if let oldest = recentLocations.first, recentLocations.count >= 3 {
-            let dist = loc.distance(from: oldest)
+        // Smoothed grade (%) using fused barometer/GPS altitudes on BOTH endpoints
+        if let oldest = recentSamples.first, recentSamples.count >= 3 {
+            let dist = loc.distance(from: oldest.location)
             if dist >= 15.0 {
-                let dH = fusedAlt - oldest.altitude
+                let dH = fusedAlt - oldest.fusedAlt
                 let rawGrade = (dH / dist) * 100.0
                 currentGradePct = min(30.0, max(-30.0, rawGrade))
             }

@@ -447,6 +447,7 @@ final class PolarH10Manager: NSObject {
         ecgTask?.cancel()
         ecgTask = Task { [weak self] in
             guard let self = self else { return }
+            var endedUnexpectedly = false
             do {
                 for try await ecgData in self.api.startEcgStreaming(deviceId, settings: settings) {
                     if Task.isCancelled { break }
@@ -461,9 +462,27 @@ final class PolarH10Manager: NSObject {
                         self.callbacks.onECG(converted)
                     }
                 }
+                if !Task.isCancelled && self.getConnected() && self.getECGStreamingEnabled() {
+                    endedUnexpectedly = true
+                }
             } catch {
-                if !Task.isCancelled && self.getConnected() && !self.getECGHasReceivedData() {
-                    self.callbacks.onECGStatus("EKG-Stream unterbrochen: \(error.localizedDescription)")
+                if !Task.isCancelled && self.getConnected() && self.getECGStreamingEnabled() {
+                    endedUnexpectedly = true
+                    self.callbacks.onECGStatus("EKG-Stream unterbrochen – wird neu gestartet…")
+                }
+            }
+
+            if endedUnexpectedly {
+                self.setECGHasReceivedData(false)
+                self.notifyActiveStreamsChanged()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if !Task.isCancelled && self.getConnected() && self.getECGStreamingEnabled() {
+                    self.bleQueue.async { [weak self] in
+                        guard let self = self, self.getConnected(), self.getECGStreamingEnabled() else { return }
+                        if self.pmdSetupTask == nil {
+                            self.startECGAndACCStreams(deviceId: deviceId)
+                        }
+                    }
                 }
             }
         }
@@ -655,9 +674,13 @@ final class PolarH10Manager: NSObject {
 
         for rawMs in exerciseData.samples {
             let ms = Double(rawMs)
-            guard ms >= 200.0 && ms <= 4000.0 else { continue }
-            cursor += ms / 1000.0
-            intervals.append(RRInterval(t: cursor, ms: ms))
+            if ms >= 200.0 && ms <= 4000.0 {
+                cursor += ms / 1000.0
+                intervals.append(RRInterval(t: cursor, ms: ms))
+            } else if ms > 4000.0 && ms <= 30_000.0 {
+                // Preserve wall-clock timeline alignment across brief contact-loss gaps without emitting a fake beat
+                cursor += ms / 1000.0
+            }
         }
         return intervals
     }
@@ -901,7 +924,9 @@ extension PolarH10Manager: PolarBleApiDeviceFeaturesObserver {
         case .feature_hr:
             startHRStream(deviceId: identifier)
         case .feature_polar_online_streaming:
-            startECGAndACCStreams(deviceId: identifier)
+            if pmdSetupTask == nil && ecgTask == nil {
+                startECGAndACCStreams(deviceId: identifier)
+            }
         case .feature_polar_device_time_setup:
             syncDeviceTime(deviceId: identifier)
         case .feature_battery_info:

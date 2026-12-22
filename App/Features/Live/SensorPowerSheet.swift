@@ -43,6 +43,7 @@ struct SensorPowerSheet: View {
                     runtimeCard
                     methodologyNoteCard
                 }
+                .ipadReadableContainer(maxWidth: 680)
                 .padding()
             }
             .background(Color(.systemGroupedBackground))
@@ -114,9 +115,11 @@ struct SensorPowerSheet: View {
 
     private var currentDrawCard: some View {
         let isConnected = engine.connection == .connected
-        let ecgOn = engine.isECGStreamActuallyActive || (isConnected && engine.isECGStreamEnabled)
-        let accOn = engine.isACCStreamActuallyActive || (isConnected && engine.isECGStreamEnabled)
-        let backupOn = engine.isOfflineBackupActive
+        let ecgOn = isConnected && engine.isECGStreamActuallyActive
+        let accOn = isConnected && engine.isACCStreamActuallyActive
+        let ecgStarting = isConnected && engine.isECGStreamEnabled && !engine.isECGStreamActuallyActive
+        let accStarting = isConnected && engine.isECGStreamEnabled && !engine.isACCStreamActuallyActive
+        let backupOn = isConnected && engine.isOfflineBackupActive
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -143,14 +146,14 @@ struct SensorPowerSheet: View {
                     drawText: "1,25 mA",
                     isActive: ecgOn,
                     activeLabel: "Aktiv",
-                    inactiveLabel: "Gestoppt"
+                    inactiveLabel: ecgStarting ? "Startet…" : "Gestoppt"
                 )
                 componentRow(
                     title: "Beschleunigung (25 Hz ACC)",
                     drawText: "0,35 mA",
                     isActive: accOn,
                     activeLabel: "Aktiv",
-                    inactiveLabel: "Gestoppt"
+                    inactiveLabel: accStarting ? "Startet…" : "Gestoppt"
                 )
                 componentRow(
                     title: "Internes H10-RR-Backup",
@@ -161,8 +164,7 @@ struct SensorPowerSheet: View {
                 )
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     private func componentRow(
