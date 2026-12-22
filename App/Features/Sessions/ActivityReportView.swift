@@ -30,6 +30,8 @@ struct ActivityReportView: View {
     @State private var stravaStatusIsError: Bool = false
     @State private var didLoad = false
     @State private var showDeleteConfirmation = false
+    @State private var isDeleting = false
+    @State private var cachedTitle: String = "Aktivität"
 
     private struct HRPoint: Identifiable {
         let id: Int
@@ -57,51 +59,57 @@ struct ActivityReportView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if engine.hrrTargetActivityID == record.id && (engine.hrrCooldownRemainingSec > 0 || engine.hrrCooldownCompleted) {
-                    hrrLiveReportCard
-                }
-                headerCard
-                if !decodedRoute.isEmpty {
-                    routeMapCard
-                    stravaAndGPXCard
-                } else {
-                    indoorExportAndDistanceCard
-                }
-                statsGrid
-                if hasEnduranceMetrics {
-                    enduranceMetricsCard
-                }
-                hrCurveCard
-                hrvAndDFACurvesCard
-                if decodedRoute.count >= 4 {
-                    elevationAndSpeedCard
-                }
-                if !splits.isEmpty {
-                    splitsCard
-                }
-                if !bestEfforts.isEmpty {
-                    bestEffortsCard
-                }
-                if !decodedLaps.isEmpty {
-                    lapsCard
-                }
-                zonesCard
-                rpeAndShoeCard
-                rhythmCard
-                ActivityEventsSection(sessionID: record.id)
+        Group {
+            if isDeleting || record.isDeleted || record.modelContext == nil {
+                Color(.systemGroupedBackground)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if engine.hrrTargetActivityID == record.id && (engine.hrrCooldownRemainingSec > 0 || engine.hrrCooldownCompleted) {
+                            hrrLiveReportCard
+                        }
+                        headerCard
+                        if !decodedRoute.isEmpty {
+                            routeMapCard
+                            stravaAndGPXCard
+                        } else {
+                            indoorExportAndDistanceCard
+                        }
+                        statsGrid
+                        if hasEnduranceMetrics {
+                            enduranceMetricsCard
+                        }
+                        hrCurveCard
+                        hrvAndDFACurvesCard
+                        if decodedRoute.count >= 4 {
+                            elevationAndSpeedCard
+                        }
+                        if !splits.isEmpty {
+                            splitsCard
+                        }
+                        if !bestEfforts.isEmpty {
+                            bestEffortsCard
+                        }
+                        if !decodedLaps.isEmpty {
+                            lapsCard
+                        }
+                        zonesCard
+                        rpeAndShoeCard
+                        rhythmCard
+                        ActivityEventsSection(sessionID: record.id)
 
-                Text(DisclaimerCopy.shortNotice)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
+                        Text(DisclaimerCopy.shortNotice)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+                    }
+                    .ipadReadableContainer()
+                    .padding()
+                }
+                .background(Color(.systemGroupedBackground))
             }
-            .ipadReadableContainer()
-            .padding()
         }
-        .background(Color(.systemGroupedBackground))
-        .navigationTitle(record.activityType.displayName)
+        .navigationTitle(cachedTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -117,15 +125,17 @@ struct ActivityReportView: View {
                 } label: {
                     Label("Löschen", systemImage: "trash")
                 }
+                .disabled(isDeleting)
             }
         }
         .alert("Aktivität löschen?", isPresented: $showDeleteConfirmation) {
             Button("Abbrechen", role: .cancel) {}
             Button("Löschen", role: .destructive) {
-                if engine.hrrTargetActivityID == record.id {
+                let aid: UUID? = record.id
+                isDeleting = true
+                if engine.hrrTargetActivityID == aid {
                     engine.cancelHRRCooldown()
                 }
-                let aid: UUID? = record.id
                 let evDesc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == aid })
                 if let linked = try? modelContext.fetch(evDesc) {
                     for ev in linked { modelContext.delete(ev) }
@@ -138,6 +148,8 @@ struct ActivityReportView: View {
             Text("Dieser Aktivitätsbericht wird dauerhaft gelöscht.")
         }
         .onAppear {
+            guard !isDeleting, !record.isDeleted, record.modelContext != nil else { return }
+            cachedTitle = record.activityType.displayName
             if !didLoad {
                 decodedSamples = record.hrSamples
                 decodedRoute = record.routePoints
@@ -160,9 +172,11 @@ struct ActivityReportView: View {
     private var hasEnduranceMetrics: Bool {
         record.cardiacDriftPercent != nil
             || record.hrr1MinDrop != nil
+            || record.hrr2MinDrop != nil
             || record.avgDFAAlpha1 != nil
             || record.trimpScore != nil
             || record.avgCadenceSPM != nil
+            || record.avgVerticalOscillationCm != nil
     }
 
     // MARK: - Header & AI CTA
@@ -350,7 +364,7 @@ struct ActivityReportView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(record.stravaUploadID != nil ? .green : .orange)
-                .disabled(isUploadingStrava)
+                .disabled(isUploadingStrava || record.stravaUploadID != nil)
 
                 if let url = gpxExportURL {
                     ShareLink(item: url) {
@@ -402,8 +416,10 @@ struct ActivityReportView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Button("Speichern") {
-                        let norm = indoorKmInput.replacingOccurrences(of: ",", with: ".")
-                        if let km = Double(norm), km >= 0 {
+                        let norm = indoorKmInput
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                            .replacingOccurrences(of: ",", with: ".")
+                        if let km = Double(norm), km.isFinite, km >= 0 {
                             record.distanceMeters = km * 1000.0
                             try? modelContext.save()
                             prepareCSVExportFile()
@@ -492,13 +508,15 @@ struct ActivityReportView: View {
                         color: dfa >= 0.75 ? .green : (dfa >= 0.50 ? .orange : .red)
                     )
                 }
-                if let hrr1 = record.hrr1MinDrop {
-                    let hrr2 = record.hrr2MinDrop.map { " / -\($0)" } ?? ""
+                if record.hrr1MinDrop != nil || record.hrr2MinDrop != nil {
+                    let hrr1Str = record.hrr1MinDrop.map { "-\($0)" } ?? "–"
+                    let hrr2Str = record.hrr2MinDrop.map { " / -\($0)" } ?? ""
+                    let goodDrop = (record.hrr1MinDrop ?? 0) >= 25 || (record.hrr2MinDrop ?? 0) >= 40
                     statTile(
                         title: "HRR (1m / 2m)",
-                        value: "-\(hrr1)\(hrr2) bpm",
+                        value: "\(hrr1Str)\(hrr2Str) bpm",
                         icon: "arrow.down.heart.fill",
-                        color: hrr1 >= 25 ? .green : .orange
+                        color: goodDrop ? .green : .orange
                     )
                 }
                 if let trimp = record.trimpScore {
@@ -648,6 +666,7 @@ struct ActivityReportView: View {
                     .chartYScale(domain: 0.2...1.5)
                     .chartXSelection(value: $scrubbedDate)
                     .frame(height: 140)
+                    .clipped()
                 }
             }
 
@@ -691,19 +710,32 @@ struct ActivityReportView: View {
             Text("Höhenprofil & Tempo")
                 .font(.headline)
 
+            let validAlts = chartPts.map(\.alt).filter(\.isFinite)
+            let rawMinAlt = validAlts.min() ?? 0
+            let rawMaxAlt = validAlts.max() ?? 100
+            let altPad = max(5.0, (rawMaxAlt - rawMinAlt) * 0.12)
+            let minAltDomain = (rawMinAlt - altPad).rounded(.down)
+            let maxAltDomain = max(minAltDomain + 10.0, (rawMaxAlt + altPad).rounded(.up))
+
             VStack(alignment: .leading, spacing: 4) {
                 Text("Höhe (m)")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.teal)
                 Chart(chartPts) { pt in
-                    AreaMark(x: .value("Zeit", pt.date), y: .value("Höhe", pt.alt))
-                        .foregroundStyle(.teal.opacity(0.22))
+                    AreaMark(
+                        x: .value("Zeit", pt.date),
+                        yStart: .value("Min", minAltDomain),
+                        yEnd: .value("Höhe", pt.alt)
+                    )
+                    .foregroundStyle(.teal.opacity(0.22))
                     LineMark(x: .value("Zeit", pt.date), y: .value("Höhe", pt.alt))
                         .foregroundStyle(.teal)
                         .lineStyle(StrokeStyle(lineWidth: 2))
                 }
+                .chartYScale(domain: minAltDomain...maxAltDomain)
                 .chartXSelection(value: $scrubbedDate)
                 .frame(height: 110)
+                .clipped()
             }
 
             VStack(alignment: .leading, spacing: 4) {

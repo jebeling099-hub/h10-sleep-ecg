@@ -175,7 +175,7 @@ struct HRVMetricDetailView: View {
 
                 if let val = currentValue, val.isFinite {
                     let band = activeBand(for: val)
-                    Text("\(band.label) (Alter \(userAge))")
+                    Text(metric == .meanHR ? band.label : "\(band.label) (Alter \(userAge))")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
@@ -239,17 +239,38 @@ struct HRVMetricDetailView: View {
             }
             .frame(height: 38)
 
-            HStack {
-                ForEach(bands) { band in
-                    Text(formatTick(band.lower))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Spacer()
+            // Position numeric tick labels proportionally to match exact band boundaries (with collision spacing)
+            GeometryReader { geo in
+                let totalWidth = max(40, geo.size.width)
+                let tickValues: [(value: Double, label: String)] = bands.map { ($0.lower, formatTick($0.lower)) } + [(maxScale, "\(formatTick(maxScale))+")]
+                let placedTicks: [(x: CGFloat, label: String)] = {
+                    var out: [(CGFloat, String)] = []
+                    for (idx, item) in tickValues.enumerated() {
+                        let norm = min(1.0, max(0.0, (item.value - minScale) / span))
+                        let rawX = norm * totalWidth
+                        let clampedX = min(totalWidth - 14, max(14, rawX))
+                        if idx == 0 || idx == tickValues.count - 1 {
+                            if let last = out.last, abs(clampedX - last.0) < 26 {
+                                out.removeLast()
+                            }
+                            out.append((clampedX, item.label))
+                        } else if let last = out.last, abs(clampedX - last.0) >= 28 {
+                            out.append((clampedX, item.label))
+                        }
+                    }
+                    return out
+                }()
+
+                ZStack {
+                    ForEach(Array(placedTicks.enumerated()), id: \.offset) { _, tick in
+                        Text(tick.label)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .position(x: tick.x, y: 8)
+                    }
                 }
-                Text("\(formatTick(maxScale))+")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
             }
+            .frame(height: 16)
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(bands) { band in

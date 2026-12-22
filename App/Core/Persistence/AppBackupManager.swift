@@ -140,11 +140,11 @@ enum AppBackupError: LocalizedError {
 enum AppBackupManager {
     static func exportBackupFile(context: ModelContext) throws -> URL {
         let engine = AppEngine.shared
-        let sleeps = (try? context.fetch(FetchDescriptor<SleepSessionRecord>())) ?? []
-        let acts = (try? context.fetch(FetchDescriptor<ActivitySessionRecord>())) ?? []
-        let events = (try? context.fetch(FetchDescriptor<RhythmEventRecord>())) ?? []
-        let lives = (try? context.fetch(FetchDescriptor<LiveSessionRecord>())) ?? []
-        let shoes = (try? context.fetch(FetchDescriptor<ShoeRecord>())) ?? []
+        let sleeps = try context.fetch(FetchDescriptor<SleepSessionRecord>())
+        let acts = try context.fetch(FetchDescriptor<ActivitySessionRecord>())
+        let events = try context.fetch(FetchDescriptor<RhythmEventRecord>())
+        let lives = try context.fetch(FetchDescriptor<LiveSessionRecord>())
+        let shoes = try context.fetch(FetchDescriptor<ShoeRecord>())
 
         let payload = AppBackupPayload(
             schemaVersion: 1,
@@ -202,7 +202,12 @@ enum AppBackupManager {
         )
 
         let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
+        let isoFractional = ISO8601DateFormatter()
+        isoFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        encoder.dateEncodingStrategy = .custom { date, enc in
+            var container = enc.singleValueContainer()
+            try container.encode(isoFractional.string(from: date))
+        }
         let data = try encoder.encode(payload)
 
         let df = DateFormatter()
@@ -216,18 +221,29 @@ enum AppBackupManager {
 
     static func importBackup(from data: Data, context: ModelContext) throws -> AppBackupRestoreReport {
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let isoFractional = ISO8601DateFormatter()
+        isoFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoWhole = ISO8601DateFormatter()
+        isoWhole.formatOptions = [.withInternetDateTime]
+        decoder.dateDecodingStrategy = .custom { dec in
+            let container = try dec.singleValueContainer()
+            let str = try container.decode(String.self)
+            if let d = isoFractional.date(from: str) ?? isoWhole.date(from: str) {
+                return d
+            }
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Ungültiges ISO8601-Datum: \(str)")
+        }
         let payload = try decoder.decode(AppBackupPayload.self, from: data)
         guard payload.schemaVersion == 1 else {
             throw AppBackupError.unsupportedSchema(payload.schemaVersion)
         }
 
         // Existing IDs for safe, duplicate-free merge (updated in-loop so duplicates inside the JSON cannot crash SwiftData)
-        var existingSleepIDs = Set(((try? context.fetch(FetchDescriptor<SleepSessionRecord>())) ?? []).map(\.id))
-        var existingActIDs = Set(((try? context.fetch(FetchDescriptor<ActivitySessionRecord>())) ?? []).map(\.id))
-        var existingEventIDs = Set(((try? context.fetch(FetchDescriptor<RhythmEventRecord>())) ?? []).map(\.id))
-        var existingLiveIDs = Set(((try? context.fetch(FetchDescriptor<LiveSessionRecord>())) ?? []).map(\.id))
-        let existingShoes = (try? context.fetch(FetchDescriptor<ShoeRecord>())) ?? []
+        var existingSleepIDs = Set((try context.fetch(FetchDescriptor<SleepSessionRecord>())).map(\.id))
+        var existingActIDs = Set((try context.fetch(FetchDescriptor<ActivitySessionRecord>())).map(\.id))
+        var existingEventIDs = Set((try context.fetch(FetchDescriptor<RhythmEventRecord>())).map(\.id))
+        var existingLiveIDs = Set((try context.fetch(FetchDescriptor<LiveSessionRecord>())).map(\.id))
+        let existingShoes = try context.fetch(FetchDescriptor<ShoeRecord>())
         var existingShoeIDs = Set(existingShoes.map(\.id))
         var hasDefaultShoe = existingShoes.contains(where: \.isDefault)
 
@@ -337,7 +353,12 @@ enum AppBackupManager {
             impShoes += 1
         }
 
-        try context.save()
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
 
         // Apply profile & zone preferences only AFTER SwiftData commit succeeds
         let engine = AppEngine.shared
@@ -348,12 +369,7 @@ enum AppBackupManager {
         engine.manualRestingHR = payload.manualRestingHR
         engine.refreshAfterBackupRestore()
 
-        var impMemories = 0
-        for m in payload.aiMemory {
-            if AIMemoryStore.shared.add(m.text, category: m.category) {
-                impMemories += 1
-            }
-        }
+        let impMemories = AIMemoryStore.shared.mergeRestored(payload.aiMemory)
 
         return AppBackupRestoreReport(
             importedSleeps: impSleeps,

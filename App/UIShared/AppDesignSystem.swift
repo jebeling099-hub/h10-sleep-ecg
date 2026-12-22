@@ -1,6 +1,12 @@
 import SwiftUI
 import Observation
 
+enum RootSheet: String, Identifiable {
+    case settings
+    case power
+    var id: String { rawValue }
+}
+
 /// Central UI router for top-level navigation and universal Settings / Sensor Power sheets.
 @MainActor
 @Observable
@@ -8,8 +14,29 @@ final class AppRouter {
     static let shared = AppRouter()
 
     var selectedTab: AppTab = .sleep
-    var showSettings: Bool = false
-    var showPowerSheet: Bool = false
+    var activeSheet: RootSheet?
+
+    var showSettings: Bool {
+        get { activeSheet == .settings }
+        set {
+            if newValue {
+                activeSheet = .settings
+            } else if activeSheet == .settings {
+                activeSheet = nil
+            }
+        }
+    }
+
+    var showPowerSheet: Bool {
+        get { activeSheet == .power }
+        set {
+            if newValue {
+                activeSheet = .power
+            } else if activeSheet == .power {
+                activeSheet = nil
+            }
+        }
+    }
 
     private init() {}
 }

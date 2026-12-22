@@ -78,7 +78,8 @@ public final class RealtimeAnalyzer {
 
         let fs = max(1.0, config.ecgSampleRate)
         self.emgHP = BiquadFilter.butterworthHighpass(cutoffHz: min(25.0, fs * 0.4), sampleRate: fs)
-        self.emgBuffer = RingBuffer<(index: Int64, value: Double)>(capacity: max(130, Int(ceil(2.0 * fs))))
+        // Match RPeakDetector's 2.8 s search-back buffer so pre-QRS EMG (-150 ms) is still present for rescued beats
+        self.emgBuffer = RingBuffer<(index: Int64, value: Double)>(capacity: max(130, Int(ceil(2.8 * fs))))
         self.prStartOffset = -Int(round(0.220 * fs))
         self.prEndOffset = -Int(round(0.050 * fs))
         self.preQrsStartOffset = -Int(round(0.150 * fs))
@@ -142,7 +143,13 @@ public final class RealtimeAnalyzer {
                     movementMG: respActivity.currentMovementMG,
                     strictness: config.detectionStrictness
                 ) {
-                    handleClassifiedBeat(result.beat, prSegment: result.prSegment, hasECG: true)
+                    handleClassifiedBeat(
+                        result.beat,
+                        prSegment: result.prSegment,
+                        signalQuality: result.signalQuality,
+                        movementMG: result.movementMG,
+                        hasECG: true
+                    )
                     newBeats.append(result.beat)
                 }
             }
@@ -190,7 +197,13 @@ public final class RealtimeAnalyzer {
             let cls: BeatClass = isPlausible ? .normal : .artifact
             let beat = Beat(t: interval.t, rrMs: interval.ms, amplitudeUV: 0, cls: cls)
             lastFallbackBeatTime = interval.t
-            handleClassifiedBeat(beat, prSegment: nil, hasECG: false)
+            handleClassifiedBeat(
+                beat,
+                prSegment: nil,
+                signalQuality: .good,
+                movementMG: respActivity.currentMovementMG,
+                hasECG: false
+            )
             newBeats.append(beat)
         }
 
@@ -272,7 +285,13 @@ public final class RealtimeAnalyzer {
 
     // MARK: - Internal helpers
 
-    private func handleClassifiedBeat(_ beat: Beat, prSegment: [Double]?, hasECG: Bool) {
+    private func handleClassifiedBeat(
+        _ beat: Beat,
+        prSegment: [Double]?,
+        signalQuality beatQuality: SignalQuality,
+        movementMG beatMovementMG: Double,
+        hasECG: Bool
+    ) {
         if hasECG {
             beatHistory.append(beat)
         }
@@ -288,7 +307,7 @@ public final class RealtimeAnalyzer {
         }
         hrvTracker.processBeat(beat)
         epochAggregator.recordBeat(beat)
-        let quality: SignalQuality = hasECG ? artifactDetector.signalQuality : .good
+        let quality: SignalQuality = hasECG ? beatQuality : .good
         arrhythmiaDetector.processBeat(
             beat,
             prSegment: prSegment,
@@ -296,16 +315,26 @@ public final class RealtimeAnalyzer {
             hasECG: hasECG
         ) { [weak self] gapStart, gapEnd in
             guard let self = self else { return true }
-            return hasECG ? self.verifyCleanPauseGap(start: gapStart, end: gapEnd) : true
+            return hasECG ? self.verifyCleanPauseGap(
+                start: gapStart,
+                end: gapEnd,
+                beatQuality: beatQuality,
+                beatMovementMG: beatMovementMG
+            ) : true
         }
     }
 
     /// Inspect raw ECG inside `(start + 0.25 ... end - 0.25)` to verify a pause is genuine:
     /// suppress if there is an undetected R-like peak (> 35% median R-peak amplitude),
     /// saturation, no-contact, or strong ACC movement.
-    private func verifyCleanPauseGap(start: Timestamp, end: Timestamp) -> Bool {
-        guard artifactDetector.signalQuality != .noContact else { return false }
-        guard respActivity.currentMovementMG <= 150.0 else { return false }
+    private func verifyCleanPauseGap(
+        start: Timestamp,
+        end: Timestamp,
+        beatQuality: SignalQuality,
+        beatMovementMG: Double
+    ) -> Bool {
+        guard beatQuality != .noContact else { return false }
+        guard beatMovementMG <= 150.0 else { return false }
 
         let innerStart = start + 0.25
         let innerEnd = end - 0.25

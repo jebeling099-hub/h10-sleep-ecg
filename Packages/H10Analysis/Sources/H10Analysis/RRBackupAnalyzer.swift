@@ -4,15 +4,15 @@ import Foundation
 public enum RRBackupAnalyzer {
     /// Build epochs from the H10 internal RR recording (used to fill gaps of the stream).
     public static func epochs(from rr: [RRInterval], epochSeconds: Double = 30) -> [EpochSummary] {
-        guard !rr.isEmpty, epochSeconds > 0 else { return [] }
-        let sorted = rr.sorted { $0.t < $1.t }
+        guard !rr.isEmpty, epochSeconds.isFinite, epochSeconds > 0 else { return [] }
+        let sorted = rr.filter { $0.t.isFinite }.sorted { $0.t < $1.t }
+        guard !sorted.isEmpty else { return [] }
         let baseTime = sorted[0].t
 
         var result: [EpochSummary] = []
         var currentBucket = 0
         var rawBucketRRs: [Double] = []
         var totalCount = 0
-        var badCount = 0
 
         func flushBucket(_ bucket: Int) {
             guard totalCount > 0 else { return }
@@ -20,6 +20,7 @@ public enum RRBackupAnalyzer {
             let meanHR: Double?
             let minHR: Double?
             let rmssd: Double?
+            var invalidCount = 0
 
             if !rawBucketRRs.isEmpty {
                 let valid = RRFiltering.validityFlags(for: rawBucketRRs)
@@ -27,13 +28,14 @@ public enum RRBackupAnalyzer {
                 meanHR = stats.meanHR
                 minHR = stats.minHR
                 rmssd = RRFiltering.pairMaskedRMSSD(rrs: rawBucketRRs, valid: valid, epochSeconds: epochSeconds)
+                for v in valid where !v { invalidCount += 1 }
             } else {
                 meanHR = nil
                 minHR = nil
                 rmssd = nil
             }
 
-            let artifactFraction = Double(badCount) / Double(totalCount)
+            let artifactFraction = Double(invalidCount) / Double(totalCount)
             result.append(EpochSummary(
                 start: start,
                 duration: epochSeconds,
@@ -50,22 +52,17 @@ public enum RRBackupAnalyzer {
         }
 
         for interval in sorted {
-            guard interval.t.isFinite else { continue }
             let bucket = max(0, Int(floor((interval.t - baseTime) / epochSeconds)))
             if bucket != currentBucket {
                 flushBucket(currentBucket)
                 rawBucketRRs.removeAll(keepingCapacity: true)
                 totalCount = 0
-                badCount = 0
                 currentBucket = bucket
             }
             totalCount += 1
             // Keep all intervals in physical order so RRFiltering.validityFlags marks out-of-range
-            // intervals invalid in-place without shrinking the array across gaps.
+            // and outlier intervals invalid in-place without shrinking the array across gaps.
             rawBucketRRs.append(interval.ms)
-            if !(interval.ms.isFinite && interval.ms >= 250.0 && interval.ms <= 2500.0) {
-                badCount += 1
-            }
         }
         flushBucket(currentBucket)
 

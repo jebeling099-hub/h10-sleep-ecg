@@ -67,6 +67,30 @@ final class AIMemoryStore {
         return true
     }
 
+    /// Merges restored backup memories preserving original `id` and `createdAt`, sorted newest-first.
+    @discardableResult
+    func mergeRestored(_ restored: [AIMemoryItem]) -> Int {
+        var existingTexts = Set(items.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        var addedCount = 0
+        for item in restored {
+            let cleaned = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard cleaned.count >= 3 else { continue }
+            let normalized = cleaned.lowercased()
+            guard !existingTexts.contains(normalized) else { continue }
+            existingTexts.insert(normalized)
+            items.append(AIMemoryItem(id: item.id, text: cleaned, category: item.category, createdAt: item.createdAt))
+            addedCount += 1
+        }
+        if addedCount > 0 {
+            items.sort { $0.createdAt > $1.createdAt }
+            if items.count > Self.maxItems {
+                items = Array(items.prefix(Self.maxItems))
+            }
+            save()
+        }
+        return addedCount
+    }
+
     func remove(id: UUID) {
         items.removeAll { $0.id == id }
         save()

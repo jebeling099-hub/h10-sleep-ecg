@@ -88,16 +88,16 @@ enum GeminiModelStore {
         }
 
         add(primary)
-        add("gemini-flash-lite-latest")
-        add("gemini-3.5-flash-lite")
-        add("gemini-3.1-flash-lite")
-        add("gemini-3.8-flash")
+        // Prefer real fetched models for the user's API key before static fallback IDs
         for m in availableModels where m.id.lowercased().contains("flash-lite") {
             add(m.id)
         }
         for m in availableModels where m.id.lowercased().contains("flash") && !m.id.lowercased().contains("preview") {
             add(m.id)
         }
+        add("gemini-flash-lite-latest")
+        add("gemini-2.5-flash-lite")
+        add("gemini-2.5-flash")
         return Array(list.prefix(4))
     }
 }
@@ -253,6 +253,10 @@ enum GeminiAPIClient {
         let response: URLResponse
         do {
             (data, response) = try await URLSession.shared.data(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            throw CancellationError()
         } catch {
             throw GeminiAPIError.network(error)
         }
@@ -314,11 +318,13 @@ enum GeminiAPIClient {
             ? GeminiModelStore.fallbackCandidates(startingWith: primary)
             : [primary]
 
+        var primaryError: Error?
         var lastError: Error = GeminiAPIError.emptyResponse
 
         for (idx, candidateModel) in candidates.enumerated() {
             let maxAttempts = (idx == 0) ? 2 : 1 // 1 quick retry on primary 503, then move to fallback
             attemptLoop: for attempt in 0..<maxAttempts {
+                try Task.checkCancellation()
                 do {
                     let text = try await executeSingleCall(
                         contextSummary: contextSummary,
@@ -332,12 +338,17 @@ enum GeminiAPIClient {
                         usedModelID: candidateModel,
                         usedFallback: candidateModel != primary
                     )
+                } catch is CancellationError {
+                    throw CancellationError()
                 } catch let err as GeminiAPIError {
+                    if idx == 0 {
+                        primaryError = err
+                    }
                     lastError = err
                     switch err {
                     case let .httpError(code, _) where code == 503 || code == 429 || code == 404:
                         if code == 503 && attempt + 1 < maxAttempts {
-                            try? await Task.sleep(nanoseconds: 1_800_000_000)
+                            try await Task.sleep(nanoseconds: 1_800_000_000)
                             continue attemptLoop
                         }
                         break attemptLoop // immediately advance to next fallback candidate
@@ -350,6 +361,14 @@ enum GeminiAPIClient {
             }
         }
 
+        // Preserve primary 503/429 error instead of masking it with a fallback candidate's 404
+        if let pErr = primaryError,
+           case let GeminiAPIError.httpError(pCode, _) = pErr,
+           (pCode == 503 || pCode == 429),
+           case let GeminiAPIError.httpError(lCode, _) = lastError,
+           lCode == 404 {
+            throw pErr
+        }
         throw lastError
     }
 
@@ -376,6 +395,18 @@ enum GeminiAPIClient {
         var apiContents: [GenerateRequest.Content] = []
         var injectedContext = false
 
+        func appendTurn(role: String, parts: [GenerateRequest.Part]) {
+            if let last = apiContents.last, last.role == role {
+                // Coalesce adjacent same-role turns (e.g. after a failed prior turn) so Gemini never rejects with HTTP 400
+                apiContents[apiContents.count - 1] = GenerateRequest.Content(
+                    role: role,
+                    parts: last.parts + parts
+                )
+            } else {
+                apiContents.append(.init(role: role, parts: parts))
+            }
+        }
+
         // Gemini API requires `contents` to start with role "user" and carry context + optional image
         if let first = messages.first, first.role == .model {
             var introParts: [GenerateRequest.Part] = [
@@ -384,7 +415,7 @@ enum GeminiAPIClient {
             if let png = imagePNGData, !png.isEmpty {
                 introParts.append(GenerateRequest.Part(pngData: png))
             }
-            apiContents.append(.init(role: "user", parts: introParts))
+            appendTurn(role: "user", parts: introParts)
             injectedContext = true
         }
 
@@ -402,11 +433,14 @@ enum GeminiAPIClient {
                 if let png = imagePNGData, !png.isEmpty {
                     parts.append(GenerateRequest.Part(pngData: png))
                 }
-                apiContents.append(.init(role: msg.role.rawValue, parts: parts))
+                appendTurn(role: msg.role.rawValue, parts: parts)
                 injectedContext = true
             } else {
-                apiContents.append(.init(role: msg.role.rawValue, parts: [.init(text: msg.text)]))
+                appendTurn(role: msg.role.rawValue, parts: [.init(text: msg.text)])
             }
+        }
+        guard !apiContents.isEmpty else {
+            throw GeminiAPIError.emptyResponse
         }
 
         let payload = GenerateRequest(
@@ -421,6 +455,10 @@ enum GeminiAPIClient {
         let response: URLResponse
         do {
             (data, response) = try await URLSession.shared.data(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            throw CancellationError()
         } catch {
             throw GeminiAPIError.network(error)
         }

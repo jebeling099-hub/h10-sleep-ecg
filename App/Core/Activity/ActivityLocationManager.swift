@@ -93,7 +93,7 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
 
         isTracking = true
         lastValidLocation = nil
-        lastLocationReceivedAt = Date()
+        lastLocationReceivedAt = nil
         recentSamples = []
         totalDistance = 0.0
         elevationGain = 0.0
@@ -139,9 +139,13 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
     /// Triggers auto-pause when the user comes to a full stop and CoreLocation stops firing
     /// callbacks because movement is below `distanceFilter` (e.g. waiting at a red light).
     private func checkStationaryAutoPause() {
-        guard isTracking, autoPauseEnabled, !isAutoPaused, let lastAt = lastLocationReceivedAt else { return }
+        guard isTracking, autoPauseEnabled, !isAutoPaused,
+              lastValidLocation != nil,
+              let lastAt = lastLocationReceivedAt else { return }
         if Date().timeIntervalSince(lastAt) >= 5.0 {
             isAutoPaused = true
+            recentSamples.removeAll(keepingCapacity: true)
+            slowSince = Date()
             onAutoPauseChanged?(true)
         }
     }
@@ -184,20 +188,22 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
             }
         }
 
-        // 3. Fused Barometer + GPS altitude (only add baroRel once anchored to avoid double-counting GPS + baro climb)
+        // 3. Fused Barometer + GPS altitude (only add baroRel once anchored; ignore invalid GPS altitude verticalAccuracy < 0)
+        let hasValidGPSAlt = loc.verticalAccuracy >= 0 && loc.verticalAccuracy <= 25.0
         let fusedAlt: Double
         if let baroRel = latestBarometerRelAlt {
-            if barometerBaseGPSAlt == nil && loc.verticalAccuracy >= 0 && loc.verticalAccuracy <= 25.0 {
+            if barometerBaseGPSAlt == nil && hasValidGPSAlt {
                 barometerBaseGPSAlt = loc.altitude - baroRel
             }
             if let base = barometerBaseGPSAlt {
                 fusedAlt = base + baroRel
             } else {
-                fusedAlt = loc.altitude
+                fusedAlt = hasValidGPSAlt ? loc.altitude : (lastAltRef ?? loc.altitude)
             }
         } else {
-            fusedAlt = loc.altitude
+            fusedAlt = hasValidGPSAlt ? loc.altitude : (lastAltRef ?? loc.altitude)
         }
+        let hasValidAltitude = (barometerBaseGPSAlt != nil) || hasValidGPSAlt
 
         // 4. Smoothed 10-second speed window
         lastLocationReceivedAt = Date()
@@ -219,18 +225,24 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
 
         // 5. Auto-pause state machine
         if autoPauseEnabled {
-            if smoothedSpeed < autoPauseThresholdMps {
+            if isAutoPaused {
+                // Require genuine fresh movement (not stale pre-stop window speed) to resume
+                let freshMove = (loc.speed >= autoPauseThresholdMps)
+                    || (recentSamples.count >= 2 && smoothedSpeed >= autoPauseThresholdMps)
+                if freshMove {
+                    slowSince = nil
+                    isAutoPaused = false
+                    onAutoPauseChanged?(false)
+                }
+            } else if smoothedSpeed < autoPauseThresholdMps {
                 if slowSince == nil { slowSince = loc.timestamp }
-                if !isAutoPaused, let s = slowSince, loc.timestamp.timeIntervalSince(s) >= 4.0 {
+                if let s = slowSince, loc.timestamp.timeIntervalSince(s) >= 4.0 {
                     isAutoPaused = true
+                    recentSamples.removeAll(keepingCapacity: true)
                     onAutoPauseChanged?(true)
                 }
             } else {
                 slowSince = nil
-                if isAutoPaused {
-                    isAutoPaused = false
-                    onAutoPauseChanged?(false)
-                }
             }
         }
 
@@ -238,28 +250,30 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
             totalDistance += stepDist
         }
 
-        // Hysteresis elevation gain/loss (barometer threshold 1.5 m, GPS-only 3.0 m)
-        let altStepThreshold = latestBarometerRelAlt != nil ? 1.5 : 3.0
-        if let ref = lastAltRef {
-            let dAlt = fusedAlt - ref
-            if dAlt >= altStepThreshold {
-                if !isAutoPaused { elevationGain += dAlt }
-                lastAltRef = fusedAlt
-            } else if dAlt <= -altStepThreshold {
-                if !isAutoPaused { elevationLoss += abs(dAlt) }
+        // Hysteresis elevation gain/loss (barometer threshold 1.5 m only when anchored, GPS-only 3.0 m)
+        if hasValidAltitude {
+            let altStepThreshold = barometerBaseGPSAlt != nil ? 1.5 : 3.0
+            if let ref = lastAltRef {
+                let dAlt = fusedAlt - ref
+                if dAlt >= altStepThreshold {
+                    if !isAutoPaused { elevationGain += dAlt }
+                    lastAltRef = fusedAlt
+                } else if dAlt <= -altStepThreshold {
+                    if !isAutoPaused { elevationLoss += abs(dAlt) }
+                    lastAltRef = fusedAlt
+                }
+            } else {
                 lastAltRef = fusedAlt
             }
-        } else {
-            lastAltRef = fusedAlt
-        }
 
-        // Smoothed grade (%) using fused barometer/GPS altitudes on BOTH endpoints
-        if let oldest = recentSamples.first, recentSamples.count >= 3 {
-            let dist = loc.distance(from: oldest.location)
-            if dist >= 15.0 {
-                let dH = fusedAlt - oldest.fusedAlt
-                let rawGrade = (dH / dist) * 100.0
-                currentGradePct = min(30.0, max(-30.0, rawGrade))
+            // Smoothed grade (%) using fused barometer/GPS altitudes on BOTH endpoints
+            if let oldest = recentSamples.first, recentSamples.count >= 3 {
+                let dist = loc.distance(from: oldest.location)
+                if dist >= 15.0 {
+                    let dH = fusedAlt - oldest.fusedAlt
+                    let rawGrade = (dH / dist) * 100.0
+                    currentGradePct = min(30.0, max(-30.0, rawGrade))
+                }
             }
         }
 

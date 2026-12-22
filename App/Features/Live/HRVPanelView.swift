@@ -107,7 +107,7 @@ struct HRVPanelView: View {
             if points.count < 2 {
                 chartEmptyPlaceholder("Noch nicht genügend RR-Intervalle")
             } else {
-                let minMS = max(250, (points.map(\.ms).min() ?? 500) - 50)
+                let minMS = max(200, (points.map(\.ms).min() ?? 500) - 50)
                 let maxMS = min(2500, (points.map(\.ms).max() ?? 1100) + 50)
                 let safeMax = max(maxMS, minMS + 100)
 
@@ -122,6 +122,7 @@ struct HRVPanelView: View {
                 .chartYScale(domain: minMS...safeMax)
                 .chartYAxisLabel("ms")
                 .frame(height: 150)
+                .clipped()
             }
         }
     }

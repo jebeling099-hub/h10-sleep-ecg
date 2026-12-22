@@ -504,10 +504,20 @@ struct TrendsHubView: View {
             return (n.startDate, r)
         }
 
+        let hasScore = scorePts.count >= 2
+        let hasRHR = rhrPts.count >= 2
+        let hasRMSSD = rmssdPts.count >= 2
+
         return VStack(alignment: .leading, spacing: 18) {
             AppSectionHeader(title: "Langzeit-Verläufe", icon: "chart.xyaxis.line", color: .indigo)
 
-            if scorePts.count >= 2 {
+            if !hasScore && !hasRHR && !hasRMSSD {
+                Text("Ab 2 ausgewerteten Nächten im gewählten Zeitraum erscheinen hier deine Verläufe für Schlaf-Score, Ruhepuls und RMSSD.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if hasScore {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Schlaf-Score")
                         .font(.caption.weight(.semibold))
@@ -526,10 +536,10 @@ struct TrendsHubView: View {
                 }
             }
 
-            if rhrPts.count >= 2 {
+            if hasRHR {
                 let minRHR = max(30.0, ((rhrPts.map(\.1).min() ?? 50) - 4.0).rounded(.down))
                 let maxRHR = min(120.0, ((rhrPts.map(\.1).max() ?? 70) + 4.0).rounded(.up))
-                Divider()
+                if hasScore { Divider() }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Nächtlicher Ruhepuls (bpm)")
                         .font(.caption.weight(.semibold))
@@ -546,8 +556,8 @@ struct TrendsHubView: View {
                 }
             }
 
-            if rmssdPts.count >= 2 {
-                Divider()
+            if hasRMSSD {
+                if hasScore || hasRHR { Divider() }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Nächtliche HRV / RMSSD (ms)")
                         .font(.caption.weight(.semibold))
@@ -595,6 +605,14 @@ struct TrendsHubView: View {
                 Spacer()
             }
 
+            // Dynamic even-hour Y-axis domain so bars aren't compressed by empty 18:00-22:00 space
+            // and late wake-ups (>10:00) or early bedtimes (<22:00) still have proper ticks & gridlines.
+            let minOnset = reg.points.map(\.onsetHoursFrom18).min() ?? 4.0
+            let maxWake = reg.points.map(\.wakeHoursFrom18).max() ?? 14.0
+            let minY = max(0.0, floor((minOnset - 0.5) / 2.0) * 2.0)
+            let maxY = min(24.0, max(minY + 4.0, ceil((maxWake + 0.5) / 2.0) * 2.0))
+            let yTicks = Array(stride(from: minY, through: maxY, by: 2.0))
+
             // Shift sleep-night anchor by -6 h so a 00:30 bedtime and a 23:30 bedtime on the same
             // calendar day map to distinct night buckets instead of colliding on one bar.
             Chart(reg.points) { pt in
@@ -607,8 +625,9 @@ struct TrendsHubView: View {
                 .foregroundStyle(Color.indigo.gradient)
                 .cornerRadius(5)
             }
+            .chartYScale(domain: minY...maxY)
             .chartYAxis {
-                AxisMarks(values: [4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0]) { value in
+                AxisMarks(values: yTicks) { value in
                     AxisGridLine()
                     if let h = value.as(Double.self) {
                         let clockH = (Int(h) + 18) % 24

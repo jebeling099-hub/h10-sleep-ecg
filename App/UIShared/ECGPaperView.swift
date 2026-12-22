@@ -259,23 +259,25 @@ struct ECGPaperCanvas: View {
             let x1 = CGFloat(prev.t - startTime) * pointsPerSecond
             let x2 = CGFloat(curr.t - startTime) * pointsPerSecond
             let spacing = x2 - x1
-            guard spacing >= 38 else { continue }
-
-            let midX = (x1 + x2) * 0.5
-            guard midX >= 22 && midX <= size.width - 22 else { continue }
-
             let rrMs = Int((dt * 1000.0).rounded())
             let textStr = "\(rrMs) ms"
-
-            let pillRect = CGRect(x: midX - 21, y: labelY - 7, width: 42, height: 14)
-            let pillPath = Path(roundedRect: pillRect, cornerRadius: 4)
-            context.fill(pillPath, with: .color(Color.black.opacity(0.55)))
 
             let resolved = context.resolve(
                 Text(textStr)
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
                     .foregroundColor(.white)
             )
+            let measuredWidth = resolved.measure(in: size).width
+            let pillWidth = max(42, ceil(measuredWidth) + 8)
+            guard spacing >= pillWidth + 6 else { continue }
+
+            let midX = (x1 + x2) * 0.5
+            let halfPill = pillWidth * 0.5
+            guard midX >= halfPill + 2 && midX <= size.width - halfPill - 2 else { continue }
+
+            let pillRect = CGRect(x: midX - halfPill, y: labelY - 7, width: pillWidth, height: 14)
+            let pillPath = Path(roundedRect: pillRect, cornerRadius: 4)
+            context.fill(pillPath, with: .color(Color.black.opacity(0.55)))
             context.draw(resolved, at: CGPoint(x: midX, y: labelY), anchor: .center)
         }
     }
@@ -411,8 +413,38 @@ struct ZoomableECGSnippetView: View {
         min(3.0, max(0.5, zoomScale * gestureMagnification))
     }
 
-    private var canvasWidth: CGFloat {
-        max(300, CGFloat(durationSeconds * ECGPaperCanvas.mmPerSecond) * pointsPerMM * effectiveZoom)
+    private struct StripTile: Identifiable {
+        let id: Int
+        let start: Timestamp
+        let duration: Double
+        let samples: [ECGSample]
+        let beats: [Beat]
+    }
+
+    /// Split long strips into 5-second tiles so individual SwiftUI `Canvas` Metal textures
+    /// stay well under iOS's 16,384 px hardware limit even at 3.0× zoom on @3x displays.
+    private var tiles: [StripTile] {
+        let totalDur = max(1.0, durationSeconds)
+        let tileDur = 5.0
+        let tileCount = max(1, Int(ceil(totalDur / tileDur)))
+        let overlap = 0.25
+        var result: [StripTile] = []
+        result.reserveCapacity(tileCount)
+
+        for idx in 0..<tileCount {
+            let tStart = startTime + Double(idx) * tileDur
+            let remaining = max(0.5, (startTime + totalDur) - tStart)
+            let dur = min(tileDur, remaining)
+            let tEnd = tStart + dur
+            let tileSamples = samples.filter { $0.t >= tStart - overlap && $0.t <= tEnd + overlap }
+            let tileBeats = beats.filter { $0.t >= tStart - 1.5 && $0.t <= tEnd + 1.5 }
+            result.append(StripTile(id: idx, start: tStart, duration: dur, samples: tileSamples, beats: tileBeats))
+        }
+        return result
+    }
+
+    private func tileWidth(for duration: Double) -> CGFloat {
+        max(80, CGFloat(duration * ECGPaperCanvas.mmPerSecond) * pointsPerMM * effectiveZoom)
     }
 
     private var scaleOverlayText: String {
@@ -429,18 +461,20 @@ struct ZoomableECGSnippetView: View {
         ZStack(alignment: .bottomTrailing) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: true) {
-                    HStack(spacing: 0) {
-                        ECGPaperCanvas(
-                            samples: samples,
-                            beats: beats,
-                            startTime: startTime,
-                            durationSeconds: durationSeconds,
-                            gain: gain,
-                            pointsPerMM: pointsPerMM,
-                            horizontalZoom: effectiveZoom,
-                            showRRIntervals: true
-                        )
-                        .frame(width: canvasWidth, height: height)
+                    LazyHStack(spacing: 0) {
+                        ForEach(tiles) { tile in
+                            ECGPaperCanvas(
+                                samples: tile.samples,
+                                beats: tile.beats,
+                                startTime: tile.start,
+                                durationSeconds: tile.duration,
+                                gain: gain,
+                                pointsPerMM: pointsPerMM,
+                                horizontalZoom: effectiveZoom,
+                                showRRIntervals: true
+                            )
+                            .frame(width: tileWidth(for: tile.duration), height: height)
+                        }
 
                         Color.clear
                             .frame(width: 1, height: height)

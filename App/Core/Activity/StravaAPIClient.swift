@@ -99,29 +99,43 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
             self.authSession?.cancel()
             self.authSession = nil
 
+            var resumed = false
+            func resumeOnce(_ result: Result<URL, Error>) {
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(with: result)
+            }
+
+            var createdSession: ASWebAuthenticationSession?
             let session = ASWebAuthenticationSession(
                 url: authURL,
                 callbackURLScheme: Self.callbackScheme
             ) { [weak self] url, error in
+                let finishedSession = createdSession
                 Task { @MainActor in
-                    self?.authSession = nil
+                    if let self = self, self.authSession === finishedSession {
+                        self.authSession = nil
+                    }
                 }
                 if let err = error as? ASWebAuthenticationSessionError, err.code == .canceledLogin {
-                    continuation.resume(throwing: StravaError.cancelled)
+                    resumeOnce(.failure(StravaError.cancelled))
                 } else if let err = error {
-                    continuation.resume(throwing: StravaError.oauthFailed(err.localizedDescription))
+                    resumeOnce(.failure(StravaError.oauthFailed(err.localizedDescription)))
                 } else if let url = url {
-                    continuation.resume(returning: url)
+                    resumeOnce(.success(url))
                 } else {
-                    continuation.resume(throwing: StravaError.oauthFailed("Kein Callback erhalten"))
+                    resumeOnce(.failure(StravaError.oauthFailed("Kein Callback erhalten")))
                 }
             }
+            createdSession = session
             session.presentationContextProvider = self
             session.prefersEphemeralWebBrowserSession = false
             self.authSession = session
             if !session.start() {
-                self.authSession = nil
-                continuation.resume(throwing: StravaError.oauthFailed("Anmeldefenster konnte nicht geöffnet werden"))
+                if self.authSession === session {
+                    self.authSession = nil
+                }
+                resumeOnce(.failure(StravaError.oauthFailed("Anmeldefenster konnte nicht geöffnet werden")))
             }
         }
 
@@ -204,19 +218,51 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
         struct UploadResp: Decodable {
             let id: Int64?
             let id_str: String?
+            let activity_id: Int64?
             let error: String?
+            let message: String?
             let status: String?
         }
         let decoded = try? JSONDecoder().decode(UploadResp.self, from: data)
 
         guard (200...299).contains(status) else {
-            let msg = decoded?.error ?? String(data: data, encoding: .utf8) ?? "HTTP \(status)"
+            let msg = decoded?.error ?? decoded?.message ?? String(data: data, encoding: .utf8) ?? "HTTP \(status)"
             throw StravaError.uploadFailed(String(msg.prefix(180)))
         }
         if let err = decoded?.error, !err.isEmpty {
             throw StravaError.uploadFailed(err)
         }
-        return decoded?.id_str ?? decoded?.id.map(String.init) ?? "uploaded"
+        if let actId = decoded?.activity_id {
+            return String(actId)
+        }
+
+        let uploadIDStr = decoded?.id_str ?? decoded?.id.map(String.init)
+        guard let pollID = uploadIDStr, !pollID.isEmpty else {
+            return "uploaded"
+        }
+
+        // Poll Strava's async upload status so asynchronous rejections (duplicate, invalid GPX) are surfaced
+        for _ in 0..<10 {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let pollURL = URL(string: "https://www.strava.com/api/v3/uploads/\(pollID)") else { break }
+            var pollReq = URLRequest(url: pollURL)
+            pollReq.httpMethod = "GET"
+            pollReq.timeoutInterval = 15
+            pollReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+            if let (pollData, pollResp) = try? await URLSession.shared.data(for: pollReq),
+               let httpStatus = (pollResp as? HTTPURLResponse)?.statusCode,
+               (200...299).contains(httpStatus),
+               let pollDecoded = try? JSONDecoder().decode(UploadResp.self, from: pollData) {
+                if let err = pollDecoded.error, !err.isEmpty {
+                    throw StravaError.uploadFailed(err)
+                }
+                if let actId = pollDecoded.activity_id {
+                    return String(actId)
+                }
+            }
+        }
+        return pollID
     }
 
     // MARK: - Token Management
@@ -283,13 +329,15 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
             throw StravaError.oauthFailed(msg)
         }
 
-        saveSecret(access, account: "access_token")
-        saveSecret(refresh, account: "refresh_token")
-        saveSecret(String(decoded?.expires_at ?? (Date().timeIntervalSince1970 + 18_000)), account: "expires_at")
+        guard saveSecret(access, account: "access_token"),
+              saveSecret(refresh, account: "refresh_token") else {
+            throw StravaError.oauthFailed("Strava-Tokens konnten nicht im Schlüsselbund gespeichert werden.")
+        }
+        _ = saveSecret(String(decoded?.expires_at ?? (Date().timeIntervalSince1970 + 18_000)), account: "expires_at")
         if let a = decoded?.athlete {
             let full = [a.firstname, a.lastname].compactMap { $0 }.joined(separator: " ").trimmingCharacters(in: .whitespaces)
             if !full.isEmpty {
-                saveSecret(full, account: "athlete_name")
+                _ = saveSecret(full, account: "athlete_name")
             }
         }
     }
@@ -308,18 +356,38 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
 
     // MARK: - Keychain
 
-    private func saveSecret(_ value: String, account: String) {
+    @discardableResult
+    private func saveSecret(_ value: String, account: String) -> Bool {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let data = trimmed.data(using: .utf8) else { return }
-        deleteSecret(account)
-        let query: [String: Any] = [
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else {
+            deleteSecret(account)
+            return true
+        }
+        let matchQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.service,
+            kSecAttrAccount as String: account
+        ]
+        let updateAttrs: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let updateStatus = SecItemUpdate(matchQuery as CFDictionary, updateAttrs as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return true
+        }
+        guard updateStatus == errSecItemNotFound else {
+            return false
+        }
+
+        let addQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.service,
             kSecAttrAccount as String: account,
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
-        SecItemAdd(query as CFDictionary, nil)
+        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
     }
 
     private func loadSecret(_ account: String) -> String? {

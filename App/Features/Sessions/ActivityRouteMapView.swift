@@ -81,9 +81,10 @@ struct ActivityReportMapView: View {
 
     private var segments: [ColoredSegment] {
         guard routePoints.count >= 2 else { return [] }
-        // Group consecutive points into ~120 segments max for smooth MapKit rendering
+        // Group consecutive points into ~120 segments max for smooth MapKit rendering,
+        // breaking strictly on ANY consecutive point-to-point GPS teleport jump (> 300 m).
         let strideStep = max(1, routePoints.count / 120)
-        let alts = routePoints.map(\.alt)
+        let alts = routePoints.map(\.alt).filter(\.isFinite)
         let minAlt = alts.min() ?? 0
         let altSpan = max(1.0, (alts.max() ?? 1) - minAlt)
 
@@ -91,42 +92,57 @@ struct ActivityReportMapView: View {
         var i = 0
         var segId = 0
         while i + 1 < routePoints.count {
-            let nextIdx = min(routePoints.count - 1, i + strideStep)
-            let pA = routePoints[i]
-            let pB = routePoints[nextIdx]
-            // Skip GPS teleport jumps (> 300 m) so giant straight lines are never drawn across the map
-            let jumpDist = WorkoutAnalytics.haversineMeters(lat1: pA.lat, lon1: pA.lon, lat2: pB.lat, lon2: pB.lon)
-            if !jumpDist.isFinite || jumpDist > 300.0 * Double(max(1, nextIdx - i)) {
-                i = nextIdx
+            let maxEnd = min(routePoints.count - 1, i + strideStep)
+            var endIdx = i
+            while endIdx < maxEnd {
+                let p1 = routePoints[endIdx]
+                let p2 = routePoints[endIdx + 1]
+                let stepDist = WorkoutAnalytics.haversineMeters(lat1: p1.lat, lon1: p1.lon, lat2: p2.lat, lon2: p2.lon)
+                if !stepDist.isFinite || stepDist > 300.0 {
+                    break
+                }
+                endIdx += 1
+            }
+
+            if endIdx == i {
+                // Jump occurred right at (i, i+1) — skip the jump cleanly
+                i += 1
                 continue
             }
+
+            let slice = routePoints[i...endIdx]
             let color: Color
             switch colorMode {
             case .hrZone:
-                if let hr = pA.hr, hr > 30 {
-                    color = HeartRateZone.zone(forHeartRate: Double(hr), maxHR: maxHR, restingHR: AppEngine.shared.zoneRestingHR).color
+                let validHRs = slice.compactMap(\.hr).filter { $0 > 30 }
+                if !validHRs.isEmpty {
+                    let avgHR = Double(validHRs.reduce(0, +)) / Double(validHRs.count)
+                    color = HeartRateZone.zone(forHeartRate: avgHR, maxHR: maxHR, restingHR: AppEngine.shared.zoneRestingHR).color
                 } else {
                     color = .orange
                 }
             case .pace:
-                let spd = pA.speed
+                let validSpds = slice.map(\.speed).filter { $0.isFinite && $0 >= 0 }
+                let spd = validSpds.isEmpty ? 0.0 : (validSpds.reduce(0, +) / Double(validSpds.count))
                 if spd >= 3.8 { color = .green }       // < 4:23 /km
                 else if spd >= 3.0 { color = .teal }   // < 5:33 /km
                 else if spd >= 2.2 { color = .orange } // < 7:34 /km
                 else { color = .red }
             case .altitude:
-                let frac = (pA.alt - minAlt) / altSpan
+                let validAlts = slice.map(\.alt).filter(\.isFinite)
+                let avgAlt = validAlts.isEmpty ? minAlt : (validAlts.reduce(0, +) / Double(validAlts.count))
+                let frac = (avgAlt - minAlt) / altSpan
                 if frac < 0.33 { color = .blue }
                 else if frac < 0.66 { color = .green }
                 else { color = .orange }
             }
 
-            let coords = (i...nextIdx).map {
-                CLLocationCoordinate2D(latitude: routePoints[$0].lat, longitude: routePoints[$0].lon)
+            let coords = slice.map {
+                CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)
             }
             out.append(ColoredSegment(id: segId, coords: coords, color: color))
             segId += 1
-            i = nextIdx
+            i = endIdx
         }
         return out
     }

@@ -10,6 +10,7 @@ struct SleepView: View {
     @Bindable private var engine = AppEngine.shared
     @State private var openedSession: SleepSessionRecord?
     @State private var showNightstand = false
+    @State private var pendingFinishFromNightstand = false
     @State private var currentOutputVolume: Float = AVAudioSession.sharedInstance().outputVolume
 
     private static let alarmTimeFormatter: DateFormatter = {
@@ -70,11 +71,19 @@ struct SleepView: View {
         .navigationDestination(item: $openedSession) { record in
             SleepReportView(record: record)
         }
-        .fullScreenCover(isPresented: $showNightstand) {
-            NightstandModeView { finishedID in
-                if let id = finishedID {
-                    openSession(withID: id)
+        .fullScreenCover(isPresented: $showNightstand, onDismiss: {
+            if pendingFinishFromNightstand {
+                pendingFinishFromNightstand = false
+                Task {
+                    let finishedID = await engine.dismissSmartAlarm(stopNightAndAnalyze: true)
+                    if let id = finishedID {
+                        openSession(withID: id)
+                    }
                 }
+            }
+        }) {
+            NightstandModeView {
+                pendingFinishFromNightstand = true
             }
         }
         .onAppear {

@@ -133,7 +133,15 @@ struct AIAnalysisSheet: View {
                         inlineAPIKey = ""
                         hasAPIKey = true
                         didStartInitial = true
-                        Task { await runInitialAnalysis() }
+                        if let saved = context.savedAnalysis, !saved.isEmpty {
+                            loadedFromSaved = true
+                            messages = [
+                                AIChatMessage(role: .user, text: context.initialPrompt),
+                                AIChatMessage(role: .model, text: saved, timestamp: context.savedAnalysisDate ?? Date())
+                            ]
+                        } else {
+                            Task { await runInitialAnalysis() }
+                        }
                     }
                 } label: {
                     Label("Sicher speichern & Analyse starten", systemImage: "lock.shield.fill")
@@ -381,6 +389,10 @@ struct AIAnalysisSheet: View {
     private func sendFollowUp(_ text: String) {
         guard !isLoading else { return }
         loadedFromSaved = false
+        // Replace trailing unanswered user turn after an error so we never send [user, user]
+        if errorMessage != nil, messages.last?.role == .user {
+            messages.removeLast()
+        }
         messages.append(AIChatMessage(role: .user, text: text))
         Task { await fetchReply(saveAsPrimary: false) }
     }

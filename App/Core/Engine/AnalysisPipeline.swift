@@ -30,6 +30,7 @@ final class AnalysisPipeline {
     private var lastECGArrivalTime: TimeInterval = 0
     private var lastCleanECGBeatUptime: TimeInterval = 0
     private var lastHRArrivalUptime: TimeInterval = 0
+    private var lastHRContact: Bool = false
     private var fallbackHR: Int?
     private var pendingBeats: [Beat] = []
     private var pendingRR: [RRInterval] = []
@@ -57,9 +58,23 @@ final class AnalysisPipeline {
     func clearLiveBuffers() {
         ecgBuffer.clear()
         queue.async { [weak self] in
-            self?.fallbackHR = nil
-            self?.lastHRArrivalUptime = 0
-            self?.lastCleanECGBeatUptime = 0
+            guard let self = self else { return }
+            if self.isNightActive {
+                let completed = self.analyzer.drainEpochs()
+                if !completed.isEmpty {
+                    self.pendingEpochs.append(contentsOf: completed)
+                }
+            }
+            self.analyzer.reset()
+            self.fallbackHR = nil
+            self.lastHRContact = false
+            self.lastHRArrivalUptime = 0
+            self.lastCleanECGBeatUptime = 0
+            self.lastECGArrivalTime = 0
+            self.lastDataTimestamp = nil
+            self.pendingBeats.removeAll(keepingCapacity: true)
+            self.pendingRR.removeAll(keepingCapacity: true)
+            self.pendingEvents.removeAll(keepingCapacity: true)
         }
     }
 
@@ -138,6 +153,7 @@ final class AnalysisPipeline {
         queue.async { [weak self] in
             guard let self = self else { return }
             let nowUptime = ProcessInfo.processInfo.systemUptime
+            self.lastHRContact = contact
             if contact && hr > 0 {
                 self.fallbackHR = hr
                 self.lastHRArrivalUptime = nowUptime
@@ -168,7 +184,7 @@ final class AnalysisPipeline {
                     self.emitSnapshotIfNeeded(force: false)
                 }
             } else {
-                self.emitSnapshotIfNeeded(force: false)
+                self.emitSnapshotIfNeeded(force: !contact)
             }
         }
     }
@@ -179,6 +195,9 @@ final class AnalysisPipeline {
         if let prev = lastDataTimestamp {
             let gap = firstTimestamp - prev
             if gap > 5.0 || gap < -5.0 {
+                if gap < -5.0 {
+                    ecgBuffer.clear()
+                }
                 // Drain any completed epochs before resetting so overnight BLE reconnects never drop epochs
                 let completed = analyzer.drainEpochs()
                 if !completed.isEmpty && isNightActive {
@@ -221,18 +240,37 @@ final class AnalysisPipeline {
         guard force || (nowUptime - lastUIEmitTime) >= 0.1 else { return }
         lastUIEmitTime = nowUptime
 
+        let ecgIsFlowing = (nowUptime - lastECGArrivalTime) < 3.0
+        let hrPacketFresh = lastHRContact && (nowUptime - lastHRArrivalUptime) < 8.0
+        let freshFallback = hrPacketFresh ? fallbackHR : nil
+
         let hrValue: Int?
-        let freshFallback = (nowUptime - lastHRArrivalUptime) < 8.0 ? fallbackHR : nil
-        if let analyzerHR = analyzer.currentHeartRate, analyzerHR.isFinite, analyzerHR > 0 {
-            hrValue = Int(analyzerHR.rounded())
+        let resolvedQuality: SignalQuality
+        if ecgIsFlowing {
+            resolvedQuality = analyzer.signalQuality
+            if let analyzerHR = analyzer.currentHeartRate, analyzerHR.isFinite, analyzerHR > 0 {
+                hrValue = Int(analyzerHR.rounded())
+            } else {
+                hrValue = freshFallback
+            }
         } else {
-            hrValue = freshFallback
+            // In 1 Hz power-saving mode, ECG is intentionally off: derive contact & staleness from HR stream.
+            resolvedQuality = hrPacketFresh ? .good : .noContact
+            if hrPacketFresh {
+                if let analyzerHR = analyzer.currentHeartRate, analyzerHR.isFinite, analyzerHR > 0 {
+                    hrValue = Int(analyzerHR.rounded())
+                } else {
+                    hrValue = freshFallback
+                }
+            } else {
+                hrValue = nil
+            }
         }
 
         let snapshot = AnalysisSnapshot(
             heartRate: hrValue,
             hrv: analyzer.currentHRV,
-            signalQuality: analyzer.signalQuality,
+            signalQuality: resolvedQuality,
             respirationRate: analyzer.currentRespirationRate,
             cadenceSPM: analyzer.currentCadenceSPM,
             verticalOscillationCm: analyzer.currentVerticalOscillationCm,

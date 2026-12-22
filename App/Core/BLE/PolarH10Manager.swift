@@ -18,6 +18,7 @@ struct PolarH10Callbacks {
     var onHR: (_ hr: Int, _ rrIntervals: [RRInterval], _ contact: Bool) -> Void
     var onECGStatus: (String?) -> Void
     var onActiveStreamsChanged: (_ ecgActive: Bool, _ accActive: Bool) -> Void
+    var onExerciseRecordingReady: () -> Void = {}
 }
 
 final class PolarH10Manager: NSObject {
@@ -38,12 +39,13 @@ final class PolarH10Manager: NSObject {
     private var wantsConnection: Bool = false
     private var ecgStreamingEnabled: Bool = true
 
-    // Active streaming/scanning tasks
+    // Active streaming/scanning tasks (all read/write synchronized via `stateLock` + `streamGeneration`)
     private var scanTask: Task<Void, Never>?
     private var pmdSetupTask: Task<Void, Never>?
     private var ecgTask: Task<Void, Never>?
     private var accTask: Task<Void, Never>?
     private var hrTask: Task<Void, Never>?
+    private var streamGeneration: UInt64 = 0
     private var ecgHasReceivedData: Bool = false
     private var accHasReceivedData: Bool = false
 
@@ -100,16 +102,27 @@ final class PolarH10Manager: NSObject {
         bleQueue.async { [weak self] in
             guard let self = self else { return }
 
-            if let blocked = self.bluetoothBlockedState() {
-                self.callbacks.onConnectionStateChange(blocked)
+            let auth = CBManager.authorization
+            if auth == .denied || auth == .restricted {
+                self.callbacks.onConnectionStateChange(.unauthorized)
                 return
             }
 
+            // Record connection intent & remembered device BEFORE checking `isBlePowered`, so when
+            // CoreBluetooth transitions `.unknown -> .poweredOn` milliseconds after cold launch,
+            // `blePowerOn()` automatically resumes connecting to the remembered H10.
             self.setFlags(wantsConnection: true, userInitiatedDisconnect: false)
             self.api.automaticReconnection = true
-
             if let deviceId = rememberedDeviceId, !deviceId.isEmpty {
                 self.setCurrentDevice(id: deviceId, name: self.getCurrentDeviceName())
+            }
+
+            if !self.api.isBlePowered {
+                self.callbacks.onConnectionStateChange(.bluetoothOff)
+                return
+            }
+
+            if let deviceId = rememberedDeviceId, !deviceId.isEmpty {
                 self.callbacks.onConnectionStateChange(.connecting)
                 do {
                     try self.api.connectToDevice(deviceId)
@@ -163,12 +176,7 @@ final class PolarH10Manager: NSObject {
             self.setECGStreamingEnabledFlag(enabled)
 
             if !enabled {
-                self.pmdSetupTask?.cancel()
-                self.pmdSetupTask = nil
-                self.ecgTask?.cancel()
-                self.ecgTask = nil
-                self.accTask?.cancel()
-                self.accTask = nil
+                self.cancelPMDTasks()
                 self.setECGHasReceivedData(false)
                 self.setACCHasReceivedData(false)
                 self.notifyActiveStreamsChanged()
@@ -182,8 +190,7 @@ final class PolarH10Manager: NSObject {
                 if self.getConnected(),
                    let deviceId = self.getCurrentDeviceId(),
                    self.api.isFeatureReady(deviceId, feature: .feature_polar_online_streaming),
-                   self.pmdSetupTask == nil,
-                   self.ecgTask == nil {
+                   !self.hasActivePMDTasks() {
                     self.startECGAndACCStreams(deviceId: deviceId)
                 }
             }
@@ -215,9 +222,15 @@ final class PolarH10Manager: NSObject {
             return false
         }
 
+        let sanitizedId = String(exerciseId.prefix(64))
+
         do {
             let status = try await api.requestRecordingStatus(deviceId)
+            // Preserve an ongoing recording that already belongs to this active night instead of wiping it on reconnect.
             if status.ongoing {
+                if status.entryId == sanitizedId {
+                    return true
+                }
                 try? await api.stopRecording(deviceId)
             }
 
@@ -229,11 +242,14 @@ final class PolarH10Manager: NSObject {
             } catch {
                 // Ignore listing errors when no exercises exist
             }
+            // If an offline backup for this exact night is already stored on the H10, keep it intact.
+            if existingEntries.contains(where: { $0.entryId == sanitizedId }) {
+                return true
+            }
             for entry in existingEntries {
                 try? await api.removeExercise(deviceId, entry: entry)
             }
 
-            let sanitizedId = String(exerciseId.prefix(64))
             try await api.startRecording(
                 deviceId,
                 exerciseId: sanitizedId,
@@ -301,11 +317,12 @@ final class PolarH10Manager: NSObject {
     // MARK: - Private Scanning & Streaming
 
     private func startScanningForH10() {
-        scanTask?.cancel()
+        setScanTask(nil)
         callbacks.onConnectionStateChange(.scanning)
 
-        scanTask = Task { [weak self] in
+        let task = Task { [weak self] in
             guard let self = self else { return }
+            var initiatedConnect = false
             do {
                 for try await device in self.api.searchForDevice(withNameContaining: "Polar") {
                     if Task.isCancelled { break }
@@ -315,9 +332,13 @@ final class PolarH10Manager: NSObject {
                         self.setCurrentDevice(id: device.deviceId, name: device.name)
                         self.callbacks.onDeviceIdentified(device.deviceId, device.name)
                         self.callbacks.onConnectionStateChange(.connecting)
-                        try? self.api.connectToDevice(device.deviceId)
+                        try self.api.connectToDevice(device.deviceId)
+                        initiatedConnect = true
                         break
                     }
+                }
+                if !initiatedConnect && !Task.isCancelled && !self.getConnected() {
+                    self.callbacks.onConnectionStateChange(.idle)
                 }
             } catch {
                 if !Task.isCancelled {
@@ -329,11 +350,11 @@ final class PolarH10Manager: NSObject {
                 }
             }
         }
+        setScanTask(task)
     }
 
     private func startHRStream(deviceId: String) {
-        hrTask?.cancel()
-        hrTask = Task { [weak self] in
+        let task = Task { [weak self] in
             guard let self = self else { return }
             while !Task.isCancelled && self.getConnected() {
                 do {
@@ -364,15 +385,11 @@ final class PolarH10Manager: NSObject {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
         }
+        setHRTask(task)
     }
 
     private func startECGAndACCStreams(deviceId: String) {
-        pmdSetupTask?.cancel()
-        pmdSetupTask = nil
-        ecgTask?.cancel()
-        ecgTask = nil
-        accTask?.cancel()
-        accTask = nil
+        let generation = cancelPMDTasks()
         setECGHasReceivedData(false)
         setACCHasReceivedData(false)
         notifyActiveStreamsChanged()
@@ -384,12 +401,12 @@ final class PolarH10Manager: NSObject {
 
         callbacks.onECGStatus("EKG-Stream wird gestartet…")
 
-        pmdSetupTask = Task { [weak self] in
+        let setupTask = Task { [weak self] in
             guard let self = self else { return }
 
             // Let GATT discovery and device time sync settle before sending PMD control-point commands.
             try? await Task.sleep(nanoseconds: 500_000_000)
-            if Task.isCancelled || !self.getECGStreamingEnabled() { return }
+            guard self.isPMDGenerationValid(generation) else { return }
 
             // Polar H10 shares one PMD control point for ECG and ACC: start ECG first,
             // wait until it is running, and only then request & start ACC.
@@ -397,23 +414,23 @@ final class PolarH10Manager: NSObject {
             var lastErrorText: String?
 
             for attempt in 1...maxAttempts {
-                if Task.isCancelled || !self.getConnected() || !self.getECGStreamingEnabled() { return }
+                guard self.isPMDGenerationValid(generation) else { return }
                 if attempt > 1 {
                     self.callbacks.onECGStatus("EKG-Stream wird neu gestartet (\(attempt)/\(maxAttempts))…")
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    if Task.isCancelled || !self.getConnected() || !self.getECGStreamingEnabled() { return }
+                    guard self.isPMDGenerationValid(generation) else { return }
                 }
 
                 do {
                     let available = try await self.api.requestStreamSettings(deviceId, feature: .ecg)
                     let chosen = available.maxSettings()
-                    if Task.isCancelled || !self.getConnected() || !self.getECGStreamingEnabled() { return }
+                    guard self.isPMDGenerationValid(generation) else { return }
 
-                    self.startECGStreamTask(deviceId: deviceId, settings: chosen)
+                    self.startECGStreamTask(deviceId: deviceId, settings: chosen, generation: generation)
 
                     // Wait up to 2.5 s for the first ECG packet before starting ACC
                     for _ in 0..<25 {
-                        if Task.isCancelled || !self.getConnected() || !self.getECGStreamingEnabled() { return }
+                        guard self.isPMDGenerationValid(generation) else { return }
                         if self.getECGHasReceivedData() { break }
                         try? await Task.sleep(nanoseconds: 100_000_000)
                     }
@@ -421,6 +438,9 @@ final class PolarH10Manager: NSObject {
                     if self.getECGHasReceivedData() {
                         lastErrorText = nil
                         break
+                    } else {
+                        // Cancel timed-out ECG subscription before retrying on the shared PMD control point
+                        self.cancelECGTaskIfGenerationMatches(generation)
                     }
                 } catch {
                     lastErrorText = error.localizedDescription
@@ -428,33 +448,30 @@ final class PolarH10Manager: NSObject {
             }
 
             if !self.getECGHasReceivedData() {
-                self.bleQueue.async { [weak self] in
-                    self?.ecgTask?.cancel()
-                    self?.ecgTask = nil
+                self.cancelECGTaskIfGenerationMatches(generation)
+                if self.isPMDGenerationValid(generation) {
+                    if let err = lastErrorText {
+                        self.callbacks.onECGStatus("EKG-Fehler: \(err)")
+                    } else {
+                        self.callbacks.onECGStatus("EKG-Stream: Zeitüberschreitung – bitte Gurt prüfen")
+                    }
                 }
-                if let err = lastErrorText, !Task.isCancelled, self.getECGStreamingEnabled() {
-                    self.callbacks.onECGStatus("EKG-Fehler: \(err)")
-                }
-            } else if !Task.isCancelled && self.getConnected() && self.getECGStreamingEnabled() {
-                await self.startACCStreamSequentially(deviceId: deviceId)
+            } else if self.isPMDGenerationValid(generation) {
+                await self.startACCStreamSequentially(deviceId: deviceId, generation: generation)
             }
 
-            if !Task.isCancelled {
-                self.bleQueue.async { [weak self] in
-                    self?.pmdSetupTask = nil
-                }
-            }
+            self.clearPMDSetupTaskIfGenerationMatches(generation)
         }
+        setPMDSetupTask(setupTask, generation: generation)
     }
 
-    private func startECGStreamTask(deviceId: String, settings: PolarSensorSetting) {
-        ecgTask?.cancel()
-        ecgTask = Task { [weak self] in
+    private func startECGStreamTask(deviceId: String, settings: PolarSensorSetting, generation: UInt64) {
+        let task = Task { [weak self] in
             guard let self = self else { return }
             var endedUnexpectedly = false
             do {
                 for try await ecgData in self.api.startEcgStreaming(deviceId, settings: settings) {
-                    if Task.isCancelled { break }
+                    if Task.isCancelled || !self.isPMDGenerationValid(generation) { break }
                     guard !ecgData.isEmpty else { continue }
                     if !self.getECGHasReceivedData() {
                         self.setECGHasReceivedData(true)
@@ -466,11 +483,11 @@ final class PolarH10Manager: NSObject {
                         self.callbacks.onECG(converted)
                     }
                 }
-                if !Task.isCancelled && self.getConnected() && self.getECGStreamingEnabled() {
+                if !Task.isCancelled && self.isPMDGenerationValid(generation) {
                     endedUnexpectedly = true
                 }
             } catch {
-                if !Task.isCancelled && self.getConnected() && self.getECGStreamingEnabled() {
+                if !Task.isCancelled && self.isPMDGenerationValid(generation) {
                     endedUnexpectedly = true
                     self.callbacks.onECGStatus("EKG-Stream unterbrochen – wird neu gestartet…")
                 }
@@ -480,36 +497,42 @@ final class PolarH10Manager: NSObject {
                 self.setECGHasReceivedData(false)
                 self.notifyActiveStreamsChanged()
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
-                if !Task.isCancelled && self.getConnected() && self.getECGStreamingEnabled() {
+                if !Task.isCancelled && self.isPMDGenerationValid(generation) {
                     self.bleQueue.async { [weak self] in
-                        guard let self = self, self.getConnected(), self.getECGStreamingEnabled() else { return }
-                        if self.pmdSetupTask == nil {
+                        guard let self = self, self.isPMDGenerationValid(generation) else { return }
+                        if !self.hasActivePMDSetupTask() {
                             self.startECGAndACCStreams(deviceId: deviceId)
                         }
                     }
                 }
             }
         }
+        setECGTask(task, generation: generation)
     }
 
-    private func startACCStreamSequentially(deviceId: String) async {
+    private func startACCStreamSequentially(deviceId: String, generation: UInt64) async {
         for attempt in 1...2 {
-            if Task.isCancelled || !getConnected() || !getECGStreamingEnabled() { return }
+            guard isPMDGenerationValid(generation) else { return }
             if attempt > 1 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                if Task.isCancelled || !getConnected() || !getECGStreamingEnabled() { return }
+                guard isPMDGenerationValid(generation) else { return }
             }
             do {
                 let available = try await api.requestStreamSettings(deviceId, feature: .acc)
                 let chosen = Self.selectSettings(from: available, preferredRate: 25, preferredRange: 2)
-                if Task.isCancelled || !getConnected() || !getECGStreamingEnabled() { return }
+                guard isPMDGenerationValid(generation) else { return }
 
-                accTask?.cancel()
-                accTask = Task { [weak self] in
+                let task = Task { [weak self] in
                     guard let self = self else { return }
+                    defer {
+                        if self.getACCHasReceivedData() {
+                            self.setACCHasReceivedData(false)
+                            self.notifyActiveStreamsChanged()
+                        }
+                    }
                     do {
                         for try await accData in self.api.startAccStreaming(deviceId, settings: chosen) {
-                            if Task.isCancelled || !self.getECGStreamingEnabled() { break }
+                            if Task.isCancelled || !self.isPMDGenerationValid(generation) { break }
                             guard !accData.isEmpty else { continue }
                             if !self.getACCHasReceivedData() {
                                 self.setACCHasReceivedData(true)
@@ -524,6 +547,7 @@ final class PolarH10Manager: NSObject {
                         // Stream ends on disconnect or unsupported device
                     }
                 }
+                setACCTask(task, generation: generation)
                 return
             } catch {
                 // Retry once if PMD was briefly busy
@@ -702,20 +726,127 @@ final class PolarH10Manager: NSObject {
         return nil
     }
 
-    private func cancelAllTasks() {
-        scanTask?.cancel()
-        scanTask = nil
-        pmdSetupTask?.cancel()
+    @discardableResult
+    private func cancelPMDTasks() -> UInt64 {
+        stateLock.lock()
+        streamGeneration &+= 1
+        let gen = streamGeneration
+        let oldSetup = pmdSetupTask
+        let oldECG = ecgTask
+        let oldACC = accTask
         pmdSetupTask = nil
-        ecgTask?.cancel()
         ecgTask = nil
-        accTask?.cancel()
         accTask = nil
-        hrTask?.cancel()
+        stateLock.unlock()
+        oldSetup?.cancel()
+        oldECG?.cancel()
+        oldACC?.cancel()
+        return gen
+    }
+
+    private func cancelAllTasks() {
+        stateLock.lock()
+        streamGeneration &+= 1
+        let oldScan = scanTask
+        let oldSetup = pmdSetupTask
+        let oldECG = ecgTask
+        let oldACC = accTask
+        let oldHR = hrTask
+        scanTask = nil
+        pmdSetupTask = nil
+        ecgTask = nil
+        accTask = nil
         hrTask = nil
-        setECGHasReceivedData(false)
-        setACCHasReceivedData(false)
+        ecgHasReceivedData = false
+        accHasReceivedData = false
+        stateLock.unlock()
+
+        oldScan?.cancel()
+        oldSetup?.cancel()
+        oldECG?.cancel()
+        oldACC?.cancel()
+        oldHR?.cancel()
         notifyActiveStreamsChanged()
+    }
+
+    private func setScanTask(_ task: Task<Void, Never>?) {
+        stateLock.lock()
+        let old = scanTask
+        scanTask = task
+        stateLock.unlock()
+        old?.cancel()
+    }
+
+    private func setHRTask(_ task: Task<Void, Never>?) {
+        stateLock.lock()
+        let old = hrTask
+        hrTask = task
+        stateLock.unlock()
+        old?.cancel()
+    }
+
+    private func setPMDSetupTask(_ task: Task<Void, Never>, generation: UInt64) {
+        stateLock.lock()
+        let valid = (streamGeneration == generation && isConnected && ecgStreamingEnabled)
+        let old = valid ? pmdSetupTask : nil
+        if valid { pmdSetupTask = task }
+        stateLock.unlock()
+        old?.cancel()
+        if !valid { task.cancel() }
+    }
+
+    private func clearPMDSetupTaskIfGenerationMatches(_ generation: UInt64) {
+        stateLock.lock()
+        if streamGeneration == generation {
+            pmdSetupTask = nil
+        }
+        stateLock.unlock()
+    }
+
+    private func setECGTask(_ task: Task<Void, Never>, generation: UInt64) {
+        stateLock.lock()
+        let valid = (streamGeneration == generation && isConnected && ecgStreamingEnabled)
+        let old = valid ? ecgTask : nil
+        if valid { ecgTask = task }
+        stateLock.unlock()
+        old?.cancel()
+        if !valid { task.cancel() }
+    }
+
+    private func cancelECGTaskIfGenerationMatches(_ generation: UInt64) {
+        stateLock.lock()
+        let old = (streamGeneration == generation) ? ecgTask : nil
+        if streamGeneration == generation { ecgTask = nil }
+        stateLock.unlock()
+        old?.cancel()
+    }
+
+    private func setACCTask(_ task: Task<Void, Never>, generation: UInt64) {
+        stateLock.lock()
+        let valid = (streamGeneration == generation && isConnected && ecgStreamingEnabled)
+        let old = valid ? accTask : nil
+        if valid { accTask = task }
+        stateLock.unlock()
+        old?.cancel()
+        if !valid { task.cancel() }
+    }
+
+    private func isPMDGenerationValid(_ generation: UInt64) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return streamGeneration == generation && isConnected && ecgStreamingEnabled
+    }
+
+    private func hasActivePMDTasks() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return pmdSetupTask != nil || ecgTask != nil
+    }
+
+    private func hasActivePMDSetupTask() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return pmdSetupTask != nil
     }
 
     private func setECGHasReceivedData(_ value: Bool) {
@@ -824,28 +955,21 @@ extension PolarH10Manager: PolarBleApiObserver {
     }
 
     func deviceConnected(_ identifier: PolarDeviceInfo) {
-        scanTask?.cancel()
-        scanTask = nil
+        setScanTask(nil)
         setCurrentDevice(id: identifier.deviceId, name: identifier.name)
         setConnected(true)
         resetClockOffsets()
         callbacks.onDeviceIdentified(identifier.deviceId, identifier.name)
         callbacks.onConnectionStateChange(.connected)
 
-        if api.isFeatureReady(identifier.deviceId, feature: .feature_polar_online_streaming), pmdSetupTask == nil {
+        if api.isFeatureReady(identifier.deviceId, feature: .feature_polar_online_streaming), !hasActivePMDSetupTask() {
             startECGAndACCStreams(deviceId: identifier.deviceId)
         }
     }
 
     func deviceDisconnected(_ identifier: PolarDeviceInfo, info: PolarBleDisconnectInfo) {
-        pmdSetupTask?.cancel()
-        pmdSetupTask = nil
-        ecgTask?.cancel()
-        ecgTask = nil
-        accTask?.cancel()
-        accTask = nil
-        hrTask?.cancel()
-        hrTask = nil
+        cancelPMDTasks()
+        setHRTask(nil)
         setECGHasReceivedData(false)
         setACCHasReceivedData(false)
         notifyActiveStreamsChanged()
@@ -880,9 +1004,17 @@ extension PolarH10Manager: PolarBleApiPowerStateObserver {
             callbacks.onConnectionStateChange(.unauthorized)
             return
         }
-        if shouldReconnect(), let deviceId = getCurrentDeviceId() {
-            callbacks.onConnectionStateChange(.reconnecting)
-            try? api.connectToDevice(deviceId)
+        if shouldReconnect() {
+            if let deviceId = getCurrentDeviceId(), !deviceId.isEmpty {
+                callbacks.onConnectionStateChange(.reconnecting)
+                do {
+                    try api.connectToDevice(deviceId)
+                } catch {
+                    startScanningForH10()
+                }
+            } else {
+                startScanningForH10()
+            }
         } else if !getConnected() {
             callbacks.onConnectionStateChange(.idle)
         }
@@ -929,9 +1061,11 @@ extension PolarH10Manager: PolarBleApiDeviceFeaturesObserver {
         case .feature_hr:
             startHRStream(deviceId: identifier)
         case .feature_polar_online_streaming:
-            if pmdSetupTask == nil && ecgTask == nil {
+            if !hasActivePMDTasks() {
                 startECGAndACCStreams(deviceId: identifier)
             }
+        case .feature_polar_h10_exercise_recording:
+            callbacks.onExerciseRecordingReady()
         case .feature_polar_device_time_setup:
             syncDeviceTime(deviceId: identifier)
         case .feature_battery_info:

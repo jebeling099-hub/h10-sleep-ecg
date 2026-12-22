@@ -327,10 +327,11 @@ public enum WorkoutAnalytics {
             for i in 0..<sorted.count {
                 let dt: Double
                 if i + 1 < sorted.count {
-                    dt = min(15.0, max(1.0, sorted[i + 1].t - sorted[i].t))
+                    dt = min(15.0, max(0.0, sorted[i + 1].t - sorted[i].t))
                 } else {
-                    dt = min(15.0, max(1.0, sorted[i].t - sorted[i - 1].t))
+                    dt = min(15.0, max(0.0, sorted[i].t - sorted[i - 1].t))
                 }
+                guard dt > 0 else { continue }
                 let zone = HeartRateZone.zone(forHeartRate: Double(sorted[i].hr), maxHR: maxHR, restingHR: restingHR)
                 z[zone, default: 0] += dt
                 measuredSum += dt

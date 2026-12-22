@@ -289,12 +289,14 @@ public enum RSARespirationEstimator {
             ))
         }
 
-        // 4. Evaluate each epoch using a centered 60 s window within its covering filtered segment
+        // 4. Evaluate each epoch in chronological order (mapping results back to original indices)
         var results: [Double?] = Array(repeating: nil, count: epochs.count)
         guard !filteredSegments.isEmpty else { return results }
 
+        let epochOrder = epochs.indices.sorted { epochs[$0].start < epochs[$1].start }
         var segIdx = 0
-        for (eIdx, ep) in epochs.enumerated() {
+        for eIdx in epochOrder {
+            let ep = epochs[eIdx]
             let epCenter = ep.start + ep.duration * 0.5
             while segIdx < filteredSegments.count && filteredSegments[segIdx].endTime < ep.start {
                 segIdx += 1

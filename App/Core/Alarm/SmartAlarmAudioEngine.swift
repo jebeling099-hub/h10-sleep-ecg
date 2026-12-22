@@ -85,6 +85,8 @@ final class SmartAlarmAudioEngine {
     private var engine: AVAudioEngine?
     private var sourceNode: AVAudioSourceNode?
     private var previewTask: Task<Void, Never>?
+    private var notificationObservers: [NSObjectProtocol] = []
+    private var activeAlarmParams: (sound: SmartAlarmSound, fadeInSeconds: Double, maxGain: Double)?
 
     private final class SynthState {
         var sampleIndex: UInt64 = 0
@@ -103,14 +105,29 @@ final class SmartAlarmAudioEngine {
         engine?.isRunning == true
     }
 
-    func startAlarm(sound: SmartAlarmSound, fadeInSeconds: Int) {
+    deinit {
+        for token in notificationObservers {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
+    @discardableResult
+    func startAlarm(sound: SmartAlarmSound, fadeInSeconds: Int) -> Bool {
         stop()
-        startSynth(sound: sound, fadeInSeconds: Double(max(5, fadeInSeconds)), maxGain: 0.90, isPreview: false)
+        let fade = Double(max(5, fadeInSeconds))
+        activeAlarmParams = (sound: sound, fadeInSeconds: fade, maxGain: 0.90)
+        installAudioObservers()
+        let started = startSynth(sound: sound, fadeInSeconds: fade, maxGain: 0.90, isPreview: false, resumeSampleIndex: 0)
+        if !started {
+            removeAudioObservers()
+            activeAlarmParams = nil
+        }
+        return started
     }
 
     func preview(sound: SmartAlarmSound) {
         stop()
-        startSynth(sound: sound, fadeInSeconds: 1.2, maxGain: 0.55, isPreview: true)
+        _ = startSynth(sound: sound, fadeInSeconds: 1.2, maxGain: 0.55, isPreview: true, resumeSampleIndex: 0)
         previewTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard !Task.isCancelled else { return }
@@ -121,6 +138,12 @@ final class SmartAlarmAudioEngine {
     func stop() {
         previewTask?.cancel()
         previewTask = nil
+        activeAlarmParams = nil
+        removeAudioObservers()
+        teardownEngine(deactivateSession: true)
+    }
+
+    private func teardownEngine(deactivateSession: Bool) {
         let hadEngine = (engine != nil)
         if let engine = engine {
             engine.stop()
@@ -131,28 +154,103 @@ final class SmartAlarmAudioEngine {
         sourceNode = nil
         engine = nil
         synthState = nil
-        if hadEngine {
+        if hadEngine && deactivateSession {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 
-    private func startSynth(sound: SmartAlarmSound, fadeInSeconds: Double, maxGain: Double, isPreview: Bool) {
+    private func installAudioObservers() {
+        removeAudioObservers()
+        let center = NotificationCenter.default
+
+        let interruption = center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            let typeRaw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let type = typeRaw.flatMap(AVAudioSession.InterruptionType.init(rawValue:))
+            Task { @MainActor [weak self] in
+                guard let self = self, self.activeAlarmParams != nil else { return }
+                if type == .ended {
+                    self.recoverAlarmAudioAfterInterruption()
+                }
+            }
+        }
+
+        let routeChange = center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.activeAlarmParams != nil else { return }
+                if !self.isPlaying {
+                    self.recoverAlarmAudioAfterInterruption()
+                }
+            }
+        }
+
+        let configChange = center.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.activeAlarmParams != nil else { return }
+                self.recoverAlarmAudioAfterInterruption()
+            }
+        }
+
+        notificationObservers = [interruption, routeChange, configChange]
+    }
+
+    private func removeAudioObservers() {
+        let center = NotificationCenter.default
+        for token in notificationObservers {
+            center.removeObserver(token)
+        }
+        notificationObservers.removeAll()
+    }
+
+    private func recoverAlarmAudioAfterInterruption() {
+        guard let params = activeAlarmParams else { return }
+        let savedIndex = synthState?.sampleIndex ?? 0
+        teardownEngine(deactivateSession: false)
+        _ = startSynth(
+            sound: params.sound,
+            fadeInSeconds: params.fadeInSeconds,
+            maxGain: params.maxGain,
+            isPreview: false,
+            resumeSampleIndex: savedIndex
+        )
+    }
+
+    @discardableResult
+    private func startSynth(
+        sound: SmartAlarmSound,
+        fadeInSeconds: Double,
+        maxGain: Double,
+        isPreview: Bool,
+        resumeSampleIndex: UInt64
+    ) -> Bool {
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
         } catch {
-            // Continue best-effort even if audio session activation reports a transient error
+            // Continue best-effort; if audioEngine.start() also fails we return false cleanly
         }
 
         let audioEngine = AVAudioEngine()
         let outputFormat = audioEngine.outputNode.inputFormat(forBus: 0)
         let sampleRate = outputFormat.sampleRate > 8_000 ? outputFormat.sampleRate : 44_100.0
         guard let renderFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else {
-            return
+            return false
         }
 
         let state = SynthState()
+        state.sampleIndex = resumeSampleIndex
         state.sampleRate = sampleRate
         state.sound = sound
         state.fadeInSeconds = fadeInSeconds
@@ -230,10 +328,12 @@ final class SmartAlarmAudioEngine {
             try audioEngine.start()
             self.engine = audioEngine
             self.sourceNode = node
+            return audioEngine.isRunning
         } catch {
             audioEngine.stop()
             self.synthState = nil
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            return false
         }
     }
 }

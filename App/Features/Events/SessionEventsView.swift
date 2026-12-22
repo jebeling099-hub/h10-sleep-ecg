@@ -13,7 +13,7 @@ struct SessionEventsView: View {
     @State private var selectedFilter: RhythmEventType? = nil
 
     private var activeEvents: [RhythmEventRecord] {
-        events.filter { !deletedIDs.contains($0.id) }
+        events.filter { !$0.isDeleted && $0.modelContext != nil && !deletedIDs.contains($0.id) }
     }
 
     private var filteredEvents: [RhythmEventRecord] {
@@ -38,7 +38,9 @@ struct SessionEventsView: View {
                     Section(subtitle) {
                         ForEach(filteredEvents) { record in
                             NavigationLink {
-                                EventDetailView(record: record)
+                                EventDetailView(record: record) { deletedID in
+                                    deletedIDs.insert(deletedID)
+                                }
                             } label: {
                                 EventRowView(record: record)
                             }

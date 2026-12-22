@@ -479,13 +479,19 @@ public enum SleepAnalyzer {
     public static func enrichEpochs(_ epochs: [EpochSummary], rawRR: [RawSleepRR]) -> [EpochSummary] {
         guard !epochs.isEmpty, !rawRR.isEmpty else { return epochs }
         var out = epochs
-        let sortedRaw = rawRR.sorted { $0.t < $1.t }
+        let sortedRaw = rawRR.filter { $0.t.isFinite }.sorted { $0.t < $1.t }
+        guard !sortedRaw.isEmpty else { return epochs }
+
+        // Sort epoch indices chronologically so unsorted inputs & slightly overlapping merged
+        // stream/backup epochs never skip raw RR samples; write enriched values back to original slots.
+        let order = epochs.indices.sorted { epochs[$0].start < epochs[$1].start }
         var rrIdx = 0
         let rrCount = sortedRaw.count
 
-        for i in 0..<out.count {
-            let start = out[i].start
-            let end = start + max(1.0, out[i].duration)
+        for pos in 0..<order.count {
+            let origIdx = order[pos]
+            let start = out[origIdx].start
+            let end = start + max(1.0, out[origIdx].duration)
             while rrIdx < rrCount && sortedRaw[rrIdx].t < start {
                 rrIdx += 1
             }
@@ -495,27 +501,39 @@ public enum SleepAnalyzer {
                 bucket.append(sortedRaw[scan].ms)
                 scan += 1
             }
-            rrIdx = scan
+            // Do not advance rrIdx past the next epoch's start when adjacent merged epochs overlap slightly
+            if pos + 1 < order.count {
+                let nextStart = out[order[pos + 1]].start
+                if nextStart < end {
+                    while rrIdx < scan && sortedRaw[rrIdx].t < nextStart {
+                        rrIdx += 1
+                    }
+                } else {
+                    rrIdx = scan
+                }
+            } else {
+                rrIdx = scan
+            }
 
             if bucket.count >= 2 {
                 let valid = RRFiltering.validityFlags(for: bucket)
                 let stats = RRFiltering.hrStats(rrs: bucket, valid: valid)
-                if let mHR = stats.meanHR { out[i].meanHR = mHR }
-                if let minH = stats.minHR { out[i].minHR = minH }
+                if let mHR = stats.meanHR { out[origIdx].meanHR = mHR }
+                if let minH = stats.minHR { out[origIdx].minHR = minH }
                 let computedRMSSD = RRFiltering.pairMaskedRMSSD(
                     rrs: bucket,
                     valid: valid,
-                    epochSeconds: out[i].duration
+                    epochSeconds: out[origIdx].duration
                 )
                 // Only overwrite an existing stream RMSSD with nil when rawRR actually had full
                 // beat coverage (>= 10 samples) for this epoch (avoids wiping RMSSD after rawRR cap).
                 if computedRMSSD != nil || bucket.count >= 10 {
-                    out[i].rmssd = computedRMSSD
+                    out[origIdx].rmssd = computedRMSSD
                 }
                 var invalidCount = 0
                 for v in valid where !v { invalidCount += 1 }
                 let frac = Double(invalidCount) / Double(bucket.count)
-                out[i].artifactFraction = max(out[i].artifactFraction, frac)
+                out[origIdx].artifactFraction = max(out[origIdx].artifactFraction, frac)
             }
         }
 

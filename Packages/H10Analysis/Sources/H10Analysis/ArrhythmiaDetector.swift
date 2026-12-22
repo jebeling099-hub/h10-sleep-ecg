@@ -109,6 +109,11 @@ struct ArrhythmiaDetector {
             endTrigeminyIfActive(hasECG: hasECG)
             recentBeats.removeAll()
             lastBeatClass = .artifact
+            if afibActive, let lastAfib = afibRRs.last, (beat.t - lastAfib.t) > 30.0 {
+                afibActive = false
+                afibEmittedForEpisode = false
+                ongoingConditions.remove(.afibSuspected)
+            }
             return
         }
 
@@ -162,6 +167,11 @@ struct ArrhythmiaDetector {
                 beatsSinceAfibEval = 0
                 evaluateAFib(currentTime: beat.t, currentHR: currentHR, hasECG: hasECG)
             }
+        } else if afibActive, let lastAfib = afibRRs.last, (beat.t - lastAfib.t) > 30.0 {
+            // Clear stuck AFib condition if rhythm shifted to sustained bigeminy/ectopy for > 30 s
+            afibActive = false
+            afibEmittedForEpisode = false
+            ongoingConditions.remove(.afibSuspected)
         }
 
         // 4. Ectopic patterns (only when we have beat classification from ECG)
@@ -243,9 +253,6 @@ struct ArrhythmiaDetector {
             bigeminyEnd = beat.t
             bigeminyCycles = 3
             ongoingConditions.insert(.bigeminy)
-            if vesRunCount == 1 {
-                clearVesRun()
-            }
         }
 
         if trigeminyActive {
@@ -261,9 +268,6 @@ struct ArrhythmiaDetector {
             trigeminyEnd = beat.t
             trigeminyCycles = 3
             ongoingConditions.insert(.trigeminy)
-            if vesRunCount == 1 {
-                clearVesRun()
-            }
         }
 
         if beat.cls == .sves && !bigeminyActive && !trigeminyActive && !afibActive {
@@ -450,6 +454,9 @@ struct ArrhythmiaDetector {
             bradyMinHR = 999
             bradyEmitted = false
             ongoingConditions.remove(.bradycardia)
+        } else if bradyStart != nil {
+            // Keep timestamp alive inside the 2 bpm hysteresis dead-band so continuous clean ECG does not false-reset
+            bradyLastTime = t
         }
 
         // Tachycardia (suppressed while activity mode is active)
@@ -491,6 +498,9 @@ struct ArrhythmiaDetector {
             tachyMaxHR = 0
             tachyEmitted = false
             ongoingConditions.remove(.tachycardia)
+        } else if tachyStart != nil {
+            // Keep timestamp alive inside the 2 bpm hysteresis dead-band
+            tachyLastTime = t
         }
     }
 
@@ -505,6 +515,11 @@ struct ArrhythmiaDetector {
         // Require >= 80% clean beats in the AFib window
         let cleanFrac = cleanBeatFraction(in: afibBeatFlags)
         guard cleanFrac >= 0.80 else {
+            if afibActive && cleanFrac < 0.50 {
+                afibActive = false
+                afibEmittedForEpisode = false
+                ongoingConditions.remove(.afibSuspected)
+            }
             return
         }
 
@@ -529,7 +544,14 @@ struct ArrhythmiaDetector {
                 half2.append(entry.rrMs)
             }
         }
-        guard maxGap <= 15.0, half1.count >= 16, half2.count >= 16 else { return }
+        guard maxGap <= 15.0, half1.count >= 16, half2.count >= 16 else {
+            if afibActive && maxGap > 15.0 {
+                afibActive = false
+                afibEmittedForEpisode = false
+                ongoingConditions.remove(.afibSuspected)
+            }
+            return
+        }
 
         let meanRR = allRRs.reduce(0.0, +) / Double(allRRs.count)
         guard meanRR > 1.0 else { return }
@@ -575,7 +597,7 @@ struct ArrhythmiaDetector {
                 )
                 afibEmittedForEpisode = true
             }
-        } else if afibActive && !half2Matches {
+        } else if afibActive && (!half2Matches || pConsistency > pConsThresh) {
             afibActive = false
             afibEmittedForEpisode = false
             ongoingConditions.remove(.afibSuspected)

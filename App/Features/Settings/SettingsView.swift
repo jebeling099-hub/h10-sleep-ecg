@@ -586,7 +586,13 @@ struct SettingsView: View {
                 }
             }
             .onDelete { offsets in
+                let deletedIDs = Set(offsets.map { shoes[$0].id })
+                let deletedWasDefault = offsets.contains { shoes[$0].isDefault }
                 for idx in offsets { modelContext.delete(shoes[idx]) }
+                if deletedWasDefault,
+                   let nextDefault = shoes.first(where: { !deletedIDs.contains($0.id) }) {
+                    nextDefault.isDefault = true
+                }
                 try? modelContext.save()
             }
 

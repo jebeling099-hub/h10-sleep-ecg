@@ -11,7 +11,7 @@ struct NightstandModeView: View {
     @Bindable private var engine = AppEngine.shared
     @State private var originalBrightness: CGFloat?
 
-    let onFinishNight: (UUID?) -> Void
+    let onRequestFinishNight: () -> Void
 
     private static let clockFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -120,11 +120,9 @@ struct NightstandModeView: View {
                         }
 
                         Button {
-                            Task {
-                                let finishedID = await engine.dismissSmartAlarm(stopNightAndAnalyze: true)
-                                dismiss()
-                                onFinishNight(finishedID)
-                            }
+                            // Dismiss Nightstand immediately so screen brightness restores & SleepView shows analysis progress
+                            onRequestFinishNight()
+                            dismiss()
                         } label: {
                             Label("Wach – Nacht jetzt auswerten", systemImage: "sun.max.fill")
                                 .font(.title3.bold())
@@ -157,11 +155,9 @@ struct NightstandModeView: View {
                 } else if engine.isSmartAlarmSnoozing {
                     VStack(spacing: 12) {
                         Button {
-                            Task {
-                                let finishedID = await engine.dismissSmartAlarm(stopNightAndAnalyze: true)
-                                dismiss()
-                                onFinishNight(finishedID)
-                            }
+                            // Dismiss Nightstand immediately so screen brightness restores & SleepView shows analysis progress
+                            onRequestFinishNight()
+                            dismiss()
                         } label: {
                             Label("Doch aufstehen & Nacht auswerten", systemImage: "sun.max.fill")
                                 .font(.headline)
@@ -193,7 +189,8 @@ struct NightstandModeView: View {
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
-            // Restore original brightness when leaving the app so device is never stuck at 0% black screen
+            // Restore original brightness when leaving the app so device is never stuck at 0% black screen,
+            // and clear cached brightness so external brightness adjustments are respected upon return.
             if newPhase == .active {
                 if originalBrightness == nil {
                     originalBrightness = UIScreen.main.brightness
@@ -201,6 +198,7 @@ struct NightstandModeView: View {
                 applyBrightness(for: fade)
             } else if let orig = originalBrightness {
                 UIScreen.main.brightness = orig
+                originalBrightness = nil
             }
         }
         .onDisappear {

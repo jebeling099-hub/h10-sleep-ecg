@@ -361,7 +361,7 @@ struct ECGQuickCheckSheet: View {
             }
             guard !Task.isCancelled else { return }
 
-            let summary = buildSummary()
+            let summary = buildSummary(recordingStart: startDate.timeIntervalSince1970)
             if temporarilyEnabledECG {
                 temporarilyEnabledECG = false
                 engine.isECGStreamEnabled = false
@@ -370,11 +370,14 @@ struct ECGQuickCheckSheet: View {
         }
     }
 
-    private func buildSummary() -> QuickCheckSummary {
-        let samples = engine.ecgWindow(seconds: 30.0)
-        let startT = samples.first?.t ?? (Date().timeIntervalSince1970 - 30.0)
+    private func buildSummary(recordingStart: Timestamp) -> QuickCheckSummary {
+        // Strictly restrict samples & beats to the active 30-s window so a stalled/no-contact
+        // ECG stream never presents stale pre-check data as a freshly recorded check.
+        let minTimestamp = recordingStart - 0.5
+        let samples = engine.ecgWindow(seconds: 32.0).filter { $0.t >= minTimestamp }
+        let startT = samples.first?.t ?? recordingStart
         let endT = samples.last?.t ?? Date().timeIntervalSince1970
-        let beats = engine.recentBeats.filter { $0.t >= startT && $0.t <= endT }
+        let beats = engine.recentBeats.filter { $0.t >= minTimestamp && $0.t >= startT && $0.t <= endT }
 
         // Exclude non-normal beats (.artifact, .ves, .sves) from NN validity mask so ectopics never inflate 30-s RMSSD
         let beatsWithRR = beats.compactMap { b -> (rr: Double, isNormal: Bool)? in

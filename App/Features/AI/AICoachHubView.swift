@@ -72,6 +72,8 @@ struct AICoachHubView: View {
     @State private var usedFallback: Bool = false
     @State private var copiedMessageID: UUID?
     @State private var didRestorePersistedChat: Bool = false
+    @State private var activeSendTask: Task<Void, Never>?
+    @State private var activeRequestID: UUID = UUID()
 
     @State private var showDataPicker: Bool = false
     @State private var showMemorySheet: Bool = false
@@ -143,6 +145,10 @@ struct AICoachHubView: View {
                     activities: completedActivities,
                     events: Array(rhythmEvents.prefix(40))
                 ) { newTarget in
+                    activeSendTask?.cancel()
+                    activeSendTask = nil
+                    activeRequestID = UUID()
+                    isLoading = false
                     selectedTarget = newTarget
                     showDataPicker = false
                     rebuildContextForCurrentTarget(loadSaved: true)
@@ -287,6 +293,7 @@ struct AICoachHubView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.indigo)
+                .disabled(isLoading)
 
                 Button {
                     showMemorySheet = true
@@ -567,6 +574,7 @@ struct AICoachHubView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.indigo)
+                .disabled(isLoading)
                 .disabled(inlineAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .ipadReadableContainer(maxWidth: 640)
@@ -710,10 +718,14 @@ struct AICoachHubView: View {
     }
 
     private func resetConversation(startAnalysis: Bool) {
+        activeSendTask?.cancel()
+        activeSendTask = nil
+        activeRequestID = UUID()
+        isLoading = false
         AICoachChatStore.clear()
         rebuildContextForCurrentTarget(loadSaved: false)
         if startAnalysis {
-            Task { await runInitialAnalysis() }
+            activeSendTask = Task { await runInitialAnalysis() }
         }
     }
 
@@ -730,23 +742,32 @@ struct AICoachHubView: View {
         if activeContext == nil {
             rebuildContextForCurrentTarget(loadSaved: false)
         }
+        // Replace trailing unanswered user message after an error so we never send [user, user]
+        if errorMessage != nil, messages.last?.role == .user {
+            messages.removeLast()
+        }
         messages.append(AIChatMessage(role: .user, text: text))
         persistChatState()
-        Task { await performSend(persistAsRecordAnalysis: false) }
+        activeSendTask?.cancel()
+        activeSendTask = Task { await performSend(persistAsRecordAnalysis: false) }
     }
 
     private func retryLastTurn() {
         guard !isLoading else { return }
+        activeSendTask?.cancel()
         if messages.isEmpty {
-            Task { await runInitialAnalysis() }
+            activeSendTask = Task { await runInitialAnalysis() }
         } else {
-            Task { await performSend(persistAsRecordAnalysis: messages.count == 1) }
+            activeSendTask = Task { await performSend(persistAsRecordAnalysis: messages.count == 1) }
         }
     }
 
     private func performSend(persistAsRecordAnalysis: Bool) async {
         guard let ctx = activeContext else { return }
-        let freshSummary: String = (selectedTarget == .holisticOverview) ? buildCurrentHolisticBlock() : ctx.dataSummary
+        let targetAtSend = selectedTarget
+        let requestID = UUID()
+        activeRequestID = requestID
+        let freshSummary: String = (targetAtSend == .holisticOverview) ? buildCurrentHolisticBlock() : ctx.dataSummary
 
         isLoading = true
         errorMessage = nil
@@ -761,6 +782,10 @@ struct AICoachHubView: View {
                 imagePNGData: ctx.imagePNGData,
                 allowFallback: true
             )
+            // Discard stale reply if the user switched targets or started a new chat mid-flight
+            guard !Task.isCancelled, activeRequestID == requestID, selectedTarget == targetAtSend else {
+                return
+            }
             usedModelID = reply.usedModelID
             usedFallback = reply.usedFallback
 
@@ -779,17 +804,22 @@ struct AICoachHubView: View {
             }
 
             if persistAsRecordAnalysis {
-                saveAnalysisToSelectedRecord(msg.text)
+                saveAnalysisToRecord(msg.text, target: targetAtSend)
             }
             persistChatState()
+        } catch is CancellationError {
+            return
         } catch {
+            guard activeRequestID == requestID, selectedTarget == targetAtSend else { return }
             errorMessage = error.localizedDescription
         }
-        isLoading = false
+        if activeRequestID == requestID {
+            isLoading = false
+        }
     }
 
-    private func saveAnalysisToSelectedRecord(_ text: String) {
-        switch selectedTarget {
+    private func saveAnalysisToRecord(_ text: String, target: AICoachTarget) {
+        switch target {
         case let .sleep(id):
             if let rec = completedSleeps.first(where: { $0.id == id }) {
                 rec.savedAIAnalysis = text
@@ -1110,6 +1140,7 @@ private struct AIDataPickerSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.indigo)
+                .disabled(isLoading)
                 .padding()
                 .background(.ultraThinMaterial)
             }

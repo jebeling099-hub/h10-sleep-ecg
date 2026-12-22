@@ -48,7 +48,7 @@ struct ActivityView: View {
         }
         .fileImporter(
             isPresented: $showGPXImporter,
-            allowedContentTypes: [UTType(filenameExtension: "gpx") ?? .xml],
+            allowedContentTypes: [UTType(filenameExtension: "gpx"), UTType("com.topografix.gpx"), .xml].compactMap { $0 },
             allowsMultipleSelection: false
         ) { result in
             if case let .success(urls) = result, let url = urls.first {
@@ -69,7 +69,11 @@ struct ActivityView: View {
                     indoorKmText = engine.activeActivityDistanceMeters > 0
                         ? String(format: "%.1f", engine.activeActivityDistanceMeters / 1000.0).replacingOccurrences(of: ".", with: ",")
                         : ""
-                    showIndoorDistancePrompt = true
+                    // Defer alert until confirmationDialog finishes dismissing so UIKit doesn't drop it
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        showIndoorDistancePrompt = true
+                    }
                 } else if let finishedID = engine.stopActivity(startHRRCooldown: true) {
                     openActivity(withID: finishedID)
                 }
@@ -80,7 +84,10 @@ struct ActivityView: View {
                     indoorKmText = engine.activeActivityDistanceMeters > 0
                         ? String(format: "%.1f", engine.activeActivityDistanceMeters / 1000.0).replacingOccurrences(of: ".", with: ",")
                         : ""
-                    showIndoorDistancePrompt = true
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        showIndoorDistancePrompt = true
+                    }
                 } else if let finishedID = engine.stopActivity(startHRRCooldown: false) {
                     openActivity(withID: finishedID)
                 }

@@ -49,6 +49,7 @@ struct RPeakDetector {
     private var spki: Double = 0
     private var npki: Double = 0
     private var hasInitialized: Bool = false
+    private var lastThresholdDecayTime: Timestamp?
 
     // RR tracking for search-back
     private var lastBeatTime: Timestamp?
@@ -145,6 +146,17 @@ struct RPeakDetector {
             }
         }
 
+        // Prevent permanent R-peak detector deadlock if an extreme transient drove spki far above
+        // physiological QRS amplitude: once > 4.0 s elapse without any accepted beat, gently decay spki.
+        if hasInitialized, let lastTime = lastBeatTime, (sample.t - lastTime) > 4.0 {
+            let lastDecay = lastThresholdDecayTime ?? lastTime
+            if (sample.t - lastDecay) >= 1.0 {
+                spki = max(minMwiThreshold * 4.0, spki * 0.5)
+                npki = min(npki, spki * 0.25)
+                lastThresholdDecayTime = sample.t
+            }
+        }
+
         // Prune old subthreshold peaks (> 2.5 s old)
         let maxAgeSamples = Int64(2.5 * sampleRate)
         while let first = subthresholdPeaks.first, (sampleIndex - first.mwiSampleIndex) > maxAgeSamples {
@@ -157,10 +169,14 @@ struct RPeakDetector {
     private mutating func evaluateCandidatePeak(mwiVal: Double, mwiSampleIndex: Int64) -> DetectedRPeak? {
         if !hasInitialized {
             guard mwiVal >= minMwiThreshold else { return nil }
+            guard let refined = refinePeak(around: mwiSampleIndex) else { return nil }
+            let rawAbs = refined.rawUV == Int32.min ? Int32.max : abs(refined.rawUV)
+            // Never initialize adaptive thresholds on a saturated electrode-pop spike
+            guard rawAbs < 25_000 else { return nil }
             spki = mwiVal
             npki = mwiVal * 0.1
             hasInitialized = true
-            return acceptPeak(mwiVal: mwiVal, mwiSampleIndex: mwiSampleIndex, isSearchBack: false)
+            return commitRefinedBeat(refined, mwiVal: mwiVal, isSearchBack: false)
         }
 
         let thresholdI1 = max(npki + 0.25 * (spki - npki), minMwiThreshold)
@@ -197,40 +213,45 @@ struct RPeakDetector {
         let thresholdI2 = max(0.5 * thresholdI1, minMwiThreshold)
         let refractorySamples = Int64(round(refractorySeconds * sampleRate))
 
-        var best: SubthresholdPeak?
+        // Evaluate refinePeak + refractory inside the scan loop so a subthreshold T-wave or stale
+        // candidate cannot starve valid missed beats behind it in `subthresholdPeaks`.
+        var bestCandidate: SubthresholdPeak?
+        var bestRefined: BufferedSample?
         subthresholdPeaks.forEach { candidate in
-            if candidate.mwiSampleIndex > lastIdx + refractorySamples && candidate.mwiVal >= thresholdI2 {
-                if best == nil || candidate.mwiVal > best!.mwiVal {
-                    best = candidate
-                }
+            guard candidate.mwiSampleIndex > lastIdx + refractorySamples,
+                  candidate.mwiVal >= thresholdI2,
+                  let refined = refinePeak(around: candidate.mwiSampleIndex) else {
+                return
+            }
+            if let lastTime = lastBeatTime, (refined.t - lastTime) < refractorySeconds {
+                return
+            }
+            if bestCandidate == nil || candidate.mwiVal > bestCandidate!.mwiVal {
+                bestCandidate = candidate
+                bestRefined = refined
             }
         }
 
-        guard let chosen = best else { return nil }
-        guard let accepted = acceptPeak(mwiVal: chosen.mwiVal, mwiSampleIndex: chosen.mwiSampleIndex, isSearchBack: true) else {
-            return nil
-        }
-        // Only pop candidates up to chosen after acceptance succeeds
+        guard let chosen = bestCandidate, let refined = bestRefined else { return nil }
+        let accepted = commitRefinedBeat(refined, mwiVal: chosen.mwiVal, isSearchBack: true)
         while let first = subthresholdPeaks.first, first.mwiSampleIndex <= chosen.mwiSampleIndex {
             subthresholdPeaks.popFirst()
         }
         return accepted
     }
 
-    private mutating func acceptPeak(mwiVal: Double, mwiSampleIndex: Int64, isSearchBack: Bool) -> DetectedRPeak? {
-        guard let refined = refinePeak(around: mwiSampleIndex) else { return nil }
-        if let lastTime = lastBeatTime, (refined.t - lastTime) < refractorySeconds {
-            return nil
-        }
-        return commitRefinedBeat(refined, mwiVal: mwiVal, isSearchBack: isSearchBack)
-    }
-
     private mutating func commitRefinedBeat(_ refined: BufferedSample, mwiVal: Double, isSearchBack: Bool) -> DetectedRPeak {
-        if isSearchBack {
-            spki = 0.25 * mwiVal + 0.75 * spki
-        } else {
-            spki = 0.125 * mwiVal + 0.875 * spki
+        // Guard SPKI against saturation / extreme transient spikes so normal beats stay detectable
+        let rawAbs = refined.rawUV == Int32.min ? Int32.max : abs(refined.rawUV)
+        if rawAbs < 25_000 {
+            let cappedMwi = spki > minMwiThreshold * 2.0 ? min(mwiVal, spki * 4.0) : mwiVal
+            if isSearchBack {
+                spki = 0.25 * cappedMwi + 0.75 * spki
+            } else {
+                spki = 0.125 * cappedMwi + 0.875 * spki
+            }
         }
+        lastThresholdDecayTime = nil
 
         let rrMs: Double?
         if let lastTime = lastBeatTime {
@@ -246,10 +267,20 @@ struct RPeakDetector {
         lastBeatTime = refined.t
         lastBeatSampleIdx = refined.index
 
+        // Use baseline-removed deflection (cleanRaw) for amplitudeUV so DC offsets do not distort
+        // artifact gating or missed-beat pause amplitude checks (saturation is tracked separately).
+        let cleanAmp: Int32
+        if refined.cleanRaw.isFinite {
+            let clamped = max(Double(Int32.min + 1), min(Double(Int32.max), refined.cleanRaw))
+            cleanAmp = Int32(clamped.rounded())
+        } else {
+            cleanAmp = refined.rawUV
+        }
+
         return DetectedRPeak(
             timestamp: refined.t,
             sampleIndex: refined.index,
-            amplitudeUV: refined.rawUV,
+            amplitudeUV: cleanAmp,
             rrMs: rrMs
         )
     }
@@ -307,6 +338,7 @@ struct RPeakDetector {
         spki = 0
         npki = 0
         hasInitialized = false
+        lastThresholdDecayTime = nil
         lastBeatTime = nil
         lastBeatSampleIdx = nil
         recentRRs.removeAll()

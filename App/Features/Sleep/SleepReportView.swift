@@ -16,6 +16,8 @@ struct SleepReportView: View {
     @State private var selectedTags: Set<SleepContextTag> = []
     @State private var didLoad = false
     @State private var showDeleteConfirmation = false
+    @State private var isDeleting = false
+    @State private var cachedTitle: String = "Schlafbericht"
 
     private struct HypnoPoint: Identifiable {
         let id: Int
@@ -37,45 +39,51 @@ struct SleepReportView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if let result = decodedResult {
-                    let insights = buildInsights(for: result)
-                    let hammock = SleepHammockAnalyzer.analyze(result: result, epochs: decodedEpochs)
-                    scoreCard(result: result, insights: insights)
-                    overviewStatsCard(result: result, insights: insights)
-                    if let hammock {
-                        hammockRecoveryCard(hammock)
+        Group {
+            if isDeleting || record.isDeleted || record.modelContext == nil {
+                Color(.systemGroupedBackground)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if let result = decodedResult {
+                            let insights = buildInsights(for: result)
+                            let hammock = SleepHammockAnalyzer.analyze(result: result, epochs: decodedEpochs)
+                            scoreCard(result: result, insights: insights)
+                            overviewStatsCard(result: result, insights: insights)
+                            if let hammock {
+                                hammockRecoveryCard(hammock)
+                            }
+                            nightInsightsCard(insights: insights)
+                            morningCheckInCard
+                            stagesCard(result: result, insights: insights)
+                            hypnogramCard(result: result)
+                            overnightCurvesCard
+                            rhythmSummaryCard(result: result)
+                        } else if didLoad {
+                            ContentUnavailableView(
+                                "Keine Auswertung",
+                                systemImage: "moon.zzz",
+                                description: Text("Für diese Nacht liegen keine ausreichenden Schlafdaten vor.")
+                            )
+                        } else {
+                            ProgressView()
+                                .frame(maxWidth: .infinity, minHeight: 120)
+                        }
+
+                        NightEventsSection(sessionID: record.id)
+
+                        Text(DisclaimerCopy.shortNotice)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
                     }
-                    nightInsightsCard(insights: insights)
-                    morningCheckInCard
-                    stagesCard(result: result, insights: insights)
-                    hypnogramCard(result: result)
-                    overnightCurvesCard
-                    rhythmSummaryCard(result: result)
-                } else if didLoad {
-                    ContentUnavailableView(
-                        "Keine Auswertung",
-                        systemImage: "moon.zzz",
-                        description: Text("Für diese Nacht liegen keine ausreichenden Schlafdaten vor.")
-                    )
-                } else {
-                    ProgressView()
-                        .frame(maxWidth: .infinity, minHeight: 120)
+                    .ipadReadableContainer()
+                    .padding()
                 }
-
-                NightEventsSection(sessionID: record.id)
-
-                Text(DisclaimerCopy.shortNotice)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
+                .background(Color(.systemGroupedBackground))
             }
-            .ipadReadableContainer()
-            .padding()
         }
-        .background(Color(.systemGroupedBackground))
-        .navigationTitle(AppFormatters.nightRowDate(record.startDate))
+        .navigationTitle(cachedTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -86,7 +94,7 @@ struct SleepReportView: View {
                 } label: {
                     Label("Neu analysieren", systemImage: "arrow.clockwise")
                 }
-                .disabled(decodedEpochs.isEmpty)
+                .disabled(decodedEpochs.isEmpty || isDeleting)
             }
             ToolbarItem(placement: .destructiveAction) {
                 Button(role: .destructive) {
@@ -94,12 +102,14 @@ struct SleepReportView: View {
                 } label: {
                     Label("Löschen", systemImage: "trash")
                 }
+                .disabled(isDeleting)
             }
         }
         .alert("Nacht löschen?", isPresented: $showDeleteConfirmation) {
             Button("Abbrechen", role: .cancel) {}
             Button("Löschen", role: .destructive) {
                 let sid: UUID? = record.id
+                isDeleting = true
                 let evDesc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == sid })
                 if let linked = try? modelContext.fetch(evDesc) {
                     for ev in linked { modelContext.delete(ev) }
@@ -113,6 +123,8 @@ struct SleepReportView: View {
             Text("Dieser Schlafbericht wird dauerhaft gelöscht.")
         }
         .onAppear {
+            guard !isDeleting, !record.isDeleted, record.modelContext != nil else { return }
+            cachedTitle = AppFormatters.nightRowDate(record.startDate)
             if !didLoad {
                 decodedResult = record.result
                 decodedEpochs = record.epochs
@@ -264,7 +276,7 @@ struct SleepReportView: View {
                 AppBadgePill(text: hammock.classification.displayName, color: color)
             }
 
-            HStack(spacing: 12) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 10)], spacing: 10) {
                 AppMetricTile(title: "Puls-Tiefpunkt", value: "\(minClock) Uhr", icon: "clock.fill", color: color)
                 AppMetricTile(title: "Nach Einschlafen", value: hoursStr, icon: "hourglass", color: .indigo)
                 AppMetricTile(title: "Nacht-Abfall", value: dropStr, icon: "arrow.down.heart.fill", color: .teal)

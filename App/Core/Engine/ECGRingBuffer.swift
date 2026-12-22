@@ -20,7 +20,19 @@ final class ECGRingBuffer {
         lock.lock()
         defer { lock.unlock() }
 
-        for sample in samples {
+        // If H10 RTC sync or reconnect pulls timestamps backward, clear stale future samples
+        // so the live ECG waveform never folds backward over itself.
+        if count > 0 {
+            let newestIndex = (head - 1 + capacity) % capacity
+            let newestTimestamp = storage[newestIndex].t
+            if let firstValid = samples.first(where: { $0.t.isFinite }),
+               firstValid.t < newestTimestamp - 0.5 {
+                head = 0
+                count = 0
+            }
+        }
+
+        for sample in samples where sample.t.isFinite {
             storage[head] = sample
             head = (head + 1) % capacity
             if count < capacity {
@@ -38,7 +50,7 @@ final class ECGRingBuffer {
 
     /// Returns samples from the last `seconds` relative to the newest sample in the buffer.
     func window(seconds: Double) -> [ECGSample] {
-        guard seconds > 0 else { return [] }
+        guard seconds.isFinite && seconds > 0 else { return [] }
         lock.lock()
         defer { lock.unlock() }
 
@@ -46,16 +58,18 @@ final class ECGRingBuffer {
 
         let newestIndex = (head - 1 + capacity) % capacity
         let newestTimestamp = storage[newestIndex].t
+        guard newestTimestamp.isFinite else { return [] }
         let cutoff = newestTimestamp - seconds
 
         var result: [ECGSample] = []
-        result.reserveCapacity(min(count, Int(seconds * 140) + 16))
+        let estimated = seconds < Double(capacity) ? Int(seconds * 140.0) + 16 : capacity
+        result.reserveCapacity(min(count, max(0, estimated)))
 
         let startIndex = (head - count + capacity) % capacity
         for offset in 0..<count {
             let idx = (startIndex + offset) % capacity
             let sample = storage[idx]
-            if sample.t >= cutoff {
+            if sample.t >= cutoff && sample.t <= newestTimestamp {
                 result.append(sample)
             }
         }

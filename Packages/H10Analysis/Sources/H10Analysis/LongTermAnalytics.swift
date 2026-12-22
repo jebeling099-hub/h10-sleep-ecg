@@ -78,6 +78,7 @@ public enum SleepHammockAnalyzer {
             }
         }
         guard sleepPts.count >= 20 else { return nil }
+        sleepPts.sort { $0.t < $1.t }
 
         // Smooth with ~15-min rolling median (halfWindow = 15 epochs for 30-s epochs)
         let halfWin = min(15, max(3, sleepPts.count / 12))
@@ -356,10 +357,11 @@ public enum ThresholdAndVO2Analyzer {
             let speedMPerMin = run.distanceMeters / (run.movingSeconds / 60.0)
             guard speedMPerMin >= 80.0 && speedMPerMin <= 400.0 else { continue } // ~12:30 to 2:30 /km
 
-            // ACSM running oxygen cost + Swain/Karvonen fractional HRR utilization
+            // ACSM running oxygen cost + Swain/Leutholtz (1997) %HRR = %VO2R formula:
+            // VO2max = 3.5 + (VO2_submax - 3.5) / %HRR
             let vo2Submax = 0.2 * speedMPerMin + 3.5
             let hrrFrac = min(0.98, max(0.45, (avgHR - clampedRHR) / hrReserve))
-            let estVO2 = min(85.0, max(22.0, vo2Submax / hrrFrac))
+            let estVO2 = min(85.0, max(22.0, 3.5 + (vo2Submax - 3.5) / hrrFrac))
             let efficiency = speedMPerMin / avgHR // meters per heartbeat
 
             vo2Points.append(VO2TrendPoint(

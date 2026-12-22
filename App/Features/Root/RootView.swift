@@ -9,56 +9,81 @@ enum AppTab: Hashable {
 }
 
 struct RootView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("hasAcceptedDisclaimer") private var hasAcceptedDisclaimer = false
     @Bindable private var router = AppRouter.shared
+    private let engine = AppEngine.shared
 
     var body: some View {
-        TabView(selection: $router.selectedTab) {
-            NavigationStack {
-                SleepView()
-            }
-            .tabItem {
-                Label("Schlaf", systemImage: "moon.stars.fill")
-            }
-            .tag(AppTab.sleep)
-
-            NavigationStack {
-                ActivityView()
-            }
-            .tabItem {
-                Label("Aktivität", systemImage: "figure.run")
-            }
-            .tag(AppTab.activity)
-
-            TrendsHubView()
-                .tabItem {
-                    Label("Trends", systemImage: "chart.xyaxis.line")
+        VStack(spacing: 0) {
+            if let storageError = engine.storageErrorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text(storageError)
+                        .font(.caption)
+                        .lineLimit(3)
                 }
-                .tag(AppTab.trends)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.red)
+            }
 
-            LiveView()
-                .tabItem {
-                    Label("Live & EKG", systemImage: "waveform.path.ecg")
+            TabView(selection: $router.selectedTab) {
+                NavigationStack {
+                    SleepView()
                 }
-                .tag(AppTab.live)
+                .tabItem {
+                    Label("Schlaf", systemImage: "moon.stars.fill")
+                }
+                .tag(AppTab.sleep)
 
-            AICoachHubView()
-                .tabItem {
-                    Label("KI-Coach", systemImage: "sparkles")
+                NavigationStack {
+                    ActivityView()
                 }
-                .tag(AppTab.aiCoach)
-        }
-        .sheet(isPresented: $router.showSettings) {
-            SettingsView(isPresentedInSheet: true)
-        }
-        .sheet(isPresented: $router.showPowerSheet) {
-            SensorPowerSheet()
+                .tabItem {
+                    Label("Aktivität", systemImage: "figure.run")
+                }
+                .tag(AppTab.activity)
+
+                TrendsHubView()
+                    .tabItem {
+                        Label("Trends", systemImage: "chart.xyaxis.line")
+                    }
+                    .tag(AppTab.trends)
+
+                LiveView()
+                    .tabItem {
+                        Label("Live & EKG", systemImage: "waveform.path.ecg")
+                    }
+                    .tag(AppTab.live)
+
+                AICoachHubView()
+                    .tabItem {
+                        Label("KI-Coach", systemImage: "sparkles")
+                    }
+                    .tag(AppTab.aiCoach)
+            }
+            .sheet(item: $router.activeSheet) { sheet in
+                switch sheet {
+                case .settings:
+                    SettingsView(isPresentedInSheet: true)
+                case .power:
+                    SensorPowerSheet()
+                }
+            }
         }
         .sheet(isPresented: disclaimerPresentedBinding) {
             DisclaimerSheet {
                 hasAcceptedDisclaimer = true
             }
             .interactiveDismissDisabled(true)
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                engine.resumeSmartAlarmAudioIfNeededOnForeground()
+            }
         }
     }
 

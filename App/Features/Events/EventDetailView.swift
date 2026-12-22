@@ -7,24 +7,33 @@ struct EventDetailView: View {
     @Environment(\.dismiss) private var dismiss
 
     let record: RhythmEventRecord
+    var onDeleted: ((UUID) -> Void)? = nil
 
     @State private var gain: ECGGain = .standard10
     @State private var showDeleteConfirmation = false
     @State private var decodedSnippet: ECGSnippet?
+    @State private var isDeleting = false
+    @State private var cachedTitle: String = "Ereignis"
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                summaryCard
-                snippetCard
-                explanationCard
-                disclaimerFooter
+        Group {
+            if isDeleting || record.isDeleted || record.modelContext == nil {
+                Color(.systemGroupedBackground)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        summaryCard
+                        snippetCard
+                        explanationCard
+                        disclaimerFooter
+                    }
+                    .ipadReadableContainer()
+                    .padding()
+                }
+                .background(Color(.systemGroupedBackground))
             }
-            .ipadReadableContainer()
-            .padding()
         }
-        .background(Color(.systemGroupedBackground))
-        .navigationTitle(record.type?.displayName ?? "Ereignis")
+        .navigationTitle(cachedTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .destructiveAction) {
@@ -33,18 +42,25 @@ struct EventDetailView: View {
                 } label: {
                     Label("Löschen", systemImage: "trash")
                 }
+                .disabled(isDeleting)
             }
         }
         .alert("Ereignis löschen?", isPresented: $showDeleteConfirmation) {
             Button("Abbrechen", role: .cancel) {}
             Button("Löschen", role: .destructive) {
+                let deletedID = record.id
+                isDeleting = true
+                onDeleted?(deletedID)
                 modelContext.delete(record)
+                try? modelContext.save()
                 dismiss()
             }
         } message: {
             Text("Dieses Ereignis und der zugehörige EKG-Ausschnitt werden dauerhaft entfernt.")
         }
         .onAppear {
+            guard !isDeleting, !record.isDeleted, record.modelContext != nil else { return }
+            cachedTitle = record.type?.displayName ?? "Ereignis"
             if decodedSnippet == nil {
                 decodedSnippet = record.snippet
             }

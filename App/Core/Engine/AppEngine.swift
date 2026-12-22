@@ -40,6 +40,7 @@ final class AppEngine {
     // MARK: - Nacht & Sanfter Wecker
     private(set) var activeSession: SleepSessionRecord?
     private(set) var isFinishingSession: Bool = false
+    private(set) var storageErrorMessage: String?
     private(set) var isSmartAlarmArmed: Bool = false
     private(set) var smartAlarmTargetDate: Date?
     private(set) var isSmartAlarmRinging: Bool = false
@@ -55,7 +56,9 @@ final class AppEngine {
             persistSmartAlarmConfig(smartAlarmConfig)
             if activeSession != nil {
                 if smartAlarmConfig.isEnabled {
-                    armSmartAlarm(from: Date())
+                    if !isSmartAlarmRinging {
+                        armSmartAlarm(from: Date())
+                    }
                 } else {
                     disarmSmartAlarm()
                 }
@@ -231,6 +234,7 @@ final class AppEngine {
         static let consumedSinceRawMAh = "h10.consumedSinceRawMAh"
         static let smartAlarmConfig = "h10.smartAlarmConfig"
         static let smartAlarmTargetTimestamp = "h10.smartAlarmTargetTimestamp"
+        static let smartAlarmSnoozeUntilTimestamp = "h10.smartAlarmSnoozeUntilTimestamp"
     }
 
     @ObservationIgnored private let userDefaults: UserDefaults = .standard
@@ -308,6 +312,7 @@ final class AppEngine {
         do {
             self.modelContainer = try ModelContainer(for: schema, configurations: [configuration])
         } catch {
+            self.storageErrorMessage = "Datenbank konnte nicht dauerhaft geöffnet werden (\(error.localizedDescription)). Daten dieser Sitzung werden nur temporär gespeichert."
             let fallback = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
             self.modelContainer = try! ModelContainer(for: schema, configurations: [fallback])
         }
@@ -376,6 +381,11 @@ final class AppEngine {
                 Task { @MainActor [weak self] in
                     self?.handleActiveStreamsChanged(ecgActive: ecgActive, accActive: accActive)
                 }
+            },
+            onExerciseRecordingReady: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.startH10RRRecordingIfNeeded()
+                }
             }
         ))
 
@@ -383,6 +393,7 @@ final class AppEngine {
         refreshMeasuredRestingHR()
         restoreUnfinishedSessionIfNeeded()
         closeStaleUnfinishedActivities()
+        closeStaleLiveSessions()
         setupLocationCallbacks()
         bleManager.setECGStreamingEnabled(initialECGEnabled)
         bleManager.reportInitialBluetoothState()
@@ -650,7 +661,15 @@ final class AppEngine {
         alarmRingStartedAt = nil
         smartAlarmFadeProgress = 0.0
 
+        userDefaults.set(until.timeIntervalSince1970, forKey: DefaultsKey.smartAlarmSnoozeUntilTimestamp)
         alarmScheduler.scheduleBackupAlarms(for: until)
+    }
+
+    func resumeSmartAlarmAudioIfNeededOnForeground() {
+        guard isSmartAlarmRinging, !isSmartAlarmDemoActive, !alarmAudio.isPlaying else { return }
+        if alarmAudio.startAlarm(sound: smartAlarmConfig.sound, fadeInSeconds: smartAlarmConfig.fadeInSeconds) {
+            alarmScheduler.cancelBackupAlarms()
+        }
     }
 
     func dismissSmartAlarm(stopNightAndAnalyze: Bool) async -> UUID? {
@@ -662,6 +681,7 @@ final class AppEngine {
     }
 
     private func armSmartAlarm(from referenceDate: Date, restoredTarget: Date? = nil) {
+        alarmAudio.stop()
         let target = restoredTarget ?? SmartAlarmEvaluator.nextTargetDate(
             weekdayHour: smartAlarmConfig.targetHour,
             weekdayMinute: smartAlarmConfig.targetMinute,
@@ -681,6 +701,7 @@ final class AppEngine {
         alarmSnoozeStartedAt = nil
 
         userDefaults.set(target.timeIntervalSince1970, forKey: DefaultsKey.smartAlarmTargetTimestamp)
+        userDefaults.removeObject(forKey: DefaultsKey.smartAlarmSnoozeUntilTimestamp)
         alarmScheduler.scheduleBackupAlarms(for: target)
 
         alarmTimer?.invalidate()
@@ -701,10 +722,12 @@ final class AppEngine {
         isSmartAlarmSnoozing = false
         smartAlarmSnoozeUntil = nil
         smartAlarmTargetDate = nil
+        smartAlarmTriggerReason = nil
         smartAlarmFadeProgress = 0.0
         alarmRingStartedAt = nil
         alarmSnoozeStartedAt = nil
         userDefaults.removeObject(forKey: DefaultsKey.smartAlarmTargetTimestamp)
+        userDefaults.removeObject(forKey: DefaultsKey.smartAlarmSnoozeUntilTimestamp)
     }
 
     private func tickSmartAlarm() {
@@ -776,9 +799,16 @@ final class AppEngine {
         smartAlarmTriggerReason = reason
         smartAlarmFadeProgress = max(smartAlarmFadeProgress, 0.08)
 
-        alarmScheduler.cancelBackupAlarms()
-        alarmAudio.startAlarm(sound: smartAlarmConfig.sound, fadeInSeconds: smartAlarmConfig.fadeInSeconds)
-        if UIApplication.shared.applicationState != .active {
+        userDefaults.removeObject(forKey: DefaultsKey.smartAlarmSnoozeUntilTimestamp)
+
+        // Only cancel staggered backup notifications if live audio actually started playing
+        let audioStarted = alarmAudio.startAlarm(sound: smartAlarmConfig.sound, fadeInSeconds: smartAlarmConfig.fadeInSeconds)
+        if audioStarted {
+            alarmScheduler.cancelBackupAlarms()
+        } else {
+            alarmScheduler.scheduleBackupAlarms(for: now.addingTimeInterval(60.0))
+        }
+        if !audioStarted || UIApplication.shared.applicationState != .active {
             alarmScheduler.fireImmediateWakeNotification(reason: reason)
         }
 
@@ -1143,9 +1173,10 @@ final class AppEngine {
             }
         }
 
-        // 1-Minute HRR capture (uses closest valid HR around 60 s; tolerates brief BLE gaps)
+        // 1-Minute HRR capture (uses closest valid HR within 60 ± 15 s; never falls back to stale late HR)
         if elapsed >= 60.0 && hrr1MinDropLive == nil {
-            if let hrAt1Min = closestHRRReading(around: 60.0, tolerance: 15.0) ?? heartRate {
+            let liveFallback = (elapsed <= 75.0 && (heartRate ?? 0) > 30) ? heartRate : nil
+            if let hrAt1Min = closestHRRReading(around: 60.0, tolerance: 15.0) ?? liveFallback {
                 let drop1 = max(0, baseHR - hrAt1Min)
                 hrr1MinDropLive = drop1
                 updateActivityHRR(id: targetID, drop1: drop1, drop2: nil)
@@ -1154,9 +1185,10 @@ final class AppEngine {
 
         // 2-Minute HRR capture (waits up to 15 s grace period if HR was briefly nil at t=120 s)
         if elapsed >= 120.0 {
+            let liveFallback2 = (elapsed <= 135.0 && (heartRate ?? 0) > 30) ? heartRate : nil
             let hrAt2Min = closestHRRReading(around: 120.0, tolerance: 15.0)
-                ?? heartRate
-                ?? (elapsed >= 135.0 ? hrrReadings.last(where: { $0.elapsed >= 90.0 })?.hr : nil)
+                ?? liveFallback2
+                ?? (elapsed >= 135.0 ? hrrReadings.last(where: { $0.elapsed >= 90.0 && $0.elapsed <= 135.0 })?.hr : nil)
 
             if let hr2 = hrAt2Min {
                 let drop2 = max(0, baseHR - hr2)
@@ -1253,6 +1285,10 @@ final class AppEngine {
     // MARK: - Strava Upload
 
     func uploadActivityToStrava(_ record: ActivitySessionRecord) async throws -> String {
+        if let existing = record.stravaUploadID, !existing.isEmpty {
+            return existing
+        }
+        let targetID = record.id
         let pts = record.routePoints
         guard !pts.isEmpty else {
             throw StravaError.uploadFailed("Keine GPS-Route gespeichert (Indoor-Aktivität).")
@@ -1284,8 +1320,12 @@ final class AppEngine {
             description: descParts.joined(separator: " · "),
             activityType: record.activityType
         )
-        record.stravaUploadID = uploadID
-        try? modelContainer.mainContext.save()
+        // Re-fetch by UUID after await so deleting the activity mid-upload never mutates a detached model
+        let desc = FetchDescriptor<ActivitySessionRecord>(predicate: #Predicate { $0.id == targetID })
+        if let liveRecord = (try? modelContainer.mainContext.fetch(desc))?.first {
+            liveRecord.stravaUploadID = uploadID
+            try? modelContainer.mainContext.save()
+        }
         return uploadID
     }
 
@@ -1542,7 +1582,9 @@ final class AppEngine {
 
         let now = Date()
         if let latest = (try? context.fetch(descriptor))?.first {
-            if latest.endDate == nil || now.timeIntervalSince(latest.endDate!) < 900.0 {
+            let isRecent = latest.endDate.map { now.timeIntervalSince($0) < 900.0 }
+                ?? (now.timeIntervalSince(latest.startDate) < 12 * 3600.0)
+            if isRecent {
                 latest.endDate = nil
                 if latest.deviceName == nil, let name = deviceName {
                     latest.deviceName = name
@@ -1570,6 +1612,31 @@ final class AppEngine {
 
     private func applySnapshot(_ snapshot: AnalysisSnapshot) {
         resetTodayCountsIfMidnightPassed()
+
+        // Always persist drained sleep epochs/RR even if an in-flight snapshot arrives right after disconnect
+        if let session = activeSession {
+            if !snapshot.drainedNightRawRR.isEmpty && sessionRawRR.count < maxSessionRawRR {
+                let remaining = maxSessionRawRR - sessionRawRR.count
+                sessionRawRR.append(contentsOf: snapshot.drainedNightRawRR.prefix(remaining))
+            }
+            if !snapshot.drainedEpochs.isEmpty {
+                sessionEpochs.append(contentsOf: snapshot.drainedEpochs)
+            }
+            if !snapshot.drainedEpochs.isEmpty || !snapshot.drainedNightRawRR.isEmpty {
+                let now = Date()
+                if now.timeIntervalSince(lastEpochPersistDate) >= 300.0 {
+                    session.epochs = sessionEpochs
+                    if !sessionRawRR.isEmpty {
+                        session.rawRR = sessionRawRR
+                    }
+                    try? modelContainer.mainContext.save()
+                    lastEpochPersistDate = now
+                }
+            }
+        }
+
+        // Drop stale in-flight live telemetry after disconnect so cleared UI & closed LiveSessionRecord aren't resurrected
+        guard connection == .connected else { return }
 
         heartRate = snapshot.heartRate
         hrv = snapshot.hrv
@@ -1648,26 +1715,18 @@ final class AppEngine {
             }
             try? context.save()
         }
+    }
 
-        if let session = activeSession {
-            if !snapshot.drainedNightRawRR.isEmpty && sessionRawRR.count < maxSessionRawRR {
-                let remaining = maxSessionRawRR - sessionRawRR.count
-                sessionRawRR.append(contentsOf: snapshot.drainedNightRawRR.prefix(remaining))
-            }
-            if !snapshot.drainedEpochs.isEmpty {
-                sessionEpochs.append(contentsOf: snapshot.drainedEpochs)
-            }
-            if !snapshot.drainedEpochs.isEmpty || !snapshot.drainedNightRawRR.isEmpty {
-                let now = Date()
-                if now.timeIntervalSince(lastEpochPersistDate) >= 300.0 {
-                    session.epochs = sessionEpochs
-                    if !sessionRawRR.isEmpty {
-                        session.rawRR = sessionRawRR
-                    }
-                    try? modelContainer.mainContext.save()
-                    lastEpochPersistDate = now
-                }
-            }
+    private func startH10RRRecordingIfNeeded() {
+        guard connection == .connected,
+              activeSession != nil,
+              !isOfflineBackupActive,
+              let exId = activeExerciseId else { return }
+        Task { [weak self] in
+            guard let self = self else { return }
+            let started = await self.bleManager.startH10RRRecording(exerciseId: exId)
+            self.isOfflineBackupActive = started
+            self.recomputePowerMetrics()
         }
     }
 
@@ -1676,13 +1735,8 @@ final class AppEngine {
         if state == .connected {
             if activeSession == nil && activeActivity == nil {
                 ensureActiveLiveSession()
-            } else if activeSession != nil && !isOfflineBackupActive, let exId = activeExerciseId {
-                Task { [weak self] in
-                    guard let self = self else { return }
-                    let started = await self.bleManager.startH10RRRecording(exerciseId: exId)
-                    self.isOfflineBackupActive = started
-                    self.recomputePowerMetrics()
-                }
+            } else {
+                startH10RRRecordingIfNeeded()
             }
             startPowerTimer()
         } else {
@@ -1700,7 +1754,9 @@ final class AppEngine {
                 batteryLevel = nil
                 preciseBatteryPercent = nil
                 estimatedRemainingHours = nil
-                isOfflineBackupActive = false
+                if activeSession == nil {
+                    isOfflineBackupActive = false
+                }
                 hrv = nil
                 rrHistory = []
                 recentBeats = []
@@ -1834,9 +1890,28 @@ final class AppEngine {
             predicate: #Predicate { $0.endDate == nil },
             sortBy: [SortDescriptor(\.startDate, order: .reverse)]
         )
-        guard let unfinished = (try? modelContainer.mainContext.fetch(descriptor))?.first else {
+        let allUnfinished = (try? modelContainer.mainContext.fetch(descriptor)) ?? []
+        guard let unfinished = allUnfinished.first else {
             return
         }
+        // Close any stale older unfinished sleep sessions so they don't remain permanently open
+        if allUnfinished.count > 1 {
+            for older in allUnfinished.dropFirst() {
+                if older.epochs.isEmpty {
+                    let oldID: UUID? = older.id
+                    let evDesc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == oldID })
+                    if let evs = try? modelContainer.mainContext.fetch(evDesc) {
+                        for ev in evs { modelContainer.mainContext.delete(ev) }
+                    }
+                    modelContainer.mainContext.delete(older)
+                } else {
+                    let lastEpochEnd = older.epochs.map { $0.start + $0.duration }.max()
+                    older.endDate = lastEpochEnd.map { Date(timeIntervalSince1970: $0) } ?? older.startDate
+                }
+            }
+            try? modelContainer.mainContext.save()
+        }
+
         activeSession = unfinished
         sessionEpochs = unfinished.epochs
         sessionRawRR = unfinished.rawRR
@@ -1847,15 +1922,46 @@ final class AppEngine {
         pipeline.startNight(discardPriorEpochs: false)
 
         if smartAlarmConfig.isEnabled {
+            let savedSnoozeTs = userDefaults.double(forKey: DefaultsKey.smartAlarmSnoozeUntilTimestamp)
             let savedTs = userDefaults.double(forKey: DefaultsKey.smartAlarmTargetTimestamp)
-            if savedTs > 0 {
+            let now = Date()
+            if savedSnoozeTs > now.timeIntervalSince1970 {
+                let snoozeUntil = Date(timeIntervalSince1970: savedSnoozeTs)
+                let restoredTarget = savedTs > 0 ? Date(timeIntervalSince1970: savedTs) : snoozeUntil
+                armSmartAlarm(from: now, restoredTarget: restoredTarget)
+                isSmartAlarmSnoozing = true
+                smartAlarmSnoozeUntil = snoozeUntil
+                let snoozeDur = TimeInterval(max(1, smartAlarmConfig.snoozeMinutes) * 60)
+                alarmSnoozeStartedAt = snoozeUntil.addingTimeInterval(-snoozeDur)
+                userDefaults.set(savedSnoozeTs, forKey: DefaultsKey.smartAlarmSnoozeUntilTimestamp)
+                alarmScheduler.scheduleBackupAlarms(for: snoozeUntil)
+            } else if savedTs > 0 {
+                userDefaults.removeObject(forKey: DefaultsKey.smartAlarmSnoozeUntilTimestamp)
                 let targetDate = Date(timeIntervalSince1970: savedTs)
-                if targetDate > Date().addingTimeInterval(-900.0) {
-                    armSmartAlarm(from: Date(), restoredTarget: targetDate)
+                if targetDate > now.addingTimeInterval(-900.0) {
+                    armSmartAlarm(from: now, restoredTarget: targetDate)
                 } else {
                     userDefaults.removeObject(forKey: DefaultsKey.smartAlarmTargetTimestamp)
                 }
             }
+        }
+    }
+
+    private func closeStaleLiveSessions() {
+        let descriptor = FetchDescriptor<LiveSessionRecord>(
+            predicate: #Predicate { $0.endDate == nil }
+        )
+        guard let openLive = try? modelContainer.mainContext.fetch(descriptor), !openLive.isEmpty else { return }
+        let now = Date()
+        var didChange = false
+        for live in openLive {
+            if now.timeIntervalSince(live.startDate) >= 900.0 {
+                live.endDate = live.startDate.addingTimeInterval(60.0)
+                didChange = true
+            }
+        }
+        if didChange {
+            try? modelContainer.mainContext.save()
         }
     }
 
@@ -1875,6 +1981,11 @@ final class AppEngine {
         for record in unfinished {
             let hasData = !record.hrSamples.isEmpty || !record.routePoints.isEmpty || record.durationSeconds >= 5.0
             if !hasData {
+                let targetID: UUID? = record.id
+                let evDesc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == targetID })
+                if let linkedEvents = try? modelContainer.mainContext.fetch(evDesc) {
+                    for ev in linkedEvents { modelContainer.mainContext.delete(ev) }
+                }
                 modelContainer.mainContext.delete(record)
                 continue
             }

@@ -1750,4 +1750,116 @@ final class H10AnalysisTests: XCTestCase {
         )
         XCTAssertFalse(decision.shouldTrigger)
     }
+
+    // MARK: - Deep Audit Round 2 Regression Tests
+
+    func testAuditRound2RPeakRecoveryAndDCOffsetAmplitude() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var specs: [SyntheticBeatSpec] = []
+        var t = 1.0
+        for _ in 0..<25 {
+            specs.append(SyntheticBeatSpec(time: t, kind: .normal))
+            t += 0.80
+        }
+        var samples = SyntheticECG.generate(
+            beats: specs,
+            durationSeconds: t + 1.0,
+            sampleRate: 130.0,
+            startTime: startTime
+        )
+        // Shift entire signal by -800 uV DC offset (so raw R-peak sits near +100..+200 uV)
+        // and inject a 30,000 uV saturation pop near beat 5
+        for i in 0..<samples.count {
+            var uV = Int(samples[i].uV) - 800
+            if i == 550 { uV = 30_000 }
+            samples[i] = ECGSample(t: samples[i].t, uV: Int32(uV))
+        }
+
+        let analyzer = RealtimeAnalyzer()
+        let output = analyzer.process(ecg: samples)
+        let normalBeats = output.beats.filter { $0.cls == .normal }
+        XCTAssertGreaterThanOrEqual(normalBeats.count, 16, "RPeakDetector must recover after saturation spike and not reject DC-offset beats as artifacts")
+    }
+
+    func testAuditRound2VO2FormulaHighRateZonesAndUnsortedEnrich() {
+        // 1. Swain/Leutholtz VO2max formula: 3.5 + (vo2Submax - 3.5) / hrrFrac
+        // Speed = 200 m/min (5:00/km) -> vo2Submax = 43.5; avgHR = 150, RHR = 50, maxHR = 190 -> hrrFrac = 100/140
+        // Expected VO2max = 3.5 + 40.0 / (100/140) = 59.5 (old buggy formula gave 60.9)
+        let runInput = ThresholdAndVO2Analyzer.WorkoutInput(
+            id: UUID(),
+            date: Date(timeIntervalSince1970: 1_700_000_000),
+            activityType: .running,
+            distanceMeters: 6000.0,
+            movingSeconds: 1800.0,
+            avgHR: 150.0,
+            samples: []
+        )
+        let vo2 = ThresholdAndVO2Analyzer.analyze(workouts: [runInput], maxHR: 190.0, restingHR: 50.0)
+        XCTAssertNotNil(vo2.latestVO2max)
+        XCTAssertEqual(vo2.latestVO2max ?? 0, 59.5, accuracy: 0.2)
+
+        // 2. High-rate (2 Hz) HR samples must not inflate zone durations or TRIMP
+        var hrSamples: [ActivityHRSample] = []
+        for i in 0..<240 { // 120 s at 2 Hz
+            hrSamples.append(ActivityHRSample(t: Double(i) * 0.5, hr: 150, rmssd: nil, dfaAlpha1: nil, cadenceSPM: nil))
+        }
+        let breakdown = WorkoutAnalytics.recomputeZonesAndTRIMP(samples: hrSamples, totalDurationSeconds: 120.0, maxHR: 190.0)
+        XCTAssertNotNil(breakdown)
+        if let b = breakdown {
+            let totalZoneSec = b.zone1Seconds + b.zone2Seconds + b.zone3Seconds + b.zone4Seconds + b.zone5Seconds
+            XCTAssertEqual(totalZoneSec, 120.0, accuracy: 5.0)
+        }
+
+        // 3. SleepAnalyzer.enrichEpochs works on unsorted epochs
+        let t0: Timestamp = 1_700_000_000.0
+        let ep1 = EpochSummary(start: t0, duration: 30, meanHR: nil, minHR: nil, rmssd: nil, activity: nil, respirationRate: nil, vesCount: 0, svesCount: 0, artifactFraction: 0, source: .stream)
+        let ep2 = EpochSummary(start: t0 + 30, duration: 30, meanHR: nil, minHR: nil, rmssd: nil, activity: nil, respirationRate: nil, vesCount: 0, svesCount: 0, artifactFraction: 0, source: .stream)
+        var raw: [RawSleepRR] = []
+        var cur = t0 + 0.5
+        while cur < t0 + 59.5 {
+            raw.append(RawSleepRR(t: cur, ms: 900.0, source: .stream))
+            cur += 0.9
+        }
+        let enriched = SleepAnalyzer.enrichEpochs([ep2, ep1], rawRR: raw)
+        XCTAssertNotNil(enriched[0].meanHR)
+        XCTAssertNotNil(enriched[1].meanHR)
+    }
+
+    func testAuditRound2BackupNaNInsightsAndNoContactSmartAlarm() {
+        let t0: Timestamp = 1_700_000_000.0
+
+        // 1. RRBackupAnalyzer ignores NaN timestamps without trapping & reflects outlier artifactFraction
+        var intervals: [RRInterval] = [RRInterval(t: .nan, ms: 800.0)]
+        for i in 0..<30 {
+            let ms = (i % 3 == 0) ? 1600.0 : 800.0 // 33% strong jump/median outliers within 250...2500
+            intervals.append(RRInterval(t: t0 + Double(i) * 0.9, ms: ms))
+        }
+        let backupEpochs = RRBackupAnalyzer.epochs(from: intervals, epochSeconds: 30.0)
+        XCTAssertEqual(backupEpochs.count, 1)
+        XCTAssertGreaterThan(backupEpochs[0].artifactFraction, 0.2)
+
+        // 2. SleepInsightsGenerator does not trap on non-finite deepMinutes / remMinutes / restingHR
+        let badResult = SleepAnalysisResult(
+            sleepOnset: t0, wakeTime: t0 + 7 * 3600,
+            totalSleepMinutes: 400, sleepEfficiency: .nan,
+            stages: [], awakeMinutes: .infinity, lightMinutes: 200,
+            deepMinutes: .nan, remMinutes: .infinity,
+            restingHR: .nan, avgRMSSD: .infinity, avgRespirationRate: nil,
+            vesCount: 0, svesCount: 0, score: 70, scoreComponents: []
+        )
+        let insights = SleepInsightsGenerator.generate(result: badResult, recordingStart: t0, history: [], userAge: 32)
+        XCTAssertGreaterThanOrEqual(insights.strengths.count + insights.improvements.count, 0)
+
+        // 3. SmartAlarmEvaluator must NOT trigger lightSleepTransition at >=75% window on no-contact epoch
+        let noContactEp = EpochSummary(
+            start: t0 - 30.0, duration: 30.0, meanHR: nil, minHR: nil, rmssd: nil,
+            activity: nil, respirationRate: nil, vesCount: 0, svesCount: 0,
+            artifactFraction: 1.0, source: .stream
+        )
+        let decision = SmartAlarmEvaluator.evaluate(
+            now: t0, targetTime: t0 + 180.0, windowMinutes: 30,
+            recentEpochs: [noContactEp], nightMedianHR: 58.0, nightMedianRMSSD: 45.0
+        )
+        XCTAssertFalse(decision.shouldTrigger, "No-contact epoch with zero HR/ACC data must not fire lightSleepTransition early")
+    }
 }

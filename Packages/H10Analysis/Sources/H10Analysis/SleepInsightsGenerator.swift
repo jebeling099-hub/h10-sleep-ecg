@@ -144,13 +144,13 @@ public enum SleepInsightsGenerator {
         }
 
         // Efficiency & WASO
-        if result.sleepEfficiency >= 0.90 && wasoMin <= 20.0 {
+        if safeEfficiency >= 0.90 && safeWasoMin <= 20.0 {
             strengths.append(SleepInsightItem(
                 id: "eff_good",
                 title: "Sehr hohe Schlafeffizienz (\(effPct) %)",
                 detail: "Ruhiger Schlaf mit nur \(wasoRounded) min Wachzeit während der Nacht (WASO)."
             ))
-        } else if wasoMin > 30.0 || result.sleepEfficiency < 0.82 {
+        } else if safeWasoMin > 30.0 || safeEfficiency < 0.82 {
             improvements.append(SleepInsightItem(
                 id: "eff_low",
                 title: "Unruhiger Schlaf / häufige Wachphasen",
@@ -160,8 +160,8 @@ public enum SleepInsightsGenerator {
 
         // Deep & REM fractions
         if totalSleep > 60.0 {
-            let deepFrac = result.deepMinutes / totalSleep
-            let remFrac = result.remMinutes / totalSleep
+            let deepFrac = safeDeepMin / totalSleep
+            let remFrac = safeRemMin / totalSleep
             let deepPct = Int((deepFrac * 100.0).rounded())
             let remPct = Int((remFrac * 100.0).rounded())
 
@@ -202,10 +202,10 @@ public enum SleepInsightsGenerator {
 
         // Resting HR & HRV vs. strictly causal prior history (or absolute guidance)
         let causalValid = history.filter { $0.date < recordingStart && $0.totalSleepMinutes >= 240.0 }
-        let histRHRs = causalValid.compactMap(\.restingHR).sorted()
-        let histRMSSDs = causalValid.compactMap(\.avgRMSSD).filter { $0 > 1.0 && $0 <= 180.0 }.sorted()
+        let histRHRs = causalValid.compactMap(\.restingHR).filter { $0.isFinite && $0 > 20.0 && $0 < 150.0 }.sorted()
+        let histRMSSDs = causalValid.compactMap(\.avgRMSSD).filter { $0.isFinite && $0 > 1.0 && $0 <= 180.0 }.sorted()
 
-        if let rhr = result.restingHR {
+        if let rhr = result.restingHR, rhr.isFinite, rhr > 20.0 && rhr < 180.0 {
             if histRHRs.count >= 4 {
                 let medRHR = histRHRs[histRHRs.count / 2]
                 let delta = rhr - medRHR
@@ -237,7 +237,7 @@ public enum SleepInsightsGenerator {
             }
         }
 
-        if let rmssd = result.avgRMSSD {
+        if let rmssd = result.avgRMSSD, rmssd.isFinite, rmssd > 0 && rmssd < 1000.0 {
             if histRMSSDs.count >= 4 {
                 let medR = histRMSSDs[histRMSSDs.count / 2]
                 let ratio = rmssd / max(1.0, medR)

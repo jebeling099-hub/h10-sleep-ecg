@@ -167,8 +167,10 @@ public enum SmartAlarmEvaluator {
             return hr >= medHR + hrLiftThreshold
         }()
 
-        // In the final 25% of the window, any confirmed non-deep light-sleep epoch qualifies
-        if gentleMove || gentleHRLift || progress >= 0.75 {
+        // In the final 25% of the window, any confirmed non-deep light-sleep epoch with valid signal qualifies
+        // (avoid firing early on no-contact epochs with zero HR & ACC data).
+        let hasValidPhysioSignal = latest.artifactFraction < 0.8 && (latestHR != nil || latestAct != nil)
+        if gentleMove || gentleHRLift || (progress >= 0.75 && hasValidPhysioSignal) {
             return SmartAlarmDecision(shouldTrigger: true, reason: .lightSleepTransition, windowProgress: progress)
         }
 

@@ -92,8 +92,14 @@ public enum ReadinessCalculator {
         weightedSum += recoveryNorm * 0.45
         totalWeight += 0.45
 
-        let hrText = sleepResult.restingHR.map { "\(Int($0.rounded())) bpm" } ?? "–"
-        let hrvText = sleepResult.avgRMSSD.map { "\(Int($0.rounded())) ms" } ?? "–"
+        let hrText: String = {
+            guard let hr = sleepResult.restingHR, hr.isFinite, hr > 20 && hr < 200 else { return "–" }
+            return "\(Int(hr.rounded())) bpm"
+        }()
+        let hrvText: String = {
+            guard let r = sleepResult.avgRMSSD, r.isFinite, r >= 0 && r < 1000 else { return "–" }
+            return "\(Int(r.rounded())) ms"
+        }()
         factors.append(ReadinessFactor(
             id: "autonomic",
             name: "HRV & Ruhepuls",

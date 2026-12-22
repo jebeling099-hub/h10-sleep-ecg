@@ -1,9 +1,12 @@
 import Foundation
 
-/// Finalized beat emitted by `BeatClassifier` (after 1-beat lookahead) along with its PR segment.
+/// Finalized beat emitted by `BeatClassifier` (after 1-beat lookahead) along with its PR segment
+/// and the signal quality / movement captured at the time of that beat (not the lookahead beat).
 struct ClassifiedBeatResult {
     let beat: Beat
     let prSegment: [Double]?
+    let signalQuality: SignalQuality
+    let movementMG: Double
 }
 
 /// Adaptive beat classifier with 1-beat lookahead, 4× Catmull-Rom cubic upsampling (520 Hz)
@@ -98,7 +101,12 @@ struct BeatClassifier {
 
         let s = min(1.0, max(0.0, strictness))
         let beat = finalize(candidate: candidate, nextCandidate: incoming, strictness: s)
-        return ClassifiedBeatResult(beat: beat, prSegment: candidate.prSegment)
+        return ClassifiedBeatResult(
+            beat: beat,
+            prSegment: candidate.prSegment,
+            signalQuality: candidate.signalQuality,
+            movementMG: candidate.movementMG
+        )
     }
 
     private mutating func finalize(

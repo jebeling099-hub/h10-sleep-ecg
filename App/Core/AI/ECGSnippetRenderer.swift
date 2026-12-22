@@ -26,7 +26,10 @@ enum ECGSnippetRenderer {
         let headerH: CGFloat = 34
         let plotRect = CGRect(x: 16, y: headerH, width: width - 32, height: height - headerH - 18)
 
-        let pxPerSec = plotRect.width / CGFloat(durationSec)
+        // Keep paper calibration at least 6.0 s wide so short snippets (1-3 s) do not over-zoom
+        // vertically and flat-clip normal 1.5-2.5 mV QRS complexes sent to Gemini Vision.
+        let paperDurationSec = max(durationSec, min(maxDurationSeconds, 6.0))
+        let pxPerSec = plotRect.width / CGFloat(paperDurationSec)
         let pxPerMM = pxPerSec / 25.0 // 25 mm/s
         let pxPerMV = pxPerMM * 10.0  // 10 mm/mV
 

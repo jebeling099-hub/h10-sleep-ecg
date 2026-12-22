@@ -9,6 +9,8 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
     private var lastZoneAlertTime: Date = .distantPast
     private var lastOffRouteTime: Date = .distantPast
+    private var activeUtterance: AVSpeechUtterance?
+    private var isAudioSessionActive: Bool = false
 
     override init() {
         super.init()
@@ -22,11 +24,13 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
         try? session.setActive(true)
+        isAudioSessionActive = true
 
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: "de-DE")
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 1.02
         utterance.volume = 0.95
+        activeUtterance = utterance
         synthesizer.speak(utterance)
     }
 
@@ -79,19 +83,39 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func stop() {
-        let wasSpeaking = synthesizer.isSpeaking
+        activeUtterance = nil
         synthesizer.stopSpeaking(at: .immediate)
         lastZoneAlertTime = .distantPast
         lastOffRouteTime = .distantPast
-        if wasSpeaking {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
+        deactivateAudioSessionIfNeeded()
+    }
+
+    private func deactivateAudioSessionIfNeeded() {
+        guard isAudioSessionActive else { return }
+        isAudioSessionActive = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in
-            if !synthesizer.isSpeaking {
-                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            if self.activeUtterance === utterance {
+                self.activeUtterance = nil
+                if !synthesizer.isSpeaking {
+                    self.deactivateAudioSessionIfNeeded()
+                }
+            }
+        }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            if self.activeUtterance === utterance {
+                self.activeUtterance = nil
+                if !synthesizer.isSpeaking {
+                    self.deactivateAudioSessionIfNeeded()
+                }
             }
         }
     }

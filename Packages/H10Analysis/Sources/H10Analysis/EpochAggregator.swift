@@ -3,26 +3,31 @@ import Foundation
 /// Aggregates real-time beats, ECG quality, accelerometer activity, and respiration
 /// into fixed-length (default 30 s) `EpochSummary` records with `source == .stream`.
 struct EpochAggregator {
+    private struct Bucket {
+        let start: Timestamp
+        var rawBeatRRs: [Double] = []
+        var beatIsNormal: [Bool] = []
+        var vesCount: Int = 0
+        var svesCount: Int = 0
+        var totalBeats: Int = 0
+        var artifactBeats: Int = 0
+        var totalEcgSamples: Int = 0
+        var artifactEcgSamples: Int = 0
+        var activitySum: Double = 0
+        var activityCount: Int = 0
+        var respSum: Double = 0
+        var respCount: Int = 0
+    }
+
     var epochDuration: Double
+    /// Grace window after an epoch's end before finalizing it, so 1-beat-lookahead beats (~1.1-2.5 s late)
+    /// and slightly delayed BLE ACC packets still land in their true epoch instead of being dropped.
+    private let finalizeGraceSeconds: Double = 3.0
 
-    private var currentStart: Timestamp?
+    private var previousBucket: Bucket?
+    private var currentBucket: Bucket?
     private var completedEpochs: [EpochSummary] = []
-
-    // Current epoch accumulators
-    // Keep ALL beat RRs in physical order with an `isNormal` mask so `pairMaskedRMSSD`
-    // NEVER computes successive differences across skipped ectopic or artifact beats.
-    private var rawBeatRRs: [Double] = []
-    private var beatIsNormal: [Bool] = []
-    private var vesCount: Int = 0
-    private var svesCount: Int = 0
-    private var totalBeats: Int = 0
-    private var artifactBeats: Int = 0
-    private var totalEcgSamples: Int = 0
-    private var artifactEcgSamples: Int = 0
-    private var activitySum: Double = 0
-    private var activityCount: Int = 0
-    private var respSum: Double = 0
-    private var respCount: Int = 0
+    private var lastBeatWasNormal: Bool = false
 
     init(epochDuration: Double) {
         self.epochDuration = max(1.0, epochDuration)
@@ -30,57 +35,83 @@ struct EpochAggregator {
 
     mutating func recordEcgSample(at t: Timestamp, isArtifact: Bool) {
         guard t.isFinite else { return }
-        if let start = currentStart, t < start { return }
         advanceIfNeeded(to: t)
-        totalEcgSamples += 1
-        if isArtifact {
-            artifactEcgSamples += 1
+        if var prev = previousBucket, t >= prev.start, t < prev.start + epochDuration {
+            prev.totalEcgSamples += 1
+            if isArtifact { prev.artifactEcgSamples += 1 }
+            previousBucket = prev
+            return
         }
+        guard var cur = currentBucket, t >= cur.start else { return }
+        cur.totalEcgSamples += 1
+        if isArtifact { cur.artifactEcgSamples += 1 }
+        currentBucket = cur
     }
 
     mutating func recordBeat(_ beat: Beat) {
         guard beat.t.isFinite else { return }
-        if let start = currentStart, beat.t < start { return }
         advanceIfNeeded(to: beat.t)
-        totalBeats += 1
-        switch beat.cls {
-        case .normal:
-            if let rr = beat.rrMs, rr.isFinite {
-                rawBeatRRs.append(rr)
-                beatIsNormal.append(true)
-            }
-        case .ves:
-            vesCount += 1
-            rawBeatRRs.append(beat.rrMs ?? 0)
-            beatIsNormal.append(false)
-        case .sves:
-            svesCount += 1
-            rawBeatRRs.append(beat.rrMs ?? 0)
-            beatIsNormal.append(false)
-        case .artifact:
-            artifactBeats += 1
-            rawBeatRRs.append(beat.rrMs ?? 0)
-            beatIsNormal.append(false)
-        case .unknown:
-            if let rr = beat.rrMs, rr.isFinite {
-                rawBeatRRs.append(rr)
-                beatIsNormal.append(true)
+
+        let isNormalClass = (beat.cls == .normal || beat.cls == .unknown)
+        let isValidNN = isNormalClass && lastBeatWasNormal && (beat.rrMs?.isFinite == true)
+        lastBeatWasNormal = isNormalClass
+
+        func applyBeat(to bucket: inout Bucket) {
+            bucket.totalBeats += 1
+            switch beat.cls {
+            case .normal, .unknown:
+                // Always append a placeholder when rrMs is nil or preceded by ectopy/artifact
+                // so physical beat adjacency is preserved and compensatory pauses never leak into RMSSD.
+                bucket.rawBeatRRs.append(isValidNN ? (beat.rrMs ?? 0) : (beat.rrMs ?? 0))
+                bucket.beatIsNormal.append(isValidNN)
+            case .ves:
+                bucket.vesCount += 1
+                bucket.rawBeatRRs.append(beat.rrMs ?? 0)
+                bucket.beatIsNormal.append(false)
+            case .sves:
+                bucket.svesCount += 1
+                bucket.rawBeatRRs.append(beat.rrMs ?? 0)
+                bucket.beatIsNormal.append(false)
+            case .artifact:
+                bucket.artifactBeats += 1
+                bucket.rawBeatRRs.append(beat.rrMs ?? 0)
+                bucket.beatIsNormal.append(false)
             }
         }
+
+        if var prev = previousBucket, beat.t >= prev.start, beat.t < prev.start + epochDuration {
+            applyBeat(to: &prev)
+            previousBucket = prev
+            return
+        }
+        guard var cur = currentBucket, beat.t >= cur.start else { return }
+        applyBeat(to: &cur)
+        currentBucket = cur
     }
 
     mutating func recordActivity(_ devMG: Double, respirationRate: Double?, at t: Timestamp) {
         guard t.isFinite else { return }
-        if let start = currentStart, t < start { return }
         advanceIfNeeded(to: t)
-        if devMG.isFinite {
-            activitySum += max(0.0, devMG)
-            activityCount += 1
+
+        func applyActivity(to bucket: inout Bucket) {
+            if devMG.isFinite {
+                bucket.activitySum += max(0.0, devMG)
+                bucket.activityCount += 1
+            }
+            if let resp = respirationRate, resp.isFinite, resp > 0 {
+                bucket.respSum += resp
+                bucket.respCount += 1
+            }
         }
-        if let resp = respirationRate, resp.isFinite, resp > 0 {
-            respSum += resp
-            respCount += 1
+
+        if var prev = previousBucket, t >= prev.start, t < prev.start + epochDuration {
+            applyActivity(to: &prev)
+            previousBucket = prev
+            return
         }
+        guard var cur = currentBucket, t >= cur.start else { return }
+        applyActivity(to: &cur)
+        currentBucket = cur
     }
 
     mutating func drainEpochs() -> [EpochSummary] {
@@ -90,96 +121,97 @@ struct EpochAggregator {
     }
 
     private mutating func advanceIfNeeded(to t: Timestamp) {
-        guard let start = currentStart else {
-            currentStart = t
+        // Finalize previous bucket once the grace window has elapsed
+        if let prev = previousBucket, t >= prev.start + epochDuration + finalizeGraceSeconds {
+            completedEpochs.append(buildSummary(from: prev))
+            previousBucket = nil
+        }
+
+        guard let cur = currentBucket else {
+            currentBucket = Bucket(start: t)
             return
         }
-        guard t >= start + epochDuration else { return }
+        guard t >= cur.start + epochDuration else { return }
 
-        finalizeCurrentEpoch(start: start)
+        // If a previous bucket is still pending, finalize it immediately before rolling over
+        if let prev = previousBucket {
+            completedEpochs.append(buildSummary(from: prev))
+            previousBucket = nil
+        }
 
-        // Advance cleanly without generating empty epochs across large gaps
-        let nextStart = start + epochDuration
+        let nextStart = cur.start + epochDuration
         if (t - nextStart) < epochDuration {
-            currentStart = nextStart
+            // Keep `cur` open during the grace window for slightly late lookahead beats / ACC packets
+            if t >= nextStart + finalizeGraceSeconds {
+                completedEpochs.append(buildSummary(from: cur))
+            } else {
+                previousBucket = cur
+            }
+            currentBucket = Bucket(start: nextStart)
         } else {
-            currentStart = t
+            // Large gap: finalize `cur` immediately and start fresh at `t`
+            completedEpochs.append(buildSummary(from: cur))
+            currentBucket = Bucket(start: t)
         }
     }
 
-    private mutating func finalizeCurrentEpoch(start: Timestamp) {
+    private func buildSummary(from bucket: Bucket) -> EpochSummary {
         let meanHR: Double?
         let minHR: Double?
         let rmssd: Double?
 
-        if !rawBeatRRs.isEmpty {
-            var valid = RRFiltering.validityFlags(for: rawBeatRRs)
-            for i in 0..<min(valid.count, beatIsNormal.count) where !beatIsNormal[i] {
+        if !bucket.rawBeatRRs.isEmpty {
+            var valid = RRFiltering.validityFlags(for: bucket.rawBeatRRs)
+            for i in 0..<min(valid.count, bucket.beatIsNormal.count) where !bucket.beatIsNormal[i] {
                 valid[i] = false
             }
-            let stats = RRFiltering.hrStats(rrs: rawBeatRRs, valid: valid)
+            let stats = RRFiltering.hrStats(rrs: bucket.rawBeatRRs, valid: valid)
             meanHR = stats.meanHR
             minHR = stats.minHR
-            rmssd = RRFiltering.pairMaskedRMSSD(rrs: rawBeatRRs, valid: valid, epochSeconds: epochDuration)
+            rmssd = RRFiltering.pairMaskedRMSSD(rrs: bucket.rawBeatRRs, valid: valid, epochSeconds: epochDuration)
         } else {
             meanHR = nil
             minHR = nil
             rmssd = nil
         }
 
-        let activity = activityCount > 0 ? (activitySum / Double(activityCount)) : nil
+        let activity = bucket.activityCount > 0 ? (bucket.activitySum / Double(bucket.activityCount)) : nil
         let resp: Double?
-        if respCount > 0 {
-            resp = respSum / Double(respCount)
+        if bucket.respCount > 0 {
+            resp = bucket.respSum / Double(bucket.respCount)
         } else {
-            resp = estimateCausalRespirationFromRSA(rawBeatRRs, normalMask: beatIsNormal)
+            resp = estimateCausalRespirationFromRSA(bucket.rawBeatRRs, normalMask: bucket.beatIsNormal)
         }
 
         let artifactFraction: Double
-        if totalEcgSamples > 0 {
-            artifactFraction = min(1.0, max(0.0, Double(artifactEcgSamples) / Double(totalEcgSamples)))
-        } else if totalBeats > 0 {
-            artifactFraction = min(1.0, max(0.0, Double(artifactBeats) / Double(totalBeats)))
+        if bucket.totalEcgSamples > 0 {
+            artifactFraction = min(1.0, max(0.0, Double(bucket.artifactEcgSamples) / Double(bucket.totalEcgSamples)))
+        } else if bucket.totalBeats > 0 {
+            artifactFraction = min(1.0, max(0.0, Double(bucket.artifactBeats) / Double(bucket.totalBeats)))
         } else {
             artifactFraction = 0.0
         }
 
-        completedEpochs.append(EpochSummary(
-            start: start,
+        return EpochSummary(
+            start: bucket.start,
             duration: epochDuration,
             meanHR: meanHR,
             minHR: minHR,
             rmssd: rmssd,
             activity: activity,
             respirationRate: resp,
-            vesCount: vesCount,
-            svesCount: svesCount,
+            vesCount: bucket.vesCount,
+            svesCount: bucket.svesCount,
             artifactFraction: artifactFraction,
             source: .stream
-        ))
-
-        clearAccumulators()
-    }
-
-    private mutating func clearAccumulators() {
-        rawBeatRRs.removeAll(keepingCapacity: true)
-        beatIsNormal.removeAll(keepingCapacity: true)
-        vesCount = 0
-        svesCount = 0
-        totalBeats = 0
-        artifactBeats = 0
-        totalEcgSamples = 0
-        artifactEcgSamples = 0
-        activitySum = 0
-        activityCount = 0
-        respSum = 0
-        respCount = 0
+        )
     }
 
     mutating func reset() {
-        currentStart = nil
+        previousBucket = nil
+        currentBucket = nil
         completedEpochs.removeAll()
-        clearAccumulators()
+        lastBeatWasNormal = false
     }
 
     /// Lightweight causal RSA respiration fallback for live epochs when ACC respiration is absent.
