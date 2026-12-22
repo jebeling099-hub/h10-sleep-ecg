@@ -20,6 +20,8 @@ struct SettingsView: View {
     @State private var backupStatusMessage: String?
     @State private var backupStatusIsError = false
     private let syncManager = AppSyncManager.shared
+    private let smartLight = SmartLightController.shared
+    @State private var webhookTokenInput: String = ""
 
     // Strava API Settings (Keychain-backed)
     @State private var stravaClientIDInput: String = StravaAPIClient.shared.clientID ?? ""
@@ -78,6 +80,7 @@ struct SettingsView: View {
                 shoesSection
                 strictnessSection
                 thresholdsSection
+                smartLightSection
                 notificationsSection
                 sideStoreSection
                 aboutSection
@@ -880,6 +883,119 @@ struct SettingsView: View {
             Text("Grenzwerte")
         } footer: {
             Text("Änderungen wirken sofort auf die laufende Analyse. Im Aktivitätsmodus werden Tachykardie-Hinweise automatisch unterdrückt.")
+        }
+    }
+
+    // MARK: - Smart Wake-Up Light (Philips Hue / Webhook)
+
+    private var smartLightSection: some View {
+        Section {
+            Picker("Aufwach-Lampe", selection: Bindable(smartLight).config.provider) {
+                ForEach(SmartLightProvider.allCases) { p in
+                    Text(p.displayName).tag(p)
+                }
+            }
+
+            if smartLight.config.provider == .philipsHue {
+                TextField("Hue Bridge IP (z. B. 192.168.178.42)", text: Bindable(smartLight).config.hueBridgeIP)
+                    .keyboardType(.numbersAndPunctuation)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                HStack {
+                    Text("Kopplung")
+                    Spacer()
+                    Text(smartLight.hasHueAPIKey ? "Gekoppelt" : "Nicht gekoppelt")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(smartLight.hasHueAPIKey ? .green : .orange)
+                }
+
+                Button {
+                    Task { await smartLight.pairHueBridge() }
+                } label: {
+                    HStack {
+                        Label(
+                            smartLight.hasHueAPIKey ? "Neu mit Hue Bridge koppeln" : "Link-Button drücken & koppeln",
+                            systemImage: "lightbulb.2.fill"
+                        )
+                        Spacer()
+                        if smartLight.isWorking { ProgressView() }
+                    }
+                }
+                .disabled(smartLight.isWorking || smartLight.config.hueBridgeIP.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                if smartLight.hasHueAPIKey {
+                    Button {
+                        Task { await smartLight.fetchHueLights() }
+                    } label: {
+                        Label("Lampen von Bridge laden", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(smartLight.isWorking)
+
+                    if !smartLight.availableHueLights.isEmpty {
+                        Picker("Schlafzimmer-Lampe", selection: Bindable(smartLight).config.hueLightID) {
+                            ForEach(smartLight.availableHueLights) { light in
+                                Text("\(light.name) (ID \(light.id))").tag(light.id)
+                            }
+                        }
+                    } else {
+                        TextField("Lampen-ID (z. B. 1)", text: Bindable(smartLight).config.hueLightID)
+                            .keyboardType(.numberPad)
+                    }
+
+                    Button("Hue-Kopplung entfernen", role: .destructive) {
+                        smartLight.clearHuePairing()
+                    }
+                }
+            } else if smartLight.config.provider == .webhook {
+                TextField("Webhook URL (http://… / https://…)", text: Bindable(smartLight).config.webhookURL)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                SecureField(
+                    smartLight.hasWebhookToken ? "Bearer-Token gespeichert (neu eingeben zum Ändern)" : "Optionaler Bearer-Token",
+                    text: $webhookTokenInput
+                )
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
+                Button("Token speichern") {
+                    smartLight.saveWebhookToken(webhookTokenInput)
+                    webhookTokenInput = ""
+                }
+                .disabled(webhookTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if smartLight.isEnabled {
+                Toggle("Bildschirm-Sonnenaufgang zusätzlich nutzen", isOn: Bindable(smartLight).config.alsoUseScreenSunrise)
+                    .tint(.orange)
+                Toggle("Beim Schlummern sanft dimmen", isOn: Bindable(smartLight).config.dimOnSnooze)
+                    .tint(.orange)
+                Toggle("Beim Ausschalten Lampe mit ausschalten", isOn: Bindable(smartLight).config.turnOffOnDismiss)
+                    .tint(.orange)
+
+                Button {
+                    smartLight.testSunriseFlash()
+                } label: {
+                    Label("Lampe jetzt testen (65 % warmweiß)", systemImage: "sun.max.fill")
+                }
+                .disabled(smartLight.isWorking)
+
+                Button("Lampe ausschalten") {
+                    smartLight.turnOff()
+                }
+            }
+
+            if let msg = smartLight.statusMessage {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(smartLight.statusIsError ? .red : .green)
+            }
+        } header: {
+            Text("Aufwach-Lampe (Smart Light)")
+        } footer: {
+            Text("Vorbereitet für lokale WLAN-Steuerung ohne HomeKit-Pflicht (funktioniert mit Sideloadly): Philips Hue Bridge (drücke zum Koppeln einmal kurz den runden Knopf auf der Bridge) oder Webhook für Home Assistant, Shelly, WLED & ESPHome. Webhook sendet JSON mit state, progress (0–1), brightness_pct (0–100) und color_temp_kelvin (2000–4500 K).")
         }
     }
 

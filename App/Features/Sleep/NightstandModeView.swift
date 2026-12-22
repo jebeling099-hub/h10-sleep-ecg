@@ -21,7 +21,8 @@ struct NightstandModeView: View {
     }()
 
     var body: some View {
-        let fade = engine.smartAlarmConfig.sunriseEnabled ? engine.smartAlarmFadeProgress : 0.0
+        let externalLampOnly = SmartLightController.shared.isEnabled && !SmartLightController.shared.config.alsoUseScreenSunrise
+        let fade = (engine.smartAlarmConfig.sunriseEnabled && !externalLampOnly) ? engine.smartAlarmFadeProgress : 0.0
         let isBright = fade > 0.55
 
         ZStack {

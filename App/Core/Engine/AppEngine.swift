@@ -664,6 +664,7 @@ final class AppEngine {
 
         userDefaults.set(until.timeIntervalSince1970, forKey: DefaultsKey.smartAlarmSnoozeUntilTimestamp)
         alarmScheduler.scheduleBackupAlarms(for: until)
+        SmartLightController.shared.dimForSnooze()
     }
 
     func resumeSmartAlarmAudioIfNeededOnForeground() {
@@ -704,6 +705,7 @@ final class AppEngine {
         userDefaults.set(target.timeIntervalSince1970, forKey: DefaultsKey.smartAlarmTargetTimestamp)
         userDefaults.removeObject(forKey: DefaultsKey.smartAlarmSnoozeUntilTimestamp)
         alarmScheduler.scheduleBackupAlarms(for: target)
+        SmartLightController.shared.resetRampTracking()
 
         alarmTimer?.invalidate()
         alarmTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -729,6 +731,7 @@ final class AppEngine {
         alarmSnoozeStartedAt = nil
         userDefaults.removeObject(forKey: DefaultsKey.smartAlarmTargetTimestamp)
         userDefaults.removeObject(forKey: DefaultsKey.smartAlarmSnoozeUntilTimestamp)
+        SmartLightController.shared.handleAlarmDismiss()
     }
 
     private func tickSmartAlarm() {
@@ -741,6 +744,9 @@ final class AppEngine {
             let fadeSec = Double(max(5, smartAlarmConfig.fadeInSeconds))
             let elapsed = now.timeIntervalSince(alarmRingStartedAt ?? now)
             smartAlarmFadeProgress = min(1.0, max(0.05, elapsed / fadeSec))
+            if smartAlarmConfig.sunriseEnabled {
+                SmartLightController.shared.applySunriseProgress(smartAlarmFadeProgress)
+            }
             return
         }
 
@@ -769,11 +775,12 @@ final class AppEngine {
 
         guard let target = smartAlarmTargetDate else { return }
 
-        // Pre-sunrise warm glow in Nightstand mode during final 3 minutes before target
+        // Pre-sunrise warm glow in Nightstand mode & optional external lamp during final 3 minutes before target
         if smartAlarmConfig.sunriseEnabled {
             let remaining = target.timeIntervalSince(now)
             if remaining <= 180.0 && remaining > 0 {
                 smartAlarmFadeProgress = max(smartAlarmFadeProgress, min(0.35, (180.0 - remaining) / 180.0 * 0.35))
+                SmartLightController.shared.applySunriseProgress(smartAlarmFadeProgress)
             }
         }
 
@@ -799,6 +806,9 @@ final class AppEngine {
         alarmRingStartedAt = now
         smartAlarmTriggerReason = reason
         smartAlarmFadeProgress = max(smartAlarmFadeProgress, 0.08)
+        if smartAlarmConfig.sunriseEnabled {
+            SmartLightController.shared.applySunriseProgress(smartAlarmFadeProgress, force: true)
+        }
 
         userDefaults.removeObject(forKey: DefaultsKey.smartAlarmSnoozeUntilTimestamp)
 
