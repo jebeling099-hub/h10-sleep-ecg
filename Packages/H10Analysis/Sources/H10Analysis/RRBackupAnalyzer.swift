@@ -10,7 +10,7 @@ public enum RRBackupAnalyzer {
 
         var result: [EpochSummary] = []
         var currentBucket = 0
-        var cleanRRs: [Double] = []
+        var rawBucketRRs: [Double] = []
         var totalCount = 0
         var badCount = 0
 
@@ -21,12 +21,12 @@ public enum RRBackupAnalyzer {
             let minHR: Double?
             let rmssd: Double?
 
-            if !cleanRRs.isEmpty {
-                let valid = RRFiltering.validityFlags(for: cleanRRs)
-                let stats = RRFiltering.hrStats(rrs: cleanRRs, valid: valid)
+            if !rawBucketRRs.isEmpty {
+                let valid = RRFiltering.validityFlags(for: rawBucketRRs)
+                let stats = RRFiltering.hrStats(rrs: rawBucketRRs, valid: valid)
                 meanHR = stats.meanHR
                 minHR = stats.minHR
-                rmssd = RRFiltering.pairMaskedRMSSD(rrs: cleanRRs, valid: valid, epochSeconds: epochSeconds)
+                rmssd = RRFiltering.pairMaskedRMSSD(rrs: rawBucketRRs, valid: valid, epochSeconds: epochSeconds)
             } else {
                 meanHR = nil
                 minHR = nil
@@ -50,18 +50,20 @@ public enum RRBackupAnalyzer {
         }
 
         for interval in sorted {
+            guard interval.t.isFinite else { continue }
             let bucket = max(0, Int(floor((interval.t - baseTime) / epochSeconds)))
             if bucket != currentBucket {
                 flushBucket(currentBucket)
-                cleanRRs.removeAll(keepingCapacity: true)
+                rawBucketRRs.removeAll(keepingCapacity: true)
                 totalCount = 0
                 badCount = 0
                 currentBucket = bucket
             }
             totalCount += 1
-            if interval.ms >= 250.0 && interval.ms <= 2500.0 {
-                cleanRRs.append(interval.ms)
-            } else {
+            // Keep all intervals in physical order so RRFiltering.validityFlags marks out-of-range
+            // intervals invalid in-place without shrinking the array across gaps.
+            rawBucketRRs.append(interval.ms)
+            if !(interval.ms.isFinite && interval.ms >= 250.0 && interval.ms <= 2500.0) {
                 badCount += 1
             }
         }

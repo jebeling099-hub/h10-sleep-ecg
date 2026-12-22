@@ -9,7 +9,10 @@ struct EpochAggregator {
     private var completedEpochs: [EpochSummary] = []
 
     // Current epoch accumulators
-    private var cleanRRs: [Double] = []
+    // Keep ALL beat RRs in physical order with an `isNormal` mask so `pairMaskedRMSSD`
+    // NEVER computes successive differences across skipped ectopic or artifact beats.
+    private var rawBeatRRs: [Double] = []
+    private var beatIsNormal: [Bool] = []
     private var vesCount: Int = 0
     private var svesCount: Int = 0
     private var totalBeats: Int = 0
@@ -26,6 +29,8 @@ struct EpochAggregator {
     }
 
     mutating func recordEcgSample(at t: Timestamp, isArtifact: Bool) {
+        guard t.isFinite else { return }
+        if let start = currentStart, t < start { return }
         advanceIfNeeded(to: t)
         totalEcgSamples += 1
         if isArtifact {
@@ -34,31 +39,45 @@ struct EpochAggregator {
     }
 
     mutating func recordBeat(_ beat: Beat) {
+        guard beat.t.isFinite else { return }
+        if let start = currentStart, beat.t < start { return }
         advanceIfNeeded(to: beat.t)
         totalBeats += 1
         switch beat.cls {
         case .normal:
-            if let rr = beat.rrMs, rr >= 250.0 && rr <= 2500.0 {
-                cleanRRs.append(rr)
+            if let rr = beat.rrMs, rr.isFinite {
+                rawBeatRRs.append(rr)
+                beatIsNormal.append(true)
             }
         case .ves:
             vesCount += 1
+            rawBeatRRs.append(beat.rrMs ?? 0)
+            beatIsNormal.append(false)
         case .sves:
             svesCount += 1
+            rawBeatRRs.append(beat.rrMs ?? 0)
+            beatIsNormal.append(false)
         case .artifact:
             artifactBeats += 1
+            rawBeatRRs.append(beat.rrMs ?? 0)
+            beatIsNormal.append(false)
         case .unknown:
-            if let rr = beat.rrMs, rr >= 250.0 && rr <= 2500.0 {
-                cleanRRs.append(rr)
+            if let rr = beat.rrMs, rr.isFinite {
+                rawBeatRRs.append(rr)
+                beatIsNormal.append(true)
             }
         }
     }
 
     mutating func recordActivity(_ devMG: Double, respirationRate: Double?, at t: Timestamp) {
+        guard t.isFinite else { return }
+        if let start = currentStart, t < start { return }
         advanceIfNeeded(to: t)
-        activitySum += devMG
-        activityCount += 1
-        if let resp = respirationRate {
+        if devMG.isFinite {
+            activitySum += max(0.0, devMG)
+            activityCount += 1
+        }
+        if let resp = respirationRate, resp.isFinite, resp > 0 {
             respSum += resp
             respCount += 1
         }
@@ -93,12 +112,15 @@ struct EpochAggregator {
         let minHR: Double?
         let rmssd: Double?
 
-        if !cleanRRs.isEmpty {
-            let valid = RRFiltering.validityFlags(for: cleanRRs)
-            let stats = RRFiltering.hrStats(rrs: cleanRRs, valid: valid)
+        if !rawBeatRRs.isEmpty {
+            var valid = RRFiltering.validityFlags(for: rawBeatRRs)
+            for i in 0..<min(valid.count, beatIsNormal.count) where !beatIsNormal[i] {
+                valid[i] = false
+            }
+            let stats = RRFiltering.hrStats(rrs: rawBeatRRs, valid: valid)
             meanHR = stats.meanHR
             minHR = stats.minHR
-            rmssd = RRFiltering.pairMaskedRMSSD(rrs: cleanRRs, valid: valid, epochSeconds: epochDuration)
+            rmssd = RRFiltering.pairMaskedRMSSD(rrs: rawBeatRRs, valid: valid, epochSeconds: epochDuration)
         } else {
             meanHR = nil
             minHR = nil
@@ -110,7 +132,7 @@ struct EpochAggregator {
         if respCount > 0 {
             resp = respSum / Double(respCount)
         } else {
-            resp = estimateCausalRespirationFromRSA(cleanRRs)
+            resp = estimateCausalRespirationFromRSA(rawBeatRRs, normalMask: beatIsNormal)
         }
 
         let artifactFraction: Double
@@ -140,7 +162,8 @@ struct EpochAggregator {
     }
 
     private mutating func clearAccumulators() {
-        cleanRRs.removeAll(keepingCapacity: true)
+        rawBeatRRs.removeAll(keepingCapacity: true)
+        beatIsNormal.removeAll(keepingCapacity: true)
         vesCount = 0
         svesCount = 0
         totalBeats = 0
@@ -161,8 +184,11 @@ struct EpochAggregator {
 
     /// Lightweight causal RSA respiration fallback for live epochs when ACC respiration is absent.
     /// Batch overnight analysis replaces this with zero-phase `filtfilt` via `RSARespirationEstimator`.
-    private func estimateCausalRespirationFromRSA(_ rrs: [Double]) -> Double? {
-        let valid = RRFiltering.validityFlags(for: rrs)
+    private func estimateCausalRespirationFromRSA(_ rrs: [Double], normalMask: [Bool]) -> Double? {
+        var valid = RRFiltering.validityFlags(for: rrs)
+        for i in 0..<min(valid.count, normalMask.count) where !normalMask[i] {
+            valid[i] = false
+        }
         var clean: [Double] = []
         clean.reserveCapacity(rrs.count)
         for i in 0..<rrs.count where valid[i] {

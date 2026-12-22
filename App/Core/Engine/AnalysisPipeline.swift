@@ -138,33 +138,34 @@ final class AnalysisPipeline {
         queue.async { [weak self] in
             guard let self = self else { return }
             let nowUptime = ProcessInfo.processInfo.systemUptime
-            if hr > 0 {
+            if contact && hr > 0 {
                 self.fallbackHR = hr
                 self.lastHRArrivalUptime = nowUptime
+            } else if !contact {
+                self.fallbackHR = nil
             }
 
             let ecgIsFlowing = (nowUptime - self.lastECGArrivalTime) < 3.0
             let ecgBeatsStale = (nowUptime - self.lastCleanECGBeatUptime) >= 4.0
 
-            if (!ecgIsFlowing || ecgBeatsStale) && !rrIntervals.isEmpty {
+            if (!ecgIsFlowing || ecgBeatsStale) && !rrIntervals.isEmpty && contact {
                 if !ecgIsFlowing {
                     self.checkForGapAndResetIfNeeded(firstTimestamp: rrIntervals[0].t)
                     self.lastDataTimestamp = rrIntervals[rrIntervals.count - 1].t
                     let output = self.analyzer.process(rr: rrIntervals)
                     self.collectAnalyzerOutput(output, deriveRRFromBeats: false)
-                    self.emitSnapshotIfNeeded(force: !output.events.isEmpty)
-                } else {
-                    // ECG is flowing but noisy (no clean R-peaks for >= 4 s): keep HRV/DFA-alpha1 fed with H10 RR
-                    self.pendingRR.append(contentsOf: rrIntervals)
-                    self.emitSnapshotIfNeeded(force: false)
-                }
-                if !ecgIsFlowing {
+                    // Append RR & night rawRR BEFORE emitting snapshot so 1-Hz mode never delays/drops them
                     self.pendingRR.append(contentsOf: rrIntervals)
                     if self.isNightActive {
                         for rr in rrIntervals where rr.ms.isFinite && rr.ms > 0 {
                             self.pendingNightRawRR.append(RawSleepRR(t: rr.t, ms: rr.ms, source: .stream))
                         }
                     }
+                    self.emitSnapshotIfNeeded(force: !output.events.isEmpty)
+                } else {
+                    // ECG is flowing but noisy (no clean R-peaks for >= 4 s): keep HRV/DFA-alpha1 fed with H10 RR
+                    self.pendingRR.append(contentsOf: rrIntervals)
+                    self.emitSnapshotIfNeeded(force: false)
                 }
             } else {
                 self.emitSnapshotIfNeeded(force: false)
@@ -178,6 +179,11 @@ final class AnalysisPipeline {
         if let prev = lastDataTimestamp {
             let gap = firstTimestamp - prev
             if gap > 5.0 || gap < -5.0 {
+                // Drain any completed epochs before resetting so overnight BLE reconnects never drop epochs
+                let completed = analyzer.drainEpochs()
+                if !completed.isEmpty && isNightActive {
+                    pendingEpochs.append(contentsOf: completed)
+                }
                 analyzer.reset()
             }
         }

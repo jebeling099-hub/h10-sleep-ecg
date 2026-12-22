@@ -99,7 +99,14 @@ struct SleepReportView: View {
         .alert("Nacht löschen?", isPresented: $showDeleteConfirmation) {
             Button("Abbrechen", role: .cancel) {}
             Button("Löschen", role: .destructive) {
+                let sid: UUID? = record.id
+                let evDesc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == sid })
+                if let linked = try? modelContext.fetch(evDesc) {
+                    for ev in linked { modelContext.delete(ev) }
+                }
                 modelContext.delete(record)
+                try? modelContext.save()
+                AppEngine.shared.refreshMeasuredRestingHR()
                 dismiss()
             }
         } message: {
@@ -488,14 +495,15 @@ struct SleepReportView: View {
                 .font(.headline)
 
             GeometryReader { geo in
-                HStack(spacing: 2) {
-                    ForEach(rows) { item in
+                let nonZero = rows.filter { $0.minutes > 0 }
+                let spacing: CGFloat = 2
+                let usableWidth = max(0, geo.size.width - CGFloat(max(0, nonZero.count - 1)) * spacing)
+                HStack(spacing: spacing) {
+                    ForEach(nonZero) { item in
                         let fraction = max(0, item.minutes / totalTracked)
-                        if fraction > 0 {
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(item.stage.color)
-                                .frame(width: max(4, geo.size.width * fraction))
-                        }
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(item.stage.color)
+                            .frame(width: max(2, usableWidth * fraction))
                     }
                 }
             }

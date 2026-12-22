@@ -116,12 +116,19 @@ enum AIMemoryParser {
         let lines = reply.components(separatedBy: .newlines)
 
         for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.uppercased().hasPrefix("[MERKEN:") && trimmed.hasSuffix("]") {
-                let startIdx = trimmed.index(trimmed.startIndex, offsetBy: 8)
-                let endIdx = trimmed.index(before: trimmed.endIndex)
+            var normalized = line.trimmingCharacters(in: .whitespaces)
+            // Strip optional markdown bullet or bold wrappers Gemini sometimes adds around [MERKEN: ...]
+            if normalized.hasPrefix("- ") || normalized.hasPrefix("* ") || normalized.hasPrefix("• ") {
+                normalized = String(normalized.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+            if normalized.hasPrefix("**") && normalized.hasSuffix("**") && normalized.count >= 4 {
+                normalized = String(normalized.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+            }
+            if normalized.uppercased().hasPrefix("[MERKEN:") && normalized.hasSuffix("]") {
+                let startIdx = normalized.index(normalized.startIndex, offsetBy: 8)
+                let endIdx = normalized.index(before: normalized.endIndex)
                 if startIdx < endIdx {
-                    let fact = String(trimmed[startIdx..<endIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let fact = String(normalized[startIdx..<endIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
                     if fact.count >= 3 {
                         facts.append(fact)
                     }

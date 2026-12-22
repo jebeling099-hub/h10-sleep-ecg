@@ -9,11 +9,16 @@ struct SessionEventsView: View {
     let subtitle: String
     let events: [RhythmEventRecord]
 
+    @State private var deletedIDs: Set<UUID> = []
     @State private var selectedFilter: RhythmEventType? = nil
 
+    private var activeEvents: [RhythmEventRecord] {
+        events.filter { !deletedIDs.contains($0.id) }
+    }
+
     private var filteredEvents: [RhythmEventRecord] {
-        guard let selectedFilter else { return events }
-        return events.filter { $0.typeRaw == selectedFilter.rawValue }
+        guard let selectedFilter else { return activeEvents }
+        return activeEvents.filter { $0.typeRaw == selectedFilter.rawValue }
     }
 
     var body: some View {
@@ -64,7 +69,7 @@ struct SessionEventsView: View {
                 }
 
                 ForEach(RhythmEventType.allCases, id: \.self) { type in
-                    let count = events.filter { $0.typeRaw == type.rawValue }.count
+                    let count = activeEvents.filter { $0.typeRaw == type.rawValue }.count
                     if count > 0 {
                         filterChip(
                             title: "\(type.displayName) (\(count))",
@@ -100,9 +105,11 @@ struct SessionEventsView: View {
     }
 
     private func deleteItems(at offsets: IndexSet) {
-        let targets = filteredEvents
-        for idx in offsets {
-            modelContext.delete(targets[idx])
+        let targets = offsets.map { filteredEvents[$0] }
+        for target in targets {
+            deletedIDs.insert(target.id)
+            modelContext.delete(target)
         }
+        try? modelContext.save()
     }
 }

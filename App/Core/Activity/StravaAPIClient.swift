@@ -39,6 +39,7 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
     private static let autoUploadKey = "h10.stravaAutoUpload"
 
     private var authSession: ASWebAuthenticationSession?
+    private var activeRefreshTask: Task<String, Error>?
 
     var autoUploadEnabled: Bool {
         get { UserDefaults.standard.bool(forKey: Self.autoUploadKey) }
@@ -124,10 +125,16 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
             }
         }
 
-        let code = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?
-            .queryItems?
-            .first(where: { $0.name == "code" })?
-            .value
+        let queryItems = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        if let oauthErr = queryItems.first(where: { $0.name == "error" })?.value, !oauthErr.isEmpty {
+            throw StravaError.oauthFailed(oauthErr == "access_denied" ? "Zugriff auf Strava abgelehnt." : oauthErr)
+        }
+        if let grantedScope = queryItems.first(where: { $0.name == "scope" })?.value,
+           !grantedScope.contains("activity:write") {
+            throw StravaError.oauthFailed("Bitte bei Strava die Berechtigung „Aktivitäten hochladen“ (activity:write) zulassen.")
+        }
+
+        let code = queryItems.first(where: { $0.name == "code" })?.value
 
         guard let authCode = code, !authCode.isEmpty else {
             throw StravaError.oauthFailed("Kein Autorisierungscode von Strava erhalten")
@@ -221,24 +228,35 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
             return token
         }
 
+        // Coalesce concurrent token refreshes so single-use Strava refresh tokens are never raced
+        if let inFlight = activeRefreshTask {
+            return try await inFlight.value
+        }
+
         guard let cid = clientID, let secret = clientSecret, let refresh = loadSecret("refresh_token") else {
             throw StravaError.notConnected
         }
-        try await exchangeToken(body: [
-            "client_id": cid,
-            "client_secret": secret,
-            "refresh_token": refresh,
-            "grant_type": "refresh_token"
-        ])
-        guard let newToken = loadSecret("access_token"), !newToken.isEmpty else {
-            throw StravaError.notConnected
+        let task = Task<String, Error> {
+            try await self.exchangeToken(body: [
+                "client_id": cid,
+                "client_secret": secret,
+                "refresh_token": refresh,
+                "grant_type": "refresh_token"
+            ])
+            guard let newToken = self.loadSecret("access_token"), !newToken.isEmpty else {
+                throw StravaError.notConnected
+            }
+            return newToken
         }
-        return newToken
+        activeRefreshTask = task
+        defer { activeRefreshTask = nil }
+        return try await task.value
     }
 
     private func exchangeToken(body: [String: String]) async throws {
         var request = URLRequest(url: URL(string: "https://www.strava.com/oauth/token")!)
         request.httpMethod = "POST"
+        request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
 

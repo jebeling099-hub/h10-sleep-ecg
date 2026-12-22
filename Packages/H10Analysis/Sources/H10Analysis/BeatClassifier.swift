@@ -119,7 +119,7 @@ struct BeatClassifier {
         let medianRR = localMedianRRMs
         let plausibleRR = peak.rrMs.map { $0 >= 280.0 && $0 <= 2000.0 } ?? false
 
-        // Learning phase: first 12 clean beats build the normal QRS template & baseline RR
+        // Learning phase: first 12 clean, low-noise beats build the normal QRS template & baseline RR
         if normalBeatCount < learningTarget {
             let isVeryPremature: Bool
             if let rr = peak.rrMs, let med = medianRR, normalRRs.count >= 4 {
@@ -128,15 +128,21 @@ struct BeatClassifier {
                 isVeryPremature = false
             }
 
+            let learnEmgRatio = computeHpEmgRatio(emgSegment: candidate.preQrsEmgSegment, qrsPeakAbs: candidate.qrsPeakAbs)
+            let cleanForLearning = candidate.signalQuality != .poor
+                && candidate.signalQuality != .noContact
+                && candidate.movementMG <= 100.0
+                && learnEmgRatio <= 0.12
+
             if !isVeryPremature {
-                if let wave = candidate.alignedWave {
+                if cleanForLearning, let wave = candidate.alignedWave {
                     updateLearningTemplate(wave: wave, widthMs: qrsWidth)
+                    normalBeatCount += 1
                 }
                 // Strict N→N baseline update
                 if plausibleRR, let rr = peak.rrMs, previousBeatClass == .normal {
                     normalRRs.append(rr)
                 }
-                normalBeatCount += 1
                 previousBeatClass = .normal
                 shiftRRHistory(with: peak.rrMs)
                 return Beat(t: peak.timestamp, rrMs: peak.rrMs, amplitudeUV: peak.amplitudeUV, cls: .normal)
@@ -398,18 +404,26 @@ struct BeatClassifier {
     }
 
     private func estimateQRSWidthMs(_ alignedWave: [Double]) -> Double {
-        guard !alignedWave.isEmpty else { return 80.0 }
+        guard alignedWave.count >= 5 else { return 80.0 }
+        // Remove local outer-edge isoelectric baseline offset before measuring 20% peak width
+        let edgeCount = max(1, alignedWave.count / 10)
+        var edgeSum = 0.0
+        for i in 0..<edgeCount {
+            edgeSum += alignedWave[i] + alignedWave[alignedWave.count - 1 - i]
+        }
+        let baseline = edgeSum / Double(edgeCount * 2)
+
         let center = alignedWave.count / 2
-        let peakAbs = abs(alignedWave[center])
+        let peakAbs = abs(alignedWave[center] - baseline)
         guard peakAbs > 1e-6 else { return 80.0 }
         let threshold = 0.20 * peakAbs
 
         var left = center
-        while left > 0 && abs(alignedWave[left - 1]) >= threshold {
+        while left > 0 && abs(alignedWave[left - 1] - baseline) >= threshold {
             left -= 1
         }
         var right = center
-        while right < alignedWave.count - 1 && abs(alignedWave[right + 1]) >= threshold {
+        while right < alignedWave.count - 1 && abs(alignedWave[right + 1] - baseline) >= threshold {
             right += 1
         }
         let widthSamples = right - left + 1

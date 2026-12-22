@@ -146,7 +146,8 @@ struct ECGPaperCanvas: View {
             let sample = samples[index]
             let dtFromStart = sample.t - startTime
             let x = CGFloat(dtFromStart) * pointsPerSecond
-            let y = midY - CGFloat(baselineRemovedMV[index]) * pointsPerMV
+            let rawY = midY - CGFloat(baselineRemovedMV[index]) * pointsPerMV
+            let y = min(size.height - 2, max(2, rawY))
 
             if penDown && (sample.t - lastT) > 0.1 {
                 penDown = false
@@ -240,7 +241,7 @@ struct ECGPaperCanvas: View {
         let endTime = startTime + durationSeconds
         let pointsPerSecond = CGFloat(Self.mmPerSecond) * effectivePointsPerMMX
 
-        let cleanBeats = beats.filter { $0.cls != .artifact }
+        let cleanBeats = beats.filter { $0.cls != .artifact }.sorted { $0.t < $1.t }
         guard cleanBeats.count >= 2 else { return }
 
         let labelY = size.height - 14
@@ -249,6 +250,10 @@ struct ECGPaperCanvas: View {
             let curr = cleanBeats[i]
             let dt = curr.t - prev.t
             guard dt >= 0.2, dt <= 6.0 else { continue }
+            // Never draw a fake wide RR label across a skipped artifact gap
+            if let recordedRR = curr.rrMs, abs(dt * 1000.0 - recordedRR) > 150.0 {
+                continue
+            }
             guard curr.t >= startTime && prev.t <= endTime else { continue }
 
             let x1 = CGFloat(prev.t - startTime) * pointsPerSecond

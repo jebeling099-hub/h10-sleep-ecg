@@ -72,6 +72,7 @@ enum AppFormatters {
     }
 
     static func duration(minutes: Double) -> String {
+        guard minutes.isFinite else { return "0 min" }
         let total = max(0, Int(minutes.rounded()))
         let hours = total / 60
         let mins = total % 60
@@ -82,6 +83,7 @@ enum AppFormatters {
     }
 
     static func timer(seconds: TimeInterval) -> String {
+        guard seconds.isFinite else { return "00:00:00" }
         let total = max(0, Int(seconds))
         let h = total / 3600
         let m = (total % 3600) / 60
@@ -96,6 +98,7 @@ enum AppFormatters {
     }
 
     static func percent(_ fraction: Double) -> String {
+        guard fraction.isFinite else { return "0 %" }
         let clamped = max(0, min(1, fraction))
         return "\(Int((clamped * 100).rounded())) %"
     }

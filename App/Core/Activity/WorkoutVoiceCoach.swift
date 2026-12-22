@@ -16,6 +16,9 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func speak(_ text: String) {
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .word)
+        }
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
         try? session.setActive(true)
@@ -30,8 +33,9 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate {
     func announceKilometer(km: Int, paceSecPerKm: Double, avgHR: Int?, zone: HeartRateZone?) {
         var msg: String
         if paceSecPerKm.isFinite && paceSecPerKm >= 60.0 && paceSecPerKm <= 2400.0 {
-            let mins = Int(paceSecPerKm) / 60
-            let secs = Int(paceSecPerKm) % 60
+            let totalSec = Int(paceSecPerKm.rounded())
+            let mins = totalSec / 60
+            let secs = totalSec % 60
             msg = "Kilometer \(km) in \(mins) Minuten \(secs)."
         } else {
             msg = "Kilometer \(km) erreicht."

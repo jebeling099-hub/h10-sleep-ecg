@@ -95,8 +95,9 @@ struct HRVPanelView: View {
     }
 
     private var tachogramSection: some View {
-        let points: [RRPoint] = rrHistory.enumerated().map { idx, item in
-            RRPoint(id: idx, date: Date(timeIntervalSince1970: item.t), ms: item.ms)
+        let points: [RRPoint] = rrHistory.enumerated().compactMap { idx, item in
+            guard item.t.isFinite, item.ms.isFinite, item.ms >= 200.0, item.ms <= 2500.0 else { return nil }
+            return RRPoint(id: idx, date: Date(timeIntervalSince1970: item.t), ms: item.ms)
         }
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -133,7 +134,12 @@ struct HRVPanelView: View {
             for i in 0..<(rrHistory.count - 1) {
                 let a = rrHistory[i]
                 let b = rrHistory[i + 1]
-                if b.t - a.t <= 3.0, a.ms >= 250, a.ms <= 2200, b.ms >= 250, b.ms <= 2200 {
+                let dt = b.t - a.t
+                // Require strictly consecutive beats (no skipped artifact gap between a and b)
+                if dt > 0.15, dt <= 3.0,
+                   a.ms.isFinite, b.ms.isFinite,
+                   a.ms >= 250, a.ms <= 2200, b.ms >= 250, b.ms <= 2200,
+                   abs(dt * 1000.0 - b.ms) <= 250.0 {
                     result.append(PoincarePoint(id: i, rrN: a.ms, rrNext: b.ms))
                 }
             }

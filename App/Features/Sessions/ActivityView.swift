@@ -93,8 +93,10 @@ struct ActivityView: View {
             TextField("z. B. 24,5", text: $indoorKmText)
                 .keyboardType(.decimalPad)
             Button("Speichern & Beenden") {
-                let normalized = indoorKmText.replacingOccurrences(of: ",", with: ".")
-                let kmVal = Double(normalized)
+                let normalized = indoorKmText
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: ",", with: ".")
+                let kmVal = Double(normalized).flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
                 if let finishedID = engine.stopActivity(
                     startHRRCooldown: pendingHRRCooldownOnStop,
                     finalManualDistanceKm: kmVal
@@ -102,11 +104,12 @@ struct ActivityView: View {
                     openActivity(withID: finishedID)
                 }
             }
-            Button("Ohne km beenden", role: .cancel) {
+            Button("Ohne km beenden", role: .destructive) {
                 if let finishedID = engine.stopActivity(startHRRCooldown: pendingHRRCooldownOnStop) {
                     openActivity(withID: finishedID)
                 }
             }
+            Button("Zurück zum Training", role: .cancel) {}
         } message: {
             Text("Gib optional die am Ergometer / Rollentrainer angezeigten Kilometer ein (du kannst sie auch später im Bericht noch ändern).")
         }
@@ -159,6 +162,14 @@ struct ActivityView: View {
                         .buttonStyle(.plain)
                         .contextMenu {
                             Button(role: .destructive) {
+                                if engine.hrrTargetActivityID == activity.id {
+                                    engine.cancelHRRCooldown()
+                                }
+                                let aid: UUID? = activity.id
+                                let evDesc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == aid })
+                                if let linked = try? modelContext.fetch(evDesc) {
+                                    for ev in linked { modelContext.delete(ev) }
+                                }
                                 modelContext.delete(activity)
                                 try? modelContext.save()
                             } label: {
@@ -634,8 +645,9 @@ struct ActivityView: View {
 
     private func formatPace(_ secPerKm: Double?) -> String {
         guard let s = secPerKm, s.isFinite, s > 60 && s < 2400 else { return "–" }
-        let m = Int(s) / 60
-        let sec = Int(s) % 60
+        let total = Int(s.rounded())
+        let m = total / 60
+        let sec = total % 60
         return String(format: "%d:%02d /km", m, sec)
     }
 
@@ -643,13 +655,13 @@ struct ActivityView: View {
         let total = max(1.0, engine.activeActivityZoneSeconds.values.reduce(0, +))
         return VStack(spacing: 6) {
             ForEach(HeartRateZone.allCases) { zone in
-                let secs = engine.activeActivityZoneSeconds[zone, default: 0]
+                let secs = max(0, engine.activeActivityZoneSeconds[zone, default: 0])
                 HStack(spacing: 8) {
                     Text(zone.shortName)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(zone.color)
                         .frame(width: 48, alignment: .leading)
-                    ProgressView(value: secs, total: total)
+                    ProgressView(value: min(total, secs), total: total)
                         .tint(zone.color)
                     Text(AppFormatters.timer(seconds: secs))
                         .font(.caption2.monospacedDigit())

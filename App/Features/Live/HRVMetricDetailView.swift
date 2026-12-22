@@ -209,13 +209,15 @@ struct HRVMetricDetailView: View {
 
             GeometryReader { geo in
                 let totalWidth = max(40, geo.size.width)
+                let spacing: CGFloat = 2
+                let usableWidth = max(20, totalWidth - CGFloat(max(0, bands.count - 1)) * spacing)
                 ZStack(alignment: .leading) {
-                    HStack(spacing: 2) {
+                    HStack(spacing: spacing) {
                         ForEach(bands) { band in
-                            let frac = max(0.05, (band.upper - band.lower) / span)
+                            let frac = max(0.0, (band.upper - band.lower) / span)
                             RoundedRectangle(cornerRadius: 4)
                                 .fill(band.color)
-                                .frame(width: max(6, (totalWidth - 8) * frac), height: 18)
+                                .frame(width: max(2, usableWidth * frac), height: 18)
                         }
                     }
                     .padding(.top, 14)

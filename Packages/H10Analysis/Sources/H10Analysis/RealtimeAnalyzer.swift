@@ -276,7 +276,7 @@ public final class RealtimeAnalyzer {
         if hasECG {
             beatHistory.append(beat)
         }
-        if beat.cls != .artifact, let rr = beat.rrMs, rr >= 250.0 && rr <= 2500.0 {
+        if beat.cls == .normal, let rr = beat.rrMs, rr.isFinite, rr >= 250.0 && rr <= 2500.0 {
             recentNormalRRs.append(rr)
             lastValidHRBeatTime = beat.t
         }
@@ -309,32 +309,34 @@ public final class RealtimeAnalyzer {
 
         let innerStart = start + 0.25
         let innerEnd = end - 0.25
-        guard innerEnd > innerStart, !ecgBuffer.isEmpty else { return true }
+        guard innerEnd > innerStart, !ecgBuffer.isEmpty else { return false }
 
-        var sum = 0.0
-        var count = 0
+        var gapSamples: [(t: Timestamp, uV: Double)] = []
         let n = ecgBuffer.count
         for i in 0..<n {
             let s = ecgBuffer[i]
             if s.t >= innerStart && s.t <= innerEnd {
                 let absUV = s.uV == Int32.min ? Int32.max : abs(s.uV)
                 if absUV >= 25_000 { return false } // saturation inside gap
-                sum += Double(s.uV)
-                count += 1
+                gapSamples.append((t: s.t, uV: Double(s.uV)))
             }
         }
-        guard count >= 5 else { return true }
+        // Require at least 50% ECG sample coverage inside the gap so BLE packet drops never emit false pauses
+        let expectedSamples = max(5, Int(floor((innerEnd - innerStart) * config.ecgSampleRate * 0.50)))
+        guard gapSamples.count >= expectedSamples else { return false }
 
-        let localMean = sum / Double(count)
+        // Linear endpoint detrending so slow breathing baseline wander does not mask a true cardiac pause
+        let firstS = gapSamples[0]
+        let lastS = gapSamples[gapSamples.count - 1]
+        let dtSpan = max(1e-6, lastS.t - firstS.t)
         let medAmp = medianNormalAmplitude() ?? 500.0
         let missedBeatThreshold = 0.35 * medAmp
 
-        for i in 0..<n {
-            let s = ecgBuffer[i]
-            if s.t >= innerStart && s.t <= innerEnd {
-                if abs(Double(s.uV) - localMean) > missedBeatThreshold {
-                    return false // likely a missed R-peak, not a true pause
-                }
+        for item in gapSamples {
+            let frac = (item.t - firstS.t) / dtSpan
+            let trend = firstS.uV + frac * (lastS.uV - firstS.uV)
+            if abs(item.uV - trend) > missedBeatThreshold {
+                return false // likely a missed R-peak, not a true pause
             }
         }
         return true

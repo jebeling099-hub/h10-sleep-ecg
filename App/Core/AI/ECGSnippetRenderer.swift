@@ -6,11 +6,13 @@ import H10Analysis
 /// for multimodal Gemini Vision analysis (so the AI can visually inspect P-waves, QRS width, and baseline).
 enum ECGSnippetRenderer {
     static func renderPNG(snippet: ECGSnippet, maxDurationSeconds: Double = 10.0) -> Data? {
-        guard !snippet.samplesUV.isEmpty, snippet.sampleRate > 1.0 else { return nil }
+        guard !snippet.samplesUV.isEmpty,
+              snippet.sampleRate.isFinite, snippet.sampleRate > 1.0,
+              maxDurationSeconds.isFinite, maxDurationSeconds > 0 else { return nil }
 
         let sr = snippet.sampleRate
         let totalSamples = snippet.samplesUV.count
-        let maxSamples = min(totalSamples, Int(round(maxDurationSeconds * sr)))
+        let maxSamples = max(1, min(totalSamples, Int(round(maxDurationSeconds * sr))))
 
         // Center slice around middle of snippet (where the event occurred)
         let startIdx = max(0, (totalSamples - maxSamples) / 2)

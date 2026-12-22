@@ -175,7 +175,7 @@ public enum TrainingLoadAnalyzer {
         public let trimp: Double
         public init(date: Date, trimp: Double) {
             self.date = date
-            self.trimp = max(0, trimp)
+            self.trimp = trimp.isFinite ? max(0, trimp) : 0
         }
     }
 
@@ -203,7 +203,9 @@ public enum TrainingLoadAnalyzer {
         allPoints.reserveCapacity(totalSpan)
 
         for offset in stride(from: totalSpan - 1, through: 0, by: -1) {
-            guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { continue }
+            guard let rawDay = calendar.date(byAdding: .day, value: -offset, to: today) else { continue }
+            // Normalize via startOfDay so DST transitions never cause trimpByDay lookup misses
+            let day = calendar.startOfDay(for: rawDay)
             let load = trimpByDay[day] ?? 0.0
             ctl = ctl + (load - ctl) / 42.0
             atl = atl + (load - atl) / 7.0
@@ -379,9 +381,10 @@ public enum ThresholdAndVO2Analyzer {
         let vo2Delta: Double? = {
             guard vo2Points.count >= 2, let last = vo2Points.last else { return nil }
             let cutoff = last.date.addingTimeInterval(-30.0 * 86_400.0)
-            let baseline = vo2Points.first(where: { $0.date >= cutoff }) ?? vo2Points.first!
-            guard baseline.id != last.id else { return nil }
-            return last.estimatedVO2max - baseline.estimatedVO2max
+            let earlierPoints = vo2Points.dropLast()
+            let baseline = earlierPoints.first(where: { $0.date >= cutoff }) ?? earlierPoints.last
+            guard let base = baseline else { return nil }
+            return last.estimatedVO2max - base.estimatedVO2max
         }()
 
         return ThresholdAndVO2Summary(
@@ -489,9 +492,12 @@ public enum TrainingSleepSynergyAnalyzer {
                 restDays.append(night)
             } else {
                 let endedLate = dayWorkouts.contains { w in
+                    let hoursBeforeSleep = night.startDate.timeIntervalSince(w.endDate) / 3600.0
                     let comps = calendar.dateComponents([.hour, .minute], from: w.endDate)
                     let mins = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
-                    return mins >= 18 * 60 + 30 || mins < 4 * 60 // 18:30 through 03:59
+                    // Evening training: ended at/after 18:30 (not an early-morning workout > 10h before bed)
+                    // OR ended within 4.5 hours of bedtime (including late-night post-midnight finishes).
+                    return (mins >= 18 * 60 + 30 && hoursBeforeSleep <= 10.0) || hoursBeforeSleep <= 4.5
                 }
                 if endedLate {
                     eveningTraining.append(night)
@@ -785,9 +791,10 @@ public enum ActivitySummaryAnalyzer {
                     }
                 }
             }
-            if let b = best {
-                let m = Int(b.effort.paceSecondsPerKm) / 60
-                let s = Int(b.effort.paceSecondsPerKm) % 60
+            if let b = best, b.effort.paceSecondsPerKm.isFinite {
+                let totalPaceSec = max(0, Int(b.effort.paceSecondsPerKm.rounded()))
+                let m = totalPaceSec / 60
+                let s = totalPaceSec % 60
                 entries.append(PersonalBestEntry(
                     id: "pb-\(label)",
                     title: "Schnellste \(label)",
@@ -838,6 +845,7 @@ public enum ActivitySummaryAnalyzer {
     }
 
     private static func formatTime(_ sec: Double) -> String {
+        guard sec.isFinite else { return "0:00 min" }
         let total = max(0, Int(sec.rounded()))
         let h = total / 3600
         let m = (total % 3600) / 60

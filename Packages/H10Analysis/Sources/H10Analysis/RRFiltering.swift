@@ -120,11 +120,13 @@ public enum RRFiltering {
         return (meanHR, minHR)
     }
 
-    /// Merge live stream raw RR and H10 backup RR (stream wins; backup fills gaps > 3 s).
+    /// Merge live stream raw RR and H10 backup RR (stream wins; backup fills gaps > 3 s,
+    /// deduplicating near-identical timestamps < 0.15 s to prevent artificial 0-ms jumps).
     public static func mergeRawRR(stream: [RawSleepRR], backup: [RawSleepRR]) -> [RawSleepRR] {
-        let sortedStream = stream.sorted { $0.t < $1.t }
-        guard !backup.isEmpty else { return sortedStream }
-        guard !sortedStream.isEmpty else { return backup.sorted { $0.t < $1.t } }
+        let sortedStream = deduplicate(stream.filter { $0.t.isFinite && $0.ms.isFinite }.sorted { $0.t < $1.t })
+        let sortedBackup = deduplicate(backup.filter { $0.t.isFinite && $0.ms.isFinite }.sorted { $0.t < $1.t })
+        guard !sortedBackup.isEmpty else { return sortedStream }
+        guard !sortedStream.isEmpty else { return sortedBackup }
 
         // Build covered intervals of stream beats (gaps <= 3.5 s count as covered)
         var covered: [(Timestamp, Timestamp)] = []
@@ -143,9 +145,9 @@ public enum RRFiltering {
         covered.append((curStart - 0.5, curEnd + 0.5))
 
         var merged = sortedStream
-        merged.reserveCapacity(sortedStream.count + backup.count)
+        merged.reserveCapacity(sortedStream.count + sortedBackup.count)
         var covIdx = 0
-        for b in backup.sorted(by: { $0.t < $1.t }) {
+        for b in sortedBackup {
             while covIdx < covered.count && covered[covIdx].1 < b.t {
                 covIdx += 1
             }
@@ -155,7 +157,19 @@ public enum RRFiltering {
             }
         }
         merged.sort { $0.t < $1.t }
-        return merged
+        return deduplicate(merged)
+    }
+
+    private static func deduplicate(_ sorted: [RawSleepRR]) -> [RawSleepRR] {
+        guard sorted.count >= 2 else { return sorted }
+        var out: [RawSleepRR] = [sorted[0]]
+        out.reserveCapacity(sorted.count)
+        for i in 1..<sorted.count {
+            if (sorted[i].t - out[out.count - 1].t) >= 0.15 {
+                out.append(sorted[i])
+            }
+        }
+        return out
     }
 }
 
@@ -230,11 +244,12 @@ public enum RSARespirationEstimator {
             let tStart = seg[0].t
             let tEnd = seg[seg.count - 1].t
             let duration = tEnd - tStart
-            guard duration >= 30.0 else { continue }
+            // Guard against corrupted timestamps causing absurd multi-GB allocations (max 24 h contiguous)
+            guard duration.isFinite, duration >= 30.0, duration <= 86_400.0 else { continue }
 
             let meanRR = seg.reduce(0.0) { $0 + $1.ms } / Double(seg.count)
             let sampleCount = Int(floor(duration * resampleHz)) + 1
-            guard sampleCount >= 120 else { continue }
+            guard sampleCount >= 120, sampleCount <= 400_000 else { continue }
 
             // Linear interpolation onto 4 Hz grid (avoids cubic spline ringing)
             var uniform = Array(repeating: 0.0, count: sampleCount)
@@ -376,6 +391,7 @@ public enum RSARespirationEstimator {
         }
 
         // Evaluate DFT power on 0.01 Hz grid from 0.10 Hz to maxHz
+        guard maxHz.isFinite, maxHz > 0.10 else { return nil }
         let stepHz = 0.01
         let numBins = max(1, Int(floor((maxHz - 0.10) / stepHz)) + 1)
         var freqs = Array(repeating: 0.0, count: numBins)

@@ -161,9 +161,15 @@ struct RespirationActivityAnalyzer {
             }
         }
 
-        guard crossingTimes.count >= 3 else { return }
+        guard crossingTimes.count >= 3 else {
+            currentRespirationRate = nil
+            return
+        }
         let span = crossingTimes[crossingTimes.count - 1] - crossingTimes[0]
-        guard span > 5.0 else { return }
+        guard span > 5.0 else {
+            currentRespirationRate = nil
+            return
+        }
         let bpm = (Double(crossingTimes.count - 1) / span) * 60.0
 
         if bpm >= 5.0 && bpm <= 35.0 {
@@ -172,6 +178,8 @@ struct RespirationActivityAnalyzer {
             } else {
                 currentRespirationRate = bpm
             }
+        } else {
+            currentRespirationRate = nil
         }
     }
 

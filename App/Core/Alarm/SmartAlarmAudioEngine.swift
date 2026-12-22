@@ -203,9 +203,9 @@ final class SmartAlarmAudioEngine {
                     rawSample = chord * breath
 
                 case .softRain:
-                    // LCG white noise -> soft low-pass brown/pink rain with slow wave swell
+                    // LCG white noise in [-1.0, +1.0] -> soft low-pass brown/pink rain with slow wave swell
                     state.rngState = state.rngState &* 6364136223846793005 &+ 1442695040888963407
-                    let white = (Double(state.rngState >> 33) / Double(UInt32.max >> 1)) - 1.0
+                    let white = (Double(state.rngState >> 33) / Double(UInt32.max >> 1)) * 2.0 - 1.0
                     state.lpState = state.lpState * 0.94 + white * 0.06
                     let wave = 0.72 + 0.28 * sin(2.0 * .pi * 0.12 * t)
                     let hum = sin(2.0 * .pi * 220.0 * t) * 0.05
@@ -233,6 +233,7 @@ final class SmartAlarmAudioEngine {
         } catch {
             audioEngine.stop()
             self.synthState = nil
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 }

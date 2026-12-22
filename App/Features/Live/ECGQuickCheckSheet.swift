@@ -348,6 +348,11 @@ struct ECGQuickCheckSheet: View {
 
             let startDate = Date()
             while !Task.isCancelled {
+                if engine.connection != .connected {
+                    cleanup()
+                    phase = .ready
+                    return
+                }
                 let elapsed = Date().timeIntervalSince(startDate)
                 let rem = max(0.0, 30.0 - elapsed)
                 phase = .recording(remaining: rem)
@@ -371,14 +376,14 @@ struct ECGQuickCheckSheet: View {
         let endT = samples.last?.t ?? Date().timeIntervalSince1970
         let beats = engine.recentBeats.filter { $0.t >= startT && $0.t <= endT }
 
-        // Exclude .artifact beats from RR validity mask so artifacts cannot skew HR or RMSSD
-        let beatsWithRR = beats.compactMap { b -> (rr: Double, isArtifact: Bool)? in
+        // Exclude non-normal beats (.artifact, .ves, .sves) from NN validity mask so ectopics never inflate 30-s RMSSD
+        let beatsWithRR = beats.compactMap { b -> (rr: Double, isNormal: Bool)? in
             guard let rr = b.rrMs, rr.isFinite, rr > 0 else { return nil }
-            return (rr, b.cls == .artifact)
+            return (rr, b.cls == .normal)
         }
         let rrs = beatsWithRR.map(\.rr)
         var valid = RRFiltering.validityFlags(for: rrs)
-        for i in 0..<beatsWithRR.count where beatsWithRR[i].isArtifact {
+        for i in 0..<beatsWithRR.count where !beatsWithRR[i].isNormal {
             valid[i] = false
         }
         let stats = RRFiltering.hrStats(rrs: rrs, valid: valid)

@@ -59,8 +59,8 @@ public enum SmartAlarmEvaluator {
             guard let dayDate = calendar.date(byAdding: .day, value: dayOffset, to: now) else { continue }
             let wd = calendar.component(.weekday, from: dayDate) // 1 = Sun, 7 = Sat
             let isWeekend = (wd == 1 || wd == 7)
-            let h = (weekendEnabled && isWeekend) ? weekendHour : weekdayHour
-            let m = (weekendEnabled && isWeekend) ? weekendMinute : weekdayMinute
+            let h = min(23, max(0, (weekendEnabled && isWeekend) ? weekendHour : weekdayHour))
+            let m = min(59, max(0, (weekendEnabled && isWeekend) ? weekendMinute : weekdayMinute))
 
             var comps = calendar.dateComponents([.year, .month, .day], from: dayDate)
             comps.hour = h
@@ -97,8 +97,12 @@ public enum SmartAlarmEvaluator {
 
         let progress = min(1.0, max(0.0, (now - windowStart) / windowSec))
 
-        // Require at least one recent epoch from the last 2 minutes for physiological triggering
-        guard let latest = recentEpochs.last, (now - (latest.start + latest.duration)) <= 120.0 else {
+        // Require at least one recent epoch within ±2 minutes of now (reject stale or future-skewed epochs)
+        guard let latest = recentEpochs.last else {
+            return SmartAlarmDecision(shouldTrigger: false, reason: nil, windowProgress: progress)
+        }
+        let lag = now - (latest.start + latest.duration)
+        guard lag >= -120.0 && lag <= 120.0 else {
             return SmartAlarmDecision(shouldTrigger: false, reason: nil, windowProgress: progress)
         }
 

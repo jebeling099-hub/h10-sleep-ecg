@@ -318,7 +318,7 @@ enum GeminiAPIClient {
 
         for (idx, candidateModel) in candidates.enumerated() {
             let maxAttempts = (idx == 0) ? 2 : 1 // 1 quick retry on primary 503, then move to fallback
-            for attempt in 0..<maxAttempts {
+            attemptLoop: for attempt in 0..<maxAttempts {
                 do {
                     let text = try await executeSingleCall(
                         contextSummary: contextSummary,
@@ -338,9 +338,9 @@ enum GeminiAPIClient {
                     case let .httpError(code, _) where code == 503 || code == 429 || code == 404:
                         if code == 503 && attempt + 1 < maxAttempts {
                             try? await Task.sleep(nanoseconds: 1_800_000_000)
-                            continue
+                            continue attemptLoop
                         }
-                        break // try next fallback candidate
+                        break attemptLoop // immediately advance to next fallback candidate
                     default:
                         throw err // 400/401/403/network -> don't retry blindly
                     }
@@ -374,8 +374,22 @@ enum GeminiAPIClient {
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
 
         var apiContents: [GenerateRequest.Content] = []
-        for (idx, msg) in messages.enumerated() {
-            if idx == 0 && msg.role == .user {
+        var injectedContext = false
+
+        // Gemini API requires `contents` to start with role "user" and carry context + optional image
+        if let first = messages.first, first.role == .model {
+            var introParts: [GenerateRequest.Part] = [
+                GenerateRequest.Part(text: "Hier sind die strukturierten Messdaten aus der App:\n\n\(contextSummary)")
+            ]
+            if let png = imagePNGData, !png.isEmpty {
+                introParts.append(GenerateRequest.Part(pngData: png))
+            }
+            apiContents.append(.init(role: "user", parts: introParts))
+            injectedContext = true
+        }
+
+        for msg in messages {
+            if !injectedContext && msg.role == .user {
                 let text = """
                 Hier sind die strukturierten Messdaten aus der App:
 
@@ -389,6 +403,7 @@ enum GeminiAPIClient {
                     parts.append(GenerateRequest.Part(pngData: png))
                 }
                 apiContents.append(.init(role: msg.role.rawValue, parts: parts))
+                injectedContext = true
             } else {
                 apiContents.append(.init(role: msg.role.rawValue, parts: [.init(text: msg.text)]))
             }

@@ -45,8 +45,15 @@ public enum SleepAnalyzer {
             )
         }
 
-        // 0. If raw RR is available, recompute pair-masked HR/RMSSD and batch zero-phase filtfilt RSA
-        let workingEpochs = rawRR.isEmpty ? epochs : enrichEpochs(epochs, rawRR: rawRR)
+        // 0. Ensure chronological order (map stages back to original order if input was unsorted)
+        let isSorted = zip(epochs, epochs.dropFirst()).allSatisfy { $0.start <= $1.start }
+        let indexed: [(origIdx: Int, ep: EpochSummary)] = isSorted
+            ? epochs.enumerated().map { ($0.offset, $0.element) }
+            : epochs.enumerated().map { ($0.offset, $0.element) }.sorted { $0.ep.start < $1.ep.start }
+        let sortedInput = indexed.map(\.ep)
+
+        // If raw RR is available, recompute pair-masked HR/RMSSD and batch zero-phase filtfilt RSA
+        let workingEpochs = rawRR.isEmpty ? sortedInput : enrichEpochs(sortedInput, rawRR: rawRR)
 
         let n = workingEpochs.count
         let epochDur = percentile(workingEpochs.map { max(1.0, $0.duration) }.sorted(), p: 0.50) ?? 30.0
@@ -433,12 +440,24 @@ public enum SleepAnalyzer {
         ]
         let totalScore = min(100, max(0, components.reduce(0) { $0 + $1.points }))
 
+        // Re-map stages back to caller's original epoch order if caller passed unsorted epochs
+        let finalStages: [SleepStage]
+        if isSorted {
+            finalStages = stages
+        } else {
+            var remapped = Array(repeating: SleepStage.light, count: n)
+            for (sortedPos, item) in indexed.enumerated() {
+                remapped[item.origIdx] = stages[sortedPos]
+            }
+            finalStages = remapped
+        }
+
         return SleepAnalysisResult(
             sleepOnset: sleepOnset,
             wakeTime: wakeTime,
             totalSleepMinutes: totalSleepMin,
             sleepEfficiency: efficiency,
-            stages: stages,
+            stages: finalStages,
             awakeMinutes: awakeMin,
             lightMinutes: lightMin,
             deepMinutes: deepMin,
@@ -483,11 +502,16 @@ public enum SleepAnalyzer {
                 let stats = RRFiltering.hrStats(rrs: bucket, valid: valid)
                 if let mHR = stats.meanHR { out[i].meanHR = mHR }
                 if let minH = stats.minHR { out[i].minHR = minH }
-                out[i].rmssd = RRFiltering.pairMaskedRMSSD(
+                let computedRMSSD = RRFiltering.pairMaskedRMSSD(
                     rrs: bucket,
                     valid: valid,
                     epochSeconds: out[i].duration
                 )
+                // Only overwrite an existing stream RMSSD with nil when rawRR actually had full
+                // beat coverage (>= 10 samples) for this epoch (avoids wiping RMSSD after rawRR cap).
+                if computedRMSSD != nil || bucket.count >= 10 {
+                    out[i].rmssd = computedRMSSD
+                }
                 var invalidCount = 0
                 for v in valid where !v { invalidCount += 1 }
                 let frac = Double(invalidCount) / Double(bucket.count)

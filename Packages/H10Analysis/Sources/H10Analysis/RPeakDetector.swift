@@ -64,8 +64,9 @@ struct RPeakDetector {
         self.derivative = FivePointDerivative()
         let mwiWin = max(1, Int(round(0.150 * self.sampleRate)))
         self.mwiFilter = MovingAverageFilter(windowSize: mwiWin)
-        // Store ~1.0 second of clean raw samples for refinement and ±100 ms QRS extraction
-        let bufCap = max(64, Int(ceil(1.0 * self.sampleRate)))
+        // Store ~2.8 seconds of clean raw samples so Pan-Tompkins search-back (up to 2.2 s)
+        // always finds raw samples for refinement and ±100 ms QRS extraction.
+        let bufCap = max(128, Int(ceil(2.8 * self.sampleRate)))
         self.rawBuffer = RingBuffer<BufferedSample>(capacity: bufCap)
         self.recentRRs = RingBuffer<Double>(capacity: 8)
     }
@@ -102,7 +103,7 @@ struct RPeakDetector {
         sampleIndex += 1
         let rawDouble = Double(sample.uV)
         if initialOffset == nil {
-            initialOffset = rawDouble
+            initialOffset = min(10_000.0, max(-10_000.0, rawDouble))
         }
         let centered = rawDouble - (initialOffset ?? 0)
         let cleanRaw = baselineHP.process(centered)
@@ -206,11 +207,14 @@ struct RPeakDetector {
         }
 
         guard let chosen = best else { return nil }
-        // Clear candidates up to chosen
+        guard let accepted = acceptPeak(mwiVal: chosen.mwiVal, mwiSampleIndex: chosen.mwiSampleIndex, isSearchBack: true) else {
+            return nil
+        }
+        // Only pop candidates up to chosen after acceptance succeeds
         while let first = subthresholdPeaks.first, first.mwiSampleIndex <= chosen.mwiSampleIndex {
             subthresholdPeaks.popFirst()
         }
-        return acceptPeak(mwiVal: chosen.mwiVal, mwiSampleIndex: chosen.mwiSampleIndex, isSearchBack: true)
+        return accepted
     }
 
     private mutating func acceptPeak(mwiVal: Double, mwiSampleIndex: Int64, isSearchBack: Bool) -> DetectedRPeak? {

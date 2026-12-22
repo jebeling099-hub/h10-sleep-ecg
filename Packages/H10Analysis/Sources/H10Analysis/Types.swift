@@ -393,17 +393,18 @@ public enum HeartRateZone: Int, Sendable, Codable, CaseIterable, Identifiable {
     }
 
     public func bpmRange(maxHR: Double, restingHR: Double? = nil) -> ClosedRange<Int> {
+        let safeMax = (maxHR.isFinite && maxHR > 60.0) ? min(250.0, maxHR) : 185.0
         let lowPct = percentRange.lowerBound
         let highPct = percentRange.upperBound
         let low: Double
         let high: Double
-        if let rhr = restingHR, rhr >= 30.0, maxHR > rhr + 30.0 {
-            let reserve = maxHR - rhr
+        if let rhr = restingHR, rhr.isFinite, rhr >= 30.0, safeMax > rhr + 30.0 {
+            let reserve = safeMax - rhr
             low = rhr + lowPct * reserve
             high = rhr + highPct * reserve
         } else {
-            low = lowPct * maxHR
-            high = highPct * maxHR
+            low = lowPct * safeMax
+            high = highPct * safeMax
         }
         let loInt = max(30, Int(low.rounded()))
         let hiInt = max(loInt, Int(high.rounded()))
@@ -477,8 +478,9 @@ public enum SleepRRCodec {
     private static let recordSize = 7  // 4 offsetMs + 2 rrMs + 1 source
 
     public static func encode(_ samples: [RawSleepRR]) -> Data? {
-        guard !samples.isEmpty else { return nil }
-        let sorted = samples.sorted { $0.t < $1.t }
+        let finite = samples.filter { $0.t.isFinite && $0.ms.isFinite }
+        guard !finite.isEmpty else { return nil }
+        let sorted = finite.sorted { $0.t < $1.t }
         let base = sorted[0].t
         let count = sorted.count
 
@@ -492,9 +494,10 @@ public enum SleepRRCodec {
         var countLE = UInt32(clamping: count).littleEndian
         withUnsafeBytes(of: &countLE) { raw.append(contentsOf: $0) }
 
+        let maxOffsetMs = Double(UInt32.max)
         for sample in sorted {
-            let offsetMsDouble = max(0.0, (sample.t - base) * 1000.0)
-            var offsetLE = UInt32(clamping: Int64(offsetMsDouble.rounded())).littleEndian
+            let offsetMsDouble = min(maxOffsetMs, max(0.0, (sample.t - base) * 1000.0))
+            var offsetLE = UInt32(offsetMsDouble.rounded()).littleEndian
             withUnsafeBytes(of: &offsetLE) { raw.append(contentsOf: $0) }
 
             let rrClamped = min(65_535.0, max(0.0, sample.ms.rounded()))
@@ -532,12 +535,14 @@ public enum SleepRRCodec {
             ptr.loadUnaligned(fromByteOffset: 5, as: UInt64.self)
         }
         let base = Double(bitPattern: UInt64(littleEndian: baseBits))
+        guard base.isFinite else { return [] }
 
         let countLE = raw.withUnsafeBytes { ptr -> UInt32 in
             ptr.loadUnaligned(fromByteOffset: 13, as: UInt32.self)
         }
         let count = Int(UInt32(littleEndian: countLE))
-        guard count > 0, raw.count >= headerSize + count * recordSize else { return [] }
+        let maxPossibleCount = (raw.count - headerSize) / recordSize
+        guard count > 0, count <= maxPossibleCount else { return [] }
 
         var out: [RawSleepRR] = []
         out.reserveCapacity(count)

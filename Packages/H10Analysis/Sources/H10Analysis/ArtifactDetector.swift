@@ -30,7 +30,7 @@ struct ArtifactDetector {
     private var recentBeatFlags = Deque<(t: Timestamp, isArtifact: Bool)>()
 
     // Current state
-    private(set) var signalQuality: SignalQuality = .good
+    private(set) var signalQuality: SignalQuality = .noContact
     private(set) var isCurrentlyArtifact: Bool = false
     private var lastSampleTime: Timestamp?
 
@@ -96,9 +96,9 @@ struct ArtifactDetector {
         let severeHFNoise = currentHfRMS > 300.0 || (currentHfRMS > 150.0 && currentSignalRMS > 1.0 && (currentHfRMS / currentSignalRMS) > 0.65)
         let moderateHFNoise = currentHfRMS > 120.0 && currentSignalRMS > 1.0 && (currentHfRMS / currentSignalRMS) > 0.40
 
-        // 4. Recent saturation or strong ACC movement
-        let recentSat = lastSaturationTime.map { (t - $0) <= 0.25 } ?? false
-        let recentStrongMove = (currentMovementMG > 250.0) || (lastStrongMovementTime.map { (t - $0) <= 0.5 } ?? false)
+        // 4. Recent saturation or strong ACC movement (bounded abs delta so backward clock sync cannot stick)
+        let recentSat = lastSaturationTime.map { abs(t - $0) <= 0.25 } ?? false
+        let recentStrongMove = (currentMovementMG > 250.0) || (lastStrongMovementTime.map { abs(t - $0) <= 0.5 } ?? false)
         let moderateMove = currentMovementMG > 100.0
 
         isCurrentlyArtifact = isNoContact || saturated || recentSat || severeHFNoise || recentStrongMove
@@ -163,7 +163,7 @@ struct ArtifactDetector {
         currentMovementMG = 0
         lastStrongMovementTime = nil
         recentBeatFlags.removeAll()
-        signalQuality = .good
+        signalQuality = .noContact
         isCurrentlyArtifact = false
         lastSampleTime = nil
     }

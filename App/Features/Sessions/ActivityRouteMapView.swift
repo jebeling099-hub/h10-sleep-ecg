@@ -94,6 +94,12 @@ struct ActivityReportMapView: View {
             let nextIdx = min(routePoints.count - 1, i + strideStep)
             let pA = routePoints[i]
             let pB = routePoints[nextIdx]
+            // Skip GPS teleport jumps (> 300 m) so giant straight lines are never drawn across the map
+            let jumpDist = WorkoutAnalytics.haversineMeters(lat1: pA.lat, lon1: pA.lon, lat2: pB.lat, lon2: pB.lon)
+            if !jumpDist.isFinite || jumpDist > 300.0 * Double(max(1, nextIdx - i)) {
+                i = nextIdx
+                continue
+            }
             let color: Color
             switch colorMode {
             case .hrZone:

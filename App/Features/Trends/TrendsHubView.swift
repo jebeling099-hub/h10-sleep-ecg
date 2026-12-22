@@ -229,19 +229,26 @@ struct TrendsHubView: View {
             }
 
             if data.vo2Trend.count >= 2 {
+                let minV = max(20.0, ((data.vo2Trend.map(\.estimatedVO2max).min() ?? 35) - 3.0).rounded(.down))
+                let maxV = min(90.0, ((data.vo2Trend.map(\.estimatedVO2max).max() ?? 55) + 3.0).rounded(.up))
                 VStack(alignment: .leading, spacing: 6) {
                     Text("VO2max-Entwicklung (mL/kg/min)")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Chart(data.vo2Trend) { pt in
-                        AreaMark(x: .value("Datum", pt.date), y: .value("VO2max", pt.estimatedVO2max))
-                            .foregroundStyle(Color.teal.opacity(0.18))
+                        AreaMark(
+                            x: .value("Datum", pt.date),
+                            yStart: .value("Min", minV),
+                            yEnd: .value("VO2max", pt.estimatedVO2max)
+                        )
+                        .foregroundStyle(Color.teal.opacity(0.18))
                         LineMark(x: .value("Datum", pt.date), y: .value("VO2max", pt.estimatedVO2max))
                             .foregroundStyle(.teal)
                             .lineStyle(StrokeStyle(lineWidth: 2.2))
                         PointMark(x: .value("Datum", pt.date), y: .value("VO2max", pt.estimatedVO2max))
                             .foregroundStyle(.teal)
                     }
+                    .chartYScale(domain: minV...max(maxV, minV + 5.0))
                     .frame(height: 150)
                 }
             } else {
@@ -520,6 +527,8 @@ struct TrendsHubView: View {
             }
 
             if rhrPts.count >= 2 {
+                let minRHR = max(30.0, ((rhrPts.map(\.1).min() ?? 50) - 4.0).rounded(.down))
+                let maxRHR = min(120.0, ((rhrPts.map(\.1).max() ?? 70) + 4.0).rounded(.up))
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Nächtlicher Ruhepuls (bpm)")
@@ -532,6 +541,7 @@ struct TrendsHubView: View {
                         PointMark(x: .value("Nacht", pt.0), y: .value("RHR", pt.1))
                             .foregroundStyle(.red)
                     }
+                    .chartYScale(domain: minRHR...max(maxRHR, minRHR + 6.0))
                     .frame(height: 120)
                 }
             }
@@ -585,9 +595,12 @@ struct TrendsHubView: View {
                 Spacer()
             }
 
+            // Shift sleep-night anchor by -6 h so a 00:30 bedtime and a 23:30 bedtime on the same
+            // calendar day map to distinct night buckets instead of colliding on one bar.
             Chart(reg.points) { pt in
+                let nightAnchor = pt.date.addingTimeInterval(-6.0 * 3600.0)
                 BarMark(
-                    x: .value("Nacht", pt.date, unit: .day),
+                    x: .value("Nacht", nightAnchor, unit: .day),
                     yStart: .value("Einschlafen", pt.onsetHoursFrom18),
                     yEnd: .value("Aufwachen", pt.wakeHoursFrom18)
                 )

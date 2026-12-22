@@ -21,8 +21,10 @@ struct BiquadFilter {
 
     /// 2nd-order Butterworth low-pass filter.
     static func butterworthLowpass(cutoffHz: Double, sampleRate: Double) -> BiquadFilter {
-        let clampedFc = min(max(cutoffHz, 0.001), sampleRate * 0.45)
-        let k = tan(Double.pi * clampedFc / sampleRate)
+        let fs = (sampleRate.isFinite && sampleRate > 0) ? sampleRate : 1.0
+        let fc = (cutoffHz.isFinite && cutoffHz > 0) ? cutoffHz : 0.001
+        let clampedFc = min(max(fc, 0.001), fs * 0.45)
+        let k = tan(Double.pi * clampedFc / fs)
         let k2 = k * k
         let sqrt2 = 2.0.squareRoot()
         let norm = 1.0 / (1.0 + sqrt2 * k + k2)
@@ -36,8 +38,10 @@ struct BiquadFilter {
 
     /// 2nd-order Butterworth high-pass filter.
     static func butterworthHighpass(cutoffHz: Double, sampleRate: Double) -> BiquadFilter {
-        let clampedFc = min(max(cutoffHz, 0.001), sampleRate * 0.45)
-        let k = tan(Double.pi * clampedFc / sampleRate)
+        let fs = (sampleRate.isFinite && sampleRate > 0) ? sampleRate : 1.0
+        let fc = (cutoffHz.isFinite && cutoffHz > 0) ? cutoffHz : 0.001
+        let clampedFc = min(max(fc, 0.001), fs * 0.45)
+        let k = tan(Double.pi * clampedFc / fs)
         let k2 = k * k
         let sqrt2 = 2.0.squareRoot()
         let norm = 1.0 / (1.0 + sqrt2 * k + k2)
@@ -50,9 +54,15 @@ struct BiquadFilter {
     }
 
     mutating func process(_ x: Double) -> Double {
-        let y = b0 * x + z1
-        z1 = b1 * x - a1 * y + z2
-        z2 = b2 * x - a2 * y
+        let safeX = x.isFinite ? x : 0.0
+        let y = b0 * safeX + z1
+        z1 = b1 * safeX - a1 * y + z2
+        z2 = b2 * safeX - a2 * y
+        if !y.isFinite || !z1.isFinite || !z2.isFinite {
+            z1 = 0
+            z2 = 0
+            return 0
+        }
         return y
     }
 
@@ -127,14 +137,15 @@ struct MovingAverageFilter {
     }
 
     mutating func process(_ x: Double) -> Double {
+        let safeX = x.isFinite ? x : 0.0
         if count < windowSize {
-            buffer[index] = x
-            sum += x
+            buffer[index] = safeX
+            sum += safeX
             count += 1
         } else {
             sum -= buffer[index]
-            buffer[index] = x
-            sum += x
+            buffer[index] = safeX
+            sum += safeX
         }
         index = (index + 1) % windowSize
         stepsSinceRecalc += 1

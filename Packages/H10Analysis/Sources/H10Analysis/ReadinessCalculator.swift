@@ -103,17 +103,18 @@ public enum ReadinessCalculator {
 
         // 3. Prior-day high-intensity load (Zone 4+5 minutes in last 24 h, 10%)
         // 0–30 min intense load = 1.0 (fresh), 90+ min = 0.35 (fatigued)
+        let safeHighZoneMin = priorDayHighZoneMinutes.isFinite ? max(0.0, priorDayHighZoneMinutes) : 0.0
         let strainNorm: Double
-        if priorDayHighZoneMinutes <= 25.0 {
+        if safeHighZoneMin <= 25.0 {
             strainNorm = 1.0
         } else {
-            strainNorm = max(0.30, 1.0 - (priorDayHighZoneMinutes - 25.0) / 100.0)
+            strainNorm = max(0.30, 1.0 - (safeHighZoneMin - 25.0) / 100.0)
         }
         weightedSum += strainNorm * 0.10
         totalWeight += 0.10
-        let strainLabel = priorDayHighZoneMinutes < 1.0
+        let strainLabel = safeHighZoneMin < 1.0
             ? "Keine hohe Vorbelastung"
-            : "\(Int(priorDayHighZoneMinutes.rounded())) min Zone 4–5"
+            : "\(Int(safeHighZoneMin.rounded())) min Zone 4–5"
         factors.append(ReadinessFactor(
             id: "strain",
             name: "Vorbelastung (24 h)",

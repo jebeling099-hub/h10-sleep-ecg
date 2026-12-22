@@ -127,8 +127,7 @@ struct SleepView: View {
                         .buttonStyle(.plain)
                         .contextMenu {
                             Button(role: .destructive) {
-                                modelContext.delete(session)
-                                try? modelContext.save()
+                                deleteSessionAndOrphanedEvents(session)
                             } label: {
                                 Label("Nacht löschen", systemImage: "trash")
                             }
@@ -324,7 +323,7 @@ struct SleepView: View {
 
                 Button {
                     engine.startNight()
-                    if engine.smartAlarmConfig.isEnabled && engine.smartAlarmConfig.autoOpenNightstand {
+                    if engine.activeSession != nil && engine.smartAlarmConfig.isEnabled && engine.smartAlarmConfig.autoOpenNightstand {
                         showNightstand = true
                     }
                 } label: {
@@ -533,10 +532,15 @@ struct SleepView: View {
         }
     }
 
-    private func deleteSessions(_ list: [SleepSessionRecord], at offsets: IndexSet) {
-        for idx in offsets {
-            modelContext.delete(list[idx])
+    private func deleteSessionAndOrphanedEvents(_ session: SleepSessionRecord) {
+        let sid: UUID? = session.id
+        let evDesc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == sid })
+        if let linked = try? modelContext.fetch(evDesc) {
+            for ev in linked { modelContext.delete(ev) }
         }
+        modelContext.delete(session)
+        try? modelContext.save()
+        engine.refreshMeasuredRestingHR()
     }
 }
 

@@ -71,7 +71,6 @@ struct ArrhythmiaDetector {
     private var afibBeatFlags = Deque<(t: Timestamp, isClean: Bool)>()
     private var afibPRSegments = Deque<(t: Timestamp, pr: [Double])>()
     private var beatsSinceAfibEval: Int = 0
-    private var consecutiveAfibWindows: Int = 0
     private var afibActive: Bool = false
     private var afibStart: Timestamp = 0
     private var afibEmittedForEpisode: Bool = false
@@ -108,6 +107,7 @@ struct ArrhythmiaDetector {
             flushVesRun(hasECG: hasECG)
             endBigeminyIfActive(hasECG: hasECG)
             endTrigeminyIfActive(hasECG: hasECG)
+            recentBeats.removeAll()
             lastBeatClass = .artifact
             return
         }
@@ -321,7 +321,12 @@ struct ArrhythmiaDetector {
         let n = recentBeats.count
         guard n >= 6 else { return false }
         for offset in 0..<6 {
-            let cls = recentBeats[n - 6 + offset].cls
+            let b = recentBeats[n - 6 + offset]
+            if offset > 0 {
+                let dt = b.t - recentBeats[n - 6 + offset - 1].t
+                if dt <= 0 || dt > 3.0 { return false }
+            }
+            let cls = b.cls
             let expectEctopic = (offset % 2 == 1)
             let isEctopic = (cls == .ves || cls == .sves)
             if expectEctopic && !isEctopic { return false }
@@ -334,7 +339,12 @@ struct ArrhythmiaDetector {
         let n = recentBeats.count
         guard n >= 9 else { return false }
         for offset in 0..<9 {
-            let cls = recentBeats[n - 9 + offset].cls
+            let b = recentBeats[n - 9 + offset]
+            if offset > 0 {
+                let dt = b.t - recentBeats[n - 9 + offset - 1].t
+                if dt <= 0 || dt > 3.0 { return false }
+            }
+            let cls = b.cls
             let expectEctopic = (offset % 3 == 2)
             let isEctopic = (cls == .ves || cls == .sves)
             if expectEctopic && !isEctopic { return false }
@@ -394,6 +404,20 @@ struct ArrhythmiaDetector {
 
     private mutating func updateRateConditions(hr: Double, t: Timestamp, hasECG: Bool) {
         let cleanFrac = cleanBeatFraction(in: rateBeatFlags)
+
+        // Reset sustained rate timers if there was a > 5 s artifact/no-contact gap
+        if bradyStart != nil && (t - bradyLastTime) > 5.0 {
+            bradyStart = nil
+            bradyMinHR = 999
+            bradyEmitted = false
+            ongoingConditions.remove(.bradycardia)
+        }
+        if tachyStart != nil && (t - tachyLastTime) > 5.0 {
+            tachyStart = nil
+            tachyMaxHR = 0
+            tachyEmitted = false
+            ongoingConditions.remove(.tachycardia)
+        }
 
         // Bradycardia
         if hr < config.bradycardiaBPM {
@@ -484,13 +508,20 @@ struct ArrhythmiaDetector {
             return
         }
 
-        // Split into two strictly disjoint halves: [currentTime - W ... currentTime - W/2) and [currentTime - W/2 ... currentTime]
+        // Split into two strictly disjoint halves and reject windows containing large no-contact gaps (> 15 s)
         let midTime = currentTime - config.afibWindowSeconds * 0.5
         var half1: [Double] = []
         var half2: [Double] = []
         var allRRs: [Double] = []
         allRRs.reserveCapacity(afibRRs.count)
+        var prevBeatTime: Timestamp?
+        var maxGap: Double = 0.0
         afibRRs.forEach { entry in
+            if let pt = prevBeatTime {
+                let g = entry.t - pt
+                if g > maxGap { maxGap = g }
+            }
+            prevBeatTime = entry.t
             allRRs.append(entry.rrMs)
             if entry.t < midTime {
                 half1.append(entry.rrMs)
@@ -498,7 +529,7 @@ struct ArrhythmiaDetector {
                 half2.append(entry.rrMs)
             }
         }
-        guard half1.count >= 15, half2.count >= 15 else { return }
+        guard maxGap <= 15.0, half1.count >= 16, half2.count >= 16 else { return }
 
         let meanRR = allRRs.reduce(0.0, +) / Double(allRRs.count)
         guard meanRR > 1.0 else { return }
@@ -552,7 +583,7 @@ struct ArrhythmiaDetector {
     }
 
     private func halfMatchesAFib(_ rrs: [Double], strictness s: Double) -> Bool {
-        guard rrs.count >= 15, let rmssd = HRVCalculator.rmssd(rrs) else { return false }
+        guard rrs.count >= 16, let rmssd = HRVCalculator.rmssd(rrs) else { return false }
         let meanRR = rrs.reduce(0.0, +) / Double(rrs.count)
         guard meanRR > 1.0 else { return false }
 
@@ -767,7 +798,6 @@ struct ArrhythmiaDetector {
         afibBeatFlags.removeAll()
         afibPRSegments.removeAll()
         beatsSinceAfibEval = 0
-        consecutiveAfibWindows = 0
         afibActive = false
         afibEmittedForEpisode = false
     }

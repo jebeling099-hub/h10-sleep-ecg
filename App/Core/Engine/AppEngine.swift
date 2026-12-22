@@ -273,7 +273,7 @@ final class AppEngine {
     @ObservationIgnored private var lastValidDFADate: Date = .distantPast
     @ObservationIgnored private var activityVoiceCoachEnabled: Bool = false
     @ObservationIgnored private var lastAnnouncedKm: Int = 0
-    @ObservationIgnored private var lastKmTimestamp: Date = .distantPast
+    @ObservationIgnored private var lastKmMovingSeconds: TimeInterval = 0
     @ObservationIgnored private var lastLapStartTime: Date = .distantPast
     @ObservationIgnored private var lastLapStartDist: Double = 0
     @ObservationIgnored private var lastLapHRSum: Double = 0
@@ -408,8 +408,14 @@ final class AppEngine {
         deviceId = nil
         deviceName = nil
         batteryLevel = nil
+        preciseBatteryPercent = nil
+        estimatedRemainingHours = nil
+        lastRawBatteryLevel = nil
+        consumedSinceRawMAh = 0.0
         userDefaults.removeObject(forKey: DefaultsKey.deviceId)
         userDefaults.removeObject(forKey: DefaultsKey.deviceName)
+        userDefaults.removeObject(forKey: DefaultsKey.lastRawBattery)
+        userDefaults.removeObject(forKey: DefaultsKey.consumedSinceRawMAh)
     }
 
     // MARK: - Live ECG Snapshot
@@ -631,7 +637,7 @@ final class AppEngine {
     }
 
     func snoozeSmartAlarm() {
-        guard isSmartAlarmRinging else { return }
+        guard isSmartAlarmRinging, !isSmartAlarmDemoActive, activeSession != nil else { return }
         alarmAudio.stop()
         let now = Date()
         let duration = TimeInterval(max(1, smartAlarmConfig.snoozeMinutes) * 60)
@@ -880,7 +886,7 @@ final class AppEngine {
         lastValidDFADate = .distantPast
         activityVoiceCoachEnabled = voiceCoachEnabled
         lastAnnouncedKm = 0
-        lastKmTimestamp = now
+        lastKmMovingSeconds = 0
         lastLapStartTime = now
         lastLapStartDist = 0
         lastLapHRSum = 0
@@ -1305,17 +1311,16 @@ final class AppEngine {
                 self.activeActivityRoutePoints.append(pt)
             }
 
-            // 1 km voice coach split announcement
+            // 1 km voice coach split announcement (uses movingSeconds so traffic-light auto-pause never skews pace)
             let fullKm = Int(update.totalDistanceMeters / 1000.0)
             if fullKm > self.lastAnnouncedKm {
-                let now = Date()
-                let kmDur = max(60.0, now.timeIntervalSince(self.lastKmTimestamp))
+                let kmMovingDur = max(60.0, self.activeActivityMovingSeconds - self.lastKmMovingSeconds)
                 self.lastAnnouncedKm = fullKm
-                self.lastKmTimestamp = now
+                self.lastKmMovingSeconds = self.activeActivityMovingSeconds
                 if self.activityVoiceCoachEnabled {
                     self.voiceCoach.announceKilometer(
                         km: fullKm,
-                        paceSecPerKm: kmDur,
+                        paceSecPerKm: kmMovingDur,
                         avgHR: self.heartRate,
                         zone: self.activeActivityZone
                     )
@@ -1391,25 +1396,25 @@ final class AppEngine {
         }
 
         if let hr = heartRate, hr > 0 {
-            activityHRSum += Double(hr)
-            activityHRCount += 1
-            lastLapHRSum += Double(hr)
-            lastLapHRCount += 1
-            activeActivityAvgHR = activityHRSum / Double(activityHRCount)
-            activeActivityMaxHR = max(activeActivityMaxHR ?? hr, hr)
-            activeActivityMinHR = min(activeActivityMinHR ?? hr, hr)
-
             let zone = HeartRateZone.zone(forHeartRate: Double(hr), maxHR: estimatedMaxHR, restingHR: zoneRestingHR)
             activeActivityZone = zone
+
             if !activeActivityIsAutoPaused {
+                activityHRSum += Double(hr)
+                activityHRCount += 1
+                lastLapHRSum += Double(hr)
+                lastLapHRCount += 1
+                activeActivityAvgHR = activityHRSum / Double(activityHRCount)
+                activeActivityMaxHR = max(activeActivityMaxHR ?? hr, hr)
+                activeActivityMinHR = min(activeActivityMinHR ?? hr, hr)
                 activeActivityZoneSeconds[zone, default: 0] += dt
+
+                if activityVoiceCoachEnabled, let targetZ = activeActivityTargetZone {
+                    voiceCoach.announceZoneAlertIfNeeded(currentZone: zone, targetZone: targetZ)
+                }
             }
 
-            if activityVoiceCoachEnabled, let targetZ = activeActivityTargetZone, !activeActivityIsAutoPaused {
-                voiceCoach.announceZoneAlertIfNeeded(currentZone: zone, targetZone: targetZ)
-            }
-
-            if let rmssd = hrv?.rmssd60, rmssd.isFinite, rmssd > 0 {
+            if let rmssd = hrv?.rmssd60, rmssd.isFinite, rmssd > 0, !activeActivityIsAutoPaused {
                 activityRMSSDSum += rmssd
                 activityRMSSDCount += 1
             }
@@ -1461,8 +1466,19 @@ final class AppEngine {
             activity.zone3Seconds = activeActivityZoneSeconds[.zone3, default: 0]
             activity.zone4Seconds = activeActivityZoneSeconds[.zone4, default: 0]
             activity.zone5Seconds = activeActivityZoneSeconds[.zone5, default: 0]
+            activity.avgDFAAlpha1 = activityDFACount > 0 ? (activityDFASum / Double(activityDFACount)) : nil
+            activity.avgCadenceSPM = activityCadenceCount > 0 ? (activityCadenceSum / Double(activityCadenceCount)) : nil
+            activity.avgVerticalOscillationCm = activityBounceCount > 0 ? (activityBounceSum / Double(activityBounceCount)) : nil
+            activity.trimpScore = WorkoutAnalytics.computeEdwardsTRIMP(
+                zone1Sec: activity.zone1Seconds,
+                zone2Sec: activity.zone2Seconds,
+                zone3Sec: activity.zone3Seconds,
+                zone4Sec: activity.zone4Seconds,
+                zone5Sec: activity.zone5Seconds
+            )
             activity.hrSamples = activityHRSamples
             activity.routePoints = activeActivityRoutePoints
+            activity.laps = activeActivityLaps
             try? modelContainer.mainContext.save()
             lastActivityPersistDate = now
         }
@@ -1613,8 +1629,10 @@ final class AppEngine {
                 todayCounts[event.type, default: 0] += 1
 
                 if sessionKind == .activity {
-                    if event.type == .ves || event.type == .vesCouplet {
+                    if event.type == .ves {
                         activeActivityVESCount += 1
+                    } else if event.type == .vesCouplet {
+                        activeActivityVESCount += 2
                     } else if event.type == .sves {
                         activeActivitySVESCount += 1
                     }
@@ -1683,6 +1701,8 @@ final class AppEngine {
                 preciseBatteryPercent = nil
                 estimatedRemainingHours = nil
                 isOfflineBackupActive = false
+                hrv = nil
+                rrHistory = []
                 recentBeats = []
                 pipeline.clearLiveBuffers()
                 closeActiveLiveSession()

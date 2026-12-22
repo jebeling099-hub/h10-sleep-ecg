@@ -1636,4 +1636,118 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertTrue(syn.buckets.contains(where: { $0.id == "evening" }), "00:15 workout must be categorized as Abend-Training")
         XCTAssertFalse(syn.buckets.contains(where: { $0.id == "day" }), "00:15 workout must not be categorized as Tag-Training")
     }
+
+    func testAuditRegressionHRVAdjacencyNaNSafetyAndCodecHardening() {
+        // 1. HRVCalculator ignores NaN/Inf safely
+        XCTAssertNotNil(HRVCalculator.rmssd([800, .nan, 810, .infinity, 820]))
+        XCTAssertNil(HRVCalculator.rmssd([.nan, .infinity]))
+
+        // 2. SleepRRCodec handles non-finite values without crashing & rejects overflow counts
+        let mixed = [
+            RawSleepRR(t: 1_700_000_000.0, ms: 850.0, source: .stream),
+            RawSleepRR(t: .nan, ms: 850.0, source: .stream),
+            RawSleepRR(t: 1_700_000_001.0, ms: .infinity, source: .stream),
+            RawSleepRR(t: 1_700_000_002.0, ms: 860.0, source: .backupRR)
+        ]
+        let encoded = SleepRRCodec.encode(mixed)
+        XCTAssertNotNil(encoded)
+        let decoded = SleepRRCodec.decode(encoded!)
+        XCTAssertEqual(decoded.count, 2)
+
+        // Malformed header with huge count (overflow guard)
+        var bogus = Data([0x48, 0x31, 0x52, 0x52, 1]) // "H1RR" v1
+        var baseBits = Double(1_700_000_000.0).bitPattern.littleEndian
+        withUnsafeBytes(of: &baseBits) { bogus.append(contentsOf: $0) }
+        var hugeCount = UInt32.max.littleEndian
+        withUnsafeBytes(of: &hugeCount) { bogus.append(contentsOf: $0) }
+        XCTAssertTrue(SleepRRCodec.decode(bogus).isEmpty)
+    }
+
+    func testAuditRegressionGPXOrderQuotesSplitsAndMergeDedup() {
+        // 1. parseGPXRoute supports lon-before-lat and single quotes
+        let gpxMixed = """
+        <gpx><trk><trkseg>
+        <trkpt lon="13.4050" lat="52.5200"></trkpt>
+        <trkpt lon='13.4060' lat='52.5210'></trkpt>
+        </trkseg></trk></gpx>
+        """
+        let parsed = WorkoutAnalytics.parseGPXRoute(from: Data(gpxMixed.utf8))
+        XCTAssertEqual(parsed.count, 2)
+        XCTAssertEqual(parsed[0].lat, 52.5200, accuracy: 1e-5)
+        XCTAssertEqual(parsed[0].lon, 13.4050, accuracy: 1e-5)
+
+        // 2. generateGPX escapes quotes & apostrophes in name
+        let xml = WorkoutAnalytics.generateGPX(
+            name: "Joe's \"Fast\" Run",
+            activityType: .running,
+            startDate: Date(timeIntervalSince1970: 1_700_000_000),
+            points: parsed
+        )
+        XCTAssertTrue(xml.contains("Joe&apos;s &quot;Fast&quot; Run"))
+
+        // 3. mergeRawRR deduplicates near-identical timestamps (< 0.15 s)
+        let t0: Timestamp = 1_700_000_000.0
+        let stream = [
+            RawSleepRR(t: t0, ms: 800, source: .stream),
+            RawSleepRR(t: t0 + 0.05, ms: 800, source: .stream),
+            RawSleepRR(t: t0 + 0.80, ms: 800, source: .stream)
+        ]
+        let merged = RRFiltering.mergeRawRR(stream: stream, backup: [])
+        XCTAssertEqual(merged.count, 2)
+    }
+
+    func testAuditRegressionUnsortedSleepEpochsAndEarlyMorningSynergy() {
+        // 1. Unsorted epochs still produce valid stages aligned to input
+        let t0: Timestamp = 1_700_000_000.0
+        var epochs: [EpochSummary] = []
+        for i in 0..<40 {
+            epochs.append(EpochSummary(
+                start: t0 + Double(i) * 30.0, duration: 30,
+                meanHR: 56.0, minHR: 54.0, rmssd: 48.0,
+                activity: 1.5, respirationRate: 14.0,
+                vesCount: 0, svesCount: 0, artifactFraction: 0.0, source: .stream
+            ))
+        }
+        let reversed = Array(epochs.reversed())
+        let res = SleepAnalyzer.analyze(epochs: reversed, userAge: 32)
+        XCTAssertEqual(res.stages.count, reversed.count)
+        XCTAssertGreaterThan(res.totalSleepMinutes, 10.0)
+
+        // 2. enrichEpochs preserves existing stream RMSSD when rawRR only partially covers epoch (< 10 beats)
+        let partialRaw = [
+            RawSleepRR(t: t0 + 1.0, ms: 850, source: .stream),
+            RawSleepRR(t: t0 + 1.85, ms: 860, source: .stream),
+            RawSleepRR(t: t0 + 2.71, ms: 855, source: .stream)
+        ]
+        let enriched = SleepAnalyzer.enrichEpochs([epochs[0]], rawRR: partialRaw)
+        XCTAssertEqual(enriched[0].rmssd ?? -1, 48.0, accuracy: 0.1)
+
+        // 3. Early-morning 03:50 AM run (18h before 21:30 bedtime) is NOT classified as Abend-Training
+        let cal = Calendar.current
+        let day = cal.startOfDay(for: Date())
+        let earlyRunEnd = cal.date(bySettingHour: 3, minute: 50, second: 0, of: day)!
+        let bedtime = cal.date(bySettingHour: 21, minute: 30, second: 0, of: day)!
+        let syn = TrainingSleepSynergyAnalyzer.analyze(
+            nights: [.init(startDate: bedtime, score: 85, restingHR: 55, avgRMSSD: 50, deepPercent: 20, hammockHoursAfterOnset: 2.5)],
+            workouts: [.init(startDate: earlyRunEnd.addingTimeInterval(-3600), endDate: earlyRunEnd, trimp: 70, highZoneMinutes: 5)],
+            calendar: cal
+        )
+        XCTAssertTrue(syn.buckets.contains(where: { $0.id == "day" }), "Early-morning 03:50 run must be Tag-Training, not Abend-Training")
+        XCTAssertFalse(syn.buckets.contains(where: { $0.id == "evening" }))
+
+        // 4. TrainingLoadAnalyzer guards infinite TRIMP safely
+        let load = TrainingLoadAnalyzer.analyze(activities: [.init(date: day, trimp: .infinity)], days: 14, now: day, calendar: cal)
+        XCTAssertTrue(load.currentCTL.isFinite && load.currentATL.isFinite && load.currentTSB.isFinite)
+
+        // 5. SmartAlarmEvaluator rejects future-skewed epoch (> 120 s in the future)
+        let futureEp = EpochSummary(
+            start: t0 + 500.0, duration: 30.0, meanHR: 80.0, minHR: 78.0, rmssd: 30.0,
+            activity: 60.0, respirationRate: 16.0, vesCount: 0, svesCount: 0, artifactFraction: 0.0, source: .stream
+        )
+        let decision = SmartAlarmEvaluator.evaluate(
+            now: t0, targetTime: t0 + 600.0, windowMinutes: 30,
+            recentEpochs: [futureEp], nightMedianHR: 58.0, nightMedianRMSSD: 45.0
+        )
+        XCTAssertFalse(decision.shouldTrigger)
+    }
 }

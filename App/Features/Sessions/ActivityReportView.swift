@@ -122,7 +122,16 @@ struct ActivityReportView: View {
         .alert("Aktivität löschen?", isPresented: $showDeleteConfirmation) {
             Button("Abbrechen", role: .cancel) {}
             Button("Löschen", role: .destructive) {
+                if engine.hrrTargetActivityID == record.id {
+                    engine.cancelHRRCooldown()
+                }
+                let aid: UUID? = record.id
+                let evDesc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == aid })
+                if let linked = try? modelContext.fetch(evDesc) {
+                    for ev in linked { modelContext.delete(ev) }
+                }
                 modelContext.delete(record)
+                try? modelContext.save()
                 dismiss()
             }
         } message: {
@@ -643,6 +652,8 @@ struct ActivityReportView: View {
             }
 
             if cadencePoints.count >= 2 {
+                let minCad = max(70.0, ((cadencePoints.map(\.value).min() ?? 120) - 10.0).rounded(.down))
+                let maxCad = min(240.0, ((cadencePoints.map(\.value).max() ?? 190) + 10.0).rounded(.up))
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -658,7 +669,7 @@ struct ActivityReportView: View {
                             .foregroundStyle(.orange)
                             .lineStyle(StrokeStyle(lineWidth: 1.8))
                     }
-                    .chartYScale(domain: 110...210)
+                    .chartYScale(domain: minCad...max(maxCad, minCad + 20.0))
                     .chartXSelection(value: $scrubbedDate)
                     .frame(height: 120)
                 }
@@ -825,7 +836,7 @@ struct ActivityReportView: View {
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
-                        ProgressView(value: secs, total: total)
+                        ProgressView(value: min(total, max(0, secs)), total: total)
                             .tint(zone.color)
                     }
                 }
@@ -839,7 +850,7 @@ struct ActivityReportView: View {
             Text("Belastungsgefühl (RPE) & Schuh")
                 .font(.headline)
 
-            HStack(spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
                 ForEach(1...10, id: \.self) { val in
                     let sel = rpeRating == val
                     Button {
@@ -858,13 +869,16 @@ struct ActivityReportView: View {
                 }
             }
 
-            if !shoes.isEmpty {
+            if !shoes.isEmpty || !selectedShoeName.isEmpty {
                 HStack {
                     Text("Laufschuh")
                         .font(.subheadline)
                     Spacer()
                     Picker("Laufschuh", selection: $selectedShoeName) {
                         Text("Keiner").tag("")
+                        if !selectedShoeName.isEmpty && !shoes.contains(where: { $0.name == selectedShoeName }) {
+                            Text("\(selectedShoeName) (archiviert)").tag(selectedShoeName)
+                        }
                         ForEach(shoes) { shoe in
                             Text(shoe.name).tag(shoe.name)
                         }
@@ -919,8 +933,9 @@ struct ActivityReportView: View {
 
     private func formatPace(_ secPerKm: Double?) -> String {
         guard let s = secPerKm, s.isFinite, s > 60 && s < 2400 else { return "–" }
-        let m = Int(s) / 60
-        let sec = Int(s) % 60
+        let total = Int(s.rounded())
+        let m = total / 60
+        let sec = total % 60
         return String(format: "%d:%02d /km", m, sec)
     }
 

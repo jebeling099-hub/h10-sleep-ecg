@@ -7,6 +7,7 @@ import H10Analysis
 /// large drowsy-safe Wake / Smart Snooze controls, and subtle live H10 status.
 struct NightstandModeView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable private var engine = AppEngine.shared
     @State private var originalBrightness: CGFloat?
 
@@ -187,7 +188,20 @@ struct NightstandModeView: View {
             applyBrightness(for: fade)
         }
         .onChange(of: fade) { _, newFade in
-            applyBrightness(for: newFade)
+            if scenePhase == .active {
+                applyBrightness(for: newFade)
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            // Restore original brightness when leaving the app so device is never stuck at 0% black screen
+            if newPhase == .active {
+                if originalBrightness == nil {
+                    originalBrightness = UIScreen.main.brightness
+                }
+                applyBrightness(for: fade)
+            } else if let orig = originalBrightness {
+                UIScreen.main.brightness = orig
+            }
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false

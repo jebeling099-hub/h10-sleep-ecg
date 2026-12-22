@@ -22,6 +22,7 @@ struct SettingsView: View {
     // Strava API Settings (Keychain-backed)
     @State private var stravaClientIDInput: String = StravaAPIClient.shared.clientID ?? ""
     @State private var stravaSecretInput: String = ""
+    @State private var isStravaConfigured: Bool = StravaAPIClient.shared.isConfigured
     @State private var isStravaConnected: Bool = StravaAPIClient.shared.isConnected
     @State private var stravaAthlete: String? = StravaAPIClient.shared.athleteName
     @State private var stravaAutoUpload: Bool = StravaAPIClient.shared.autoUploadEnabled
@@ -83,6 +84,7 @@ struct SettingsView: View {
                 hasGeminiKey = KeychainHelper.hasGeminiAPIKey
                 availableGeminiModels = GeminiModelStore.availableModels
                 selectedGeminiModelID = GeminiModelStore.selectedModelID
+                isStravaConfigured = StravaAPIClient.shared.isConfigured
                 isStravaConnected = StravaAPIClient.shared.isConnected
                 stravaAthlete = StravaAPIClient.shared.athleteName
                 stravaAutoUpload = StravaAPIClient.shared.autoUploadEnabled
@@ -464,20 +466,28 @@ struct SettingsView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
 
-            SecureField(StravaAPIClient.shared.isConfigured ? "Neues Client Secret eingeben…" : "Strava Client Secret", text: $stravaSecretInput)
+            SecureField(isStravaConfigured ? "Neues Client Secret eingeben…" : "Strava Client Secret", text: $stravaSecretInput)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
 
             Button("Zugangsdaten in Keychain speichern") {
-                let secret = stravaSecretInput.isEmpty ? (StravaAPIClient.shared.clientSecret ?? "") : stravaSecretInput
-                StravaAPIClient.shared.saveCredentials(clientID: stravaClientIDInput, clientSecret: secret)
+                let cleanID = stravaClientIDInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanSecret = stravaSecretInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                let effectiveSecret = cleanSecret.isEmpty ? (StravaAPIClient.shared.clientSecret ?? "") : cleanSecret
+                guard !cleanID.isEmpty && !effectiveSecret.isEmpty else {
+                    stravaStatusIsError = true
+                    stravaStatusMsg = "Bitte sowohl Strava Client ID als auch Client Secret eingeben."
+                    return
+                }
+                StravaAPIClient.shared.saveCredentials(clientID: cleanID, clientSecret: effectiveSecret)
                 stravaSecretInput = ""
+                isStravaConfigured = StravaAPIClient.shared.isConfigured
                 stravaStatusIsError = false
                 stravaStatusMsg = "Strava-Zugangsdaten sicher in der Keychain gespeichert."
             }
-            .disabled(stravaClientIDInput.trimmingCharacters(in: .whitespaces).isEmpty)
+            .disabled(stravaClientIDInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-            if StravaAPIClient.shared.isConfigured {
+            if isStravaConfigured {
                 if !isStravaConnected {
                     Button {
                         connectStrava()
@@ -527,6 +537,7 @@ struct SettingsView: View {
         Task {
             do {
                 try await StravaAPIClient.shared.connect()
+                isStravaConfigured = StravaAPIClient.shared.isConfigured
                 isStravaConnected = StravaAPIClient.shared.isConnected
                 stravaAthlete = StravaAPIClient.shared.athleteName
                 stravaStatusIsError = false
@@ -584,6 +595,10 @@ struct SettingsView: View {
                 Button("Hinzufügen") {
                     let trimmed = newShoeName.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
+                    guard !shoes.contains(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) else {
+                        newShoeName = ""
+                        return
+                    }
                     let shoe = ShoeRecord(name: trimmed, maxKm: Double(newShoeMaxKm), isDefault: shoes.isEmpty)
                     modelContext.insert(shoe)
                     try? modelContext.save()

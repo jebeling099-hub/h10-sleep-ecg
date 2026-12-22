@@ -427,11 +427,13 @@ enum AIContextBuilder {
             if !splits.isEmpty {
                 lines.append("Kilometer-Splits (km | Pace | GAP | Ø HF | +m):")
                 for sp in splits.prefix(30) {
-                    let pm = Int(sp.paceSecondsPerKm) / 60
-                    let ps = Int(sp.paceSecondsPerKm) % 60
-                    let gm = Int(sp.gapSecondsPerKm) / 60
-                    let gs = Int(sp.gapSecondsPerKm) % 60
-                    let hrS = sp.avgHR.map { "\(Int($0.rounded()))" } ?? "–"
+                    let pTotal = sp.paceSecondsPerKm.isFinite ? max(0, Int(sp.paceSecondsPerKm.rounded())) : 0
+                    let gTotal = sp.gapSecondsPerKm.isFinite ? max(0, Int(sp.gapSecondsPerKm.rounded())) : 0
+                    let pm = pTotal / 60
+                    let ps = pTotal % 60
+                    let gm = gTotal / 60
+                    let gs = gTotal % 60
+                    let hrS = sp.avgHR.flatMap { $0.isFinite ? "\(Int($0.rounded()))" : nil } ?? "–"
                     lines.append(String(format: "km %d | %d:%02d | GAP %d:%02d | %@ bpm | +%.0fm", sp.kmIndex, pm, ps, gm, gs, hrS, sp.elevationGain))
                 }
             }
@@ -627,6 +629,7 @@ enum AIContextBuilder {
     }
 
     private static func fmtDuration(_ minutes: Double) -> String {
+        guard minutes.isFinite else { return "0m" }
         let total = max(0, Int(minutes.rounded()))
         let h = total / 60
         let m = total % 60

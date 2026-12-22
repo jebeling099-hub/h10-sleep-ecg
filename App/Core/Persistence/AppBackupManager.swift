@@ -206,6 +206,7 @@ enum AppBackupManager {
         let data = try encoder.encode(payload)
 
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "yyyy-MM-dd_HHmm"
         let filename = "H10_Backup_\(df.string(from: Date())).json"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
@@ -221,23 +222,18 @@ enum AppBackupManager {
             throw AppBackupError.unsupportedSchema(payload.schemaVersion)
         }
 
-        // Restore profile & zone preferences (clamped via AppEngine didSet)
-        let engine = AppEngine.shared
-        engine.userAge = payload.userAge
-        engine.useCustomMaxHR = payload.useCustomMaxHR
-        engine.customMaxHR = payload.customMaxHR
-        engine.useKarvonenZones = payload.useKarvonenZones
-        engine.manualRestingHR = payload.manualRestingHR
-
-        // Existing IDs for safe, duplicate-free merge
-        let existingSleepIDs = Set(((try? context.fetch(FetchDescriptor<SleepSessionRecord>())) ?? []).map(\.id))
-        let existingActIDs = Set(((try? context.fetch(FetchDescriptor<ActivitySessionRecord>())) ?? []).map(\.id))
-        let existingEventIDs = Set(((try? context.fetch(FetchDescriptor<RhythmEventRecord>())) ?? []).map(\.id))
-        let existingLiveIDs = Set(((try? context.fetch(FetchDescriptor<LiveSessionRecord>())) ?? []).map(\.id))
-        let existingShoeIDs = Set(((try? context.fetch(FetchDescriptor<ShoeRecord>())) ?? []).map(\.id))
+        // Existing IDs for safe, duplicate-free merge (updated in-loop so duplicates inside the JSON cannot crash SwiftData)
+        var existingSleepIDs = Set(((try? context.fetch(FetchDescriptor<SleepSessionRecord>())) ?? []).map(\.id))
+        var existingActIDs = Set(((try? context.fetch(FetchDescriptor<ActivitySessionRecord>())) ?? []).map(\.id))
+        var existingEventIDs = Set(((try? context.fetch(FetchDescriptor<RhythmEventRecord>())) ?? []).map(\.id))
+        var existingLiveIDs = Set(((try? context.fetch(FetchDescriptor<LiveSessionRecord>())) ?? []).map(\.id))
+        let existingShoes = (try? context.fetch(FetchDescriptor<ShoeRecord>())) ?? []
+        var existingShoeIDs = Set(existingShoes.map(\.id))
+        var hasDefaultShoe = existingShoes.contains(where: \.isDefault)
 
         var impSleeps = 0
         for s in payload.sleepSessions where !existingSleepIDs.contains(s.id) {
+            existingSleepIDs.insert(s.id)
             let rec = SleepSessionRecord(id: s.id, startDate: s.startDate)
             rec.endDate = s.endDate
             rec.score = s.score
@@ -262,6 +258,7 @@ enum AppBackupManager {
 
         var impActs = 0
         for a in payload.activities where !existingActIDs.contains(a.id) {
+            existingActIDs.insert(a.id)
             let type = ActivityType(rawValue: a.activityTypeRaw) ?? .other
             let rec = ActivitySessionRecord(id: a.id, activityType: type, startDate: a.startDate, highFrequencyECG: a.highFrequencyECG, gpsEnabled: a.gpsEnabled)
             rec.endDate = a.endDate
@@ -303,9 +300,11 @@ enum AppBackupManager {
 
         var impEvents = 0
         for e in payload.rhythmEvents where !existingEventIDs.contains(e.id) {
+            guard let parsedType = RhythmEventType(rawValue: e.typeRaw) else { continue }
+            existingEventIDs.insert(e.id)
             let synthetic = RhythmEvent(
                 id: e.id,
-                type: RhythmEventType(rawValue: e.typeRaw) ?? .ves,
+                type: parsedType,
                 start: e.start.timeIntervalSince1970,
                 end: e.end.timeIntervalSince1970,
                 heartRate: e.heartRate,
@@ -322,6 +321,7 @@ enum AppBackupManager {
         }
 
         for l in payload.liveSessions where !existingLiveIDs.contains(l.id) {
+            existingLiveIDs.insert(l.id)
             let rec = LiveSessionRecord(id: l.id, startDate: l.startDate, deviceName: l.deviceName)
             rec.endDate = l.endDate
             context.insert(rec)
@@ -329,12 +329,23 @@ enum AppBackupManager {
 
         var impShoes = 0
         for sh in payload.shoes where !existingShoeIDs.contains(sh.id) {
-            let rec = ShoeRecord(id: sh.id, name: sh.name, maxKm: sh.maxKm, initialKm: sh.initialKm, isDefault: sh.isDefault)
+            existingShoeIDs.insert(sh.id)
+            let makeDefault = sh.isDefault && !hasDefaultShoe
+            if makeDefault { hasDefaultShoe = true }
+            let rec = ShoeRecord(id: sh.id, name: sh.name, maxKm: sh.maxKm, initialKm: sh.initialKm, isDefault: makeDefault)
             context.insert(rec)
             impShoes += 1
         }
 
         try context.save()
+
+        // Apply profile & zone preferences only AFTER SwiftData commit succeeds
+        let engine = AppEngine.shared
+        engine.userAge = payload.userAge
+        engine.useCustomMaxHR = payload.useCustomMaxHR
+        engine.customMaxHR = payload.customMaxHR
+        engine.useKarvonenZones = payload.useKarvonenZones
+        engine.manualRestingHR = payload.manualRestingHR
         engine.refreshAfterBackupRestore()
 
         var impMemories = 0

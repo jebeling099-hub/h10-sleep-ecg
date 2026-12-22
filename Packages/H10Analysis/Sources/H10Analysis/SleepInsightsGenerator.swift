@@ -80,17 +80,23 @@ public enum SleepInsightsGenerator {
         }
 
         // 2. Reconcile rounded display minutes so deep + rem + light ALWAYS equals totalSleep exactly
-        let totalRounded = max(0, Int(result.totalSleepMinutes.rounded()))
-        let deepRounded = min(totalRounded, max(0, Int(result.deepMinutes.rounded())))
-        let remRounded = min(totalRounded - deepRounded, max(0, Int(result.remMinutes.rounded())))
+        let safeTotalMin = result.totalSleepMinutes.isFinite ? max(0.0, result.totalSleepMinutes) : 0.0
+        let safeDeepMin = result.deepMinutes.isFinite ? max(0.0, result.deepMinutes) : 0.0
+        let safeRemMin = result.remMinutes.isFinite ? max(0.0, result.remMinutes) : 0.0
+        let safeWasoMin = wasoMin.isFinite ? max(0.0, wasoMin) : 0.0
+        let safeEfficiency = result.sleepEfficiency.isFinite ? min(1.0, max(0.0, result.sleepEfficiency)) : 0.0
+
+        let totalRounded = Int(safeTotalMin.rounded())
+        let deepRounded = min(totalRounded, Int(safeDeepMin.rounded()))
+        let remRounded = min(totalRounded - deepRounded, Int(safeRemMin.rounded()))
         let lightRounded = max(0, totalRounded - deepRounded - remRounded)
-        let wasoRounded = max(0, Int(wasoMin.rounded()))
+        let wasoRounded = Int(safeWasoMin.rounded())
 
         var strengths: [SleepInsightItem] = []
         var improvements: [SleepInsightItem] = []
 
-        let totalSleep = result.totalSleepMinutes
-        let effPct = Int((result.sleepEfficiency * 100.0).rounded())
+        let totalSleep = safeTotalMin
+        let effPct = Int((safeEfficiency * 100.0).rounded())
 
         // Duration
         if totalSleep >= 420.0 && totalSleep <= 540.0 {
@@ -194,8 +200,8 @@ public enum SleepInsightsGenerator {
             }
         }
 
-        // Resting HR & HRV vs. causal history (or absolute guidance)
-        let causalValid = history.filter { $0.totalSleepMinutes >= 240.0 }
+        // Resting HR & HRV vs. strictly causal prior history (or absolute guidance)
+        let causalValid = history.filter { $0.date < recordingStart && $0.totalSleepMinutes >= 240.0 }
         let histRHRs = causalValid.compactMap(\.restingHR).sorted()
         let histRMSSDs = causalValid.compactMap(\.avgRMSSD).filter { $0 > 1.0 && $0 <= 180.0 }.sorted()
 

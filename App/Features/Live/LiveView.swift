@@ -489,8 +489,8 @@ struct LiveView: View {
 
     private func ecgValuesOverlay(hr: Int?, rrMs: Double?, rmssd: Double?) -> some View {
         let hrText = hr.map { "\($0) bpm" } ?? "– bpm"
-        let rrText = rrMs.map { "\(Int($0.rounded())) ms" } ?? "– ms"
-        let rmssdText = rmssd.map { "RMSSD \(Int($0.rounded()))" } ?? "RMSSD –"
+        let rrText = rrMs.flatMap { $0.isFinite ? "\(Int($0.rounded())) ms" : nil } ?? "– ms"
+        let rmssdText = rmssd.flatMap { $0.isFinite ? "RMSSD \(Int($0.rounded()))" : nil } ?? "RMSSD –"
 
         return HStack(spacing: 8) {
             Text(hrText)

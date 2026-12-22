@@ -125,26 +125,26 @@ public struct RunningDynamicsAnalyzer: Sendable {
         }
 
         // Prefer the FIRST strong local peak (fundamental step period T) rather than the
-        // 2*T stride subharmonic, which can have a slightly higher discrete sample correlation.
+        // 2*T stride subharmonic, including boundary lags `minLag` and `maxLag`.
         let peakThreshold = max(0.35, bestCorr * 0.80)
         var chosenLag = bestLag
-        if minLag + 1 <= maxLag - 1 {
-            for lag in (minLag + 1)...(maxLag - 1) {
-                if corr[lag] >= peakThreshold && corr[lag] >= corr[lag - 1] && corr[lag] >= corr[lag + 1] {
-                    chosenLag = lag
-                    break
-                }
+        for lag in minLag...maxLag {
+            let leftOK = (lag == minLag) || (corr[lag] >= corr[lag - 1])
+            let rightOK = (lag == maxLag) || (corr[lag] >= corr[lag + 1])
+            if corr[lag] >= peakThreshold && leftOK && rightOK {
+                chosenLag = lag
+                break
             }
         }
 
-        // Parabolic sub-sample interpolation around chosenLag
+        // Parabolic sub-sample interpolation around chosenLag (only when strictly concave down: denom < 0)
         var refinedLag = Double(chosenLag)
         if chosenLag > minLag && chosenLag < maxLag {
             let y0 = corr[chosenLag - 1]
             let y1 = corr[chosenLag]
             let y2 = corr[chosenLag + 1]
             let denom = y0 - 2.0 * y1 + y2
-            if abs(denom) > 1e-9 {
+            if denom < -1e-9 {
                 let delta = 0.5 * (y0 - y2) / denom
                 if abs(delta) <= 0.6 {
                     refinedLag += delta

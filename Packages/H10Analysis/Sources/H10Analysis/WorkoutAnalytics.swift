@@ -165,33 +165,46 @@ public enum WorkoutAnalytics {
         var splitHRCount = 0
         var splitGain = 0.0
         var splitLoss = 0.0
-        var lastAltRef = points[0].alt
+        var lastAltRef: Double? = points[0].alt.isFinite ? points[0].alt : nil
 
         for i in 1..<points.count {
             let p0 = points[i - 1]
             let p1 = points[i]
+            guard p0.lat.isFinite, p0.lon.isFinite, p1.lat.isFinite, p1.lon.isFinite,
+                  p0.t.isFinite, p1.t.isFinite, p1.t >= p0.t else { continue }
             let segDist = haversineMeters(lat1: p0.lat, lon1: p0.lon, lat2: p1.lat, lon2: p1.lon)
-            if segDist > 200.0 { continue } // ignore GPS teleport gaps
+            if !segDist.isFinite || segDist > 200.0 { continue } // ignore GPS teleport gaps
 
+            let prevAccum = accumDist
             accumDist += segDist
             if let hr = p1.hr, hr > 30 {
                 splitHRSum += Double(hr)
                 splitHRCount += 1
             }
 
-            let dAlt = p1.alt - lastAltRef
-            if dAlt >= 2.0 {
-                splitGain += dAlt
-                lastAltRef = p1.alt
-            } else if dAlt <= -2.0 {
-                splitLoss += abs(dAlt)
-                lastAltRef = p1.alt
+            if p1.alt.isFinite {
+                if let ref = lastAltRef {
+                    let dAlt = p1.alt - ref
+                    if dAlt >= 2.0 {
+                        splitGain += dAlt
+                        lastAltRef = p1.alt
+                    } else if dAlt <= -2.0 {
+                        splitLoss += abs(dAlt)
+                        lastAltRef = p1.alt
+                    }
+                } else {
+                    lastAltRef = p1.alt
+                }
             }
 
-            if accumDist >= 1000.0 {
-                let dur = max(1.0, p1.t - splitStartTime)
-                let pace = dur / (accumDist / 1000.0)
-                let netGrade = (splitGain - splitLoss) / max(100.0, accumDist)
+            // Linearly interpolate exact 1000 m crossing time and carry over any overshoot
+            while accumDist >= 1000.0 {
+                let needed = max(0.0, 1000.0 - prevAccum)
+                let frac = segDist > 1e-6 ? min(1.0, max(0.0, needed / segDist)) : 1.0
+                let crossTime = p0.t + frac * (p1.t - p0.t)
+                let dur = max(1.0, crossTime - splitStartTime)
+                let pace = dur // exactly 1.0 km
+                let netGrade = (splitGain - splitLoss) / 1000.0
                 let gap = gradeAdjustedPace(paceSecondsPerKm: pace, grade: netGrade)
                 let avgHR = splitHRCount > 0 ? (splitHRSum / Double(splitHRCount)) : nil
 
@@ -206,8 +219,8 @@ public enum WorkoutAnalytics {
                 ))
 
                 kmIndex += 1
-                accumDist = 0.0
-                splitStartTime = p1.t
+                accumDist -= 1000.0
+                splitStartTime = crossTime
                 splitHRSum = 0.0
                 splitHRCount = 0
                 splitGain = 0.0
@@ -382,6 +395,8 @@ public enum WorkoutAnalytics {
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&apos;")
 
         var xml = """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -398,15 +413,16 @@ public enum WorkoutAnalytics {
             <trkseg>
         """
 
-        for pt in points {
+        for pt in points where pt.lat.isFinite && pt.lon.isFinite && pt.t.isFinite {
             let tStr = iso.string(from: Date(timeIntervalSince1970: pt.t))
+            let safeAlt = pt.alt.isFinite ? pt.alt : 0.0
             xml += String(format: "\n      <trkpt lat=\"%.7f\" lon=\"%.7f\">\n", pt.lat, pt.lon)
-            xml += String(format: "        <ele>%.1f</ele>\n", pt.alt)
+            xml += String(format: "        <ele>%.1f</ele>\n", safeAlt)
             xml += "        <time>\(tStr)</time>\n"
-            if pt.hr != nil || pt.cadence != nil {
+            if pt.hr != nil || (pt.cadence?.isFinite == true) {
                 xml += "        <extensions><gpxtpx:TrackPointExtension>"
                 if let hr = pt.hr { xml += "<gpxtpx:hr>\(hr)</gpxtpx:hr>" }
-                if let cad = pt.cadence { xml += "<gpxtpx:cad>\(Int((cad / 2.0).rounded()))</gpxtpx:cad>" }
+                if let cad = pt.cadence, cad.isFinite { xml += "<gpxtpx:cad>\(Int((cad / 2.0).rounded()))</gpxtpx:cad>" }
                 xml += "</gpxtpx:TrackPointExtension></extensions>\n"
             }
             xml += "      </trkpt>"
@@ -425,19 +441,31 @@ public enum WorkoutAnalytics {
 
     public static func parseGPXRoute(from data: Data) -> [RoutePoint] {
         guard let text = String(data: data, encoding: .utf8) else { return [] }
-        // Fast, zero-dependency extraction of lat="..." lon="..." from <trkpt> or <rtept>
-        let pattern = #"(?:trkpt|rtept)[^>]*lat=\"([+-]?\d+(?:\.\d+)?)\"[^>]*lon=\"([+-]?\d+(?:\.\d+)?)\""#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        // Attribute-order-independent and quote-style-independent (<trkpt> / <rtept>) extraction
+        let tagPattern = #"<(?:trkpt|rtept)\b([^>]*)>"#
+        let latPattern = #"\blat\s*=\s*["']([+-]?\d+(?:\.\d+)?)["']"#
+        let lonPattern = #"\blon\s*=\s*["']([+-]?\d+(?:\.\d+)?)["']"#
+        guard let tagRegex = try? NSRegularExpression(pattern: tagPattern, options: [.caseInsensitive]),
+              let latRegex = try? NSRegularExpression(pattern: latPattern, options: [.caseInsensitive]),
+              let lonRegex = try? NSRegularExpression(pattern: lonPattern, options: [.caseInsensitive]) else {
+            return []
+        }
         let ns = text as NSString
-        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        let matches = tagRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
         var pts: [RoutePoint] = []
         pts.reserveCapacity(matches.count)
-        for (idx, m) in matches.enumerated() where m.numberOfRanges >= 3 {
-            let latStr = ns.substring(with: m.range(at: 1))
-            let lonStr = ns.substring(with: m.range(at: 2))
-            if let lat = Double(latStr), let lon = Double(lonStr) {
-                pts.append(RoutePoint(t: Double(idx), lat: lat, lon: lon, alt: 0, speed: 0))
+        for m in matches where m.numberOfRanges >= 2 {
+            let attrs = ns.substring(with: m.range(at: 1))
+            let attrsNS = attrs as NSString
+            let attrsRange = NSRange(location: 0, length: attrsNS.length)
+            guard let latM = latRegex.firstMatch(in: attrs, range: attrsRange),
+                  let lonM = lonRegex.firstMatch(in: attrs, range: attrsRange),
+                  let lat = Double(attrsNS.substring(with: latM.range(at: 1))),
+                  let lon = Double(attrsNS.substring(with: lonM.range(at: 1))),
+                  lat.isFinite, lon.isFinite, abs(lat) <= 90.0, abs(lon) <= 180.0 else {
+                continue
             }
+            pts.append(RoutePoint(t: Double(pts.count), lat: lat, lon: lon, alt: 0, speed: 0))
         }
         return pts
     }
@@ -463,21 +491,26 @@ public enum WorkoutAnalytics {
         lines.append("# H10 Sleep & ECG Aktivitaetsexport")
         lines.append("# Sportart: \(activityType.displayName)")
         lines.append("# Start: \(iso.string(from: startDate))")
-        lines.append(String(format: "# Dauer_s: %.0f | Distanz_km: %.2f | AvgHR: %.0f | MaxHR: %d | AvgRMSSD_ms: %.1f | AvgDFA_Alpha1: %.2f",
-                            durationSeconds,
-                            distanceMeters / 1000.0,
-                            avgHR ?? 0,
-                            maxHR ?? 0,
-                            avgRMSSD ?? 0,
-                            avgDFAAlpha1 ?? 0))
+        let avgHRHeader = avgHR.flatMap { $0.isFinite ? String(format: "%.0f", $0) : nil } ?? "N/A"
+        let maxHRHeader = maxHR.map(String.init) ?? "N/A"
+        let avgRMSSDHeader = avgRMSSD.flatMap { $0.isFinite ? String(format: "%.1f", $0) : nil } ?? "N/A"
+        let avgDFAHeader = avgDFAAlpha1.flatMap { $0.isFinite ? String(format: "%.2f", $0) : nil } ?? "N/A"
+        lines.append(String(format: "# Dauer_s: %.0f | Distanz_km: %.2f | AvgHR: %@ | MaxHR: %@ | AvgRMSSD_ms: %@ | AvgDFA_Alpha1: %@",
+                            durationSeconds.isFinite ? durationSeconds : 0,
+                            distanceMeters.isFinite ? distanceMeters / 1000.0 : 0,
+                            avgHRHeader,
+                            maxHRHeader,
+                            avgRMSSDHeader,
+                            avgDFAHeader))
         lines.append("Timestamp_UTC;Relativ_s;Herzfrequenz_bpm;HRV_RMSSD_ms;DFA_Alpha1;Kadenz_spm;Bounce_cm;Latitude;Longitude;Hoehe_m;Tempo_kmh")
 
         let startTs = startDate.timeIntervalSince1970
-        let sortedRoute = routePoints.sorted { $0.t < $1.t }
+        let sortedSamples = samples.filter { $0.t.isFinite }.sorted { $0.t < $1.t }
+        let sortedRoute = routePoints.filter { $0.t.isFinite }.sorted { $0.t < $1.t }
         var routeIdx = 0
 
-        if !samples.isEmpty {
-            for s in samples {
+        if !sortedSamples.isEmpty {
+            for s in sortedSamples {
                 while routeIdx + 1 < sortedRoute.count && sortedRoute[routeIdx + 1].t <= s.t {
                     routeIdx += 1
                 }

@@ -220,8 +220,13 @@ struct AIAnalysisSheet: View {
     }
 
     private var visibleMessages: [AIChatMessage] {
-        // Hide the synthetic initial system-like user prompt; show initial AI report + all follow-up turns
-        Array(messages.dropFirst())
+        // Hide only the synthetic initial system-like user prompt; show AI report + all follow-ups
+        guard let first = messages.first,
+              first.role == .user,
+              first.text == context.initialPrompt else {
+            return messages
+        }
+        return Array(messages.dropFirst())
     }
 
     private var headerBanner: some View {
@@ -401,9 +406,14 @@ struct AIAnalysisSheet: View {
             )
             selectedModelID = reply.usedModelID
             usedFallbackModel = reply.usedFallback
-            messages.append(AIChatMessage(role: .model, text: reply.text))
+            let parsed = AIMemoryParser.parse(reply: reply.text)
+            let displayText = parsed.cleanedText.isEmpty ? reply.text : parsed.cleanedText
+            for fact in parsed.extractedFacts {
+                AIMemoryStore.shared.add(fact, category: .health)
+            }
+            messages.append(AIChatMessage(role: .model, text: displayText))
             if saveAsPrimary {
-                onSaveAnalysis?(reply.text)
+                onSaveAnalysis?(displayText)
             }
         } catch {
             errorMessage = error.localizedDescription

@@ -427,11 +427,15 @@ final class PolarH10Manager: NSObject {
                 }
             }
 
-            if !self.getECGHasReceivedData(), let err = lastErrorText, !Task.isCancelled, self.getECGStreamingEnabled() {
-                self.callbacks.onECGStatus("EKG-Fehler: \(err)")
-            }
-
-            if !Task.isCancelled && self.getConnected() && self.getECGStreamingEnabled() {
+            if !self.getECGHasReceivedData() {
+                self.bleQueue.async { [weak self] in
+                    self?.ecgTask?.cancel()
+                    self?.ecgTask = nil
+                }
+                if let err = lastErrorText, !Task.isCancelled, self.getECGStreamingEnabled() {
+                    self.callbacks.onECGStatus("EKG-Fehler: \(err)")
+                }
+            } else if !Task.isCancelled && self.getConnected() && self.getECGStreamingEnabled() {
                 await self.startACCStreamSequentially(deviceId: deviceId)
             }
 
@@ -490,22 +494,22 @@ final class PolarH10Manager: NSObject {
 
     private func startACCStreamSequentially(deviceId: String) async {
         for attempt in 1...2 {
-            if Task.isCancelled || !getConnected() { return }
+            if Task.isCancelled || !getConnected() || !getECGStreamingEnabled() { return }
             if attempt > 1 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                if Task.isCancelled || !getConnected() { return }
+                if Task.isCancelled || !getConnected() || !getECGStreamingEnabled() { return }
             }
             do {
                 let available = try await api.requestStreamSettings(deviceId, feature: .acc)
                 let chosen = Self.selectSettings(from: available, preferredRate: 25, preferredRange: 2)
-                if Task.isCancelled || !getConnected() { return }
+                if Task.isCancelled || !getConnected() || !getECGStreamingEnabled() { return }
 
                 accTask?.cancel()
                 accTask = Task { [weak self] in
                     guard let self = self else { return }
                     do {
                         for try await accData in self.api.startAccStreaming(deviceId, settings: chosen) {
-                            if Task.isCancelled { break }
+                            if Task.isCancelled || !self.getECGStreamingEnabled() { break }
                             guard !accData.isEmpty else { continue }
                             if !self.getACCHasReceivedData() {
                                 self.setACCHasReceivedData(true)
@@ -812,9 +816,10 @@ final class PolarH10Manager: NSObject {
 
 extension PolarH10Manager: PolarBleApiObserver {
     func deviceConnecting(_ identifier: PolarDeviceInfo) {
+        let wasKnownDevice = (getCurrentDeviceId() == identifier.deviceId)
         setCurrentDevice(id: identifier.deviceId, name: identifier.name)
         callbacks.onDeviceIdentified(identifier.deviceId, identifier.name)
-        let state: ConnectionState = shouldReconnect() && getConnected() ? .reconnecting : .connecting
+        let state: ConnectionState = (shouldReconnect() && wasKnownDevice) ? .reconnecting : .connecting
         callbacks.onConnectionStateChange(state)
     }
 

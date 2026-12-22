@@ -184,13 +184,17 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
             }
         }
 
-        // 3. Fused Barometer + GPS altitude (computed BEFORE recentSamples so grade uses fused altitudes)
+        // 3. Fused Barometer + GPS altitude (only add baroRel once anchored to avoid double-counting GPS + baro climb)
         let fusedAlt: Double
         if let baroRel = latestBarometerRelAlt {
             if barometerBaseGPSAlt == nil && loc.verticalAccuracy >= 0 && loc.verticalAccuracy <= 25.0 {
                 barometerBaseGPSAlt = loc.altitude - baroRel
             }
-            fusedAlt = (barometerBaseGPSAlt ?? loc.altitude) + baroRel
+            if let base = barometerBaseGPSAlt {
+                fusedAlt = base + baroRel
+            } else {
+                fusedAlt = loc.altitude
+            }
         } else {
             fusedAlt = loc.altitude
         }

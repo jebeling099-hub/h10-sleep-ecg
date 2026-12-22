@@ -118,11 +118,22 @@ struct AICoachHubView: View {
                     if let restored = AICoachChatStore.load(), !restored.messages.isEmpty {
                         selectedTarget = restored.target
                         rebuildContextForCurrentTarget(loadSaved: false)
-                        messages = restored.messages
-                        newlySavedFactsByMessage = restored.savedFacts
+                        // Only restore saved messages if the target session still exists (was not deleted)
+                        if selectedTarget == restored.target {
+                            messages = restored.messages
+                            newlySavedFactsByMessage = restored.savedFacts
+                        } else {
+                            AICoachChatStore.clear()
+                        }
                     } else {
                         rebuildContextForCurrentTarget(loadSaved: true)
                     }
+                }
+            }
+            .onChange(of: AppRouter.shared.showSettings) { _, isShowing in
+                if !isShowing {
+                    hasAPIKey = KeychainHelper.hasGeminiAPIKey
+                    usedModelID = GeminiModelStore.selectedModelID
                 }
             }
             .sheet(isPresented: $showDataPicker) {
@@ -707,6 +718,7 @@ struct AICoachHubView: View {
     }
 
     private func runInitialAnalysis() async {
+        guard !isLoading else { return }
         rebuildContextForCurrentTarget(loadSaved: false)
         guard let ctx = activeContext else { return }
         messages = [AIChatMessage(role: .user, text: ctx.initialPrompt)]
@@ -714,6 +726,7 @@ struct AICoachHubView: View {
     }
 
     private func sendFollowUp(_ text: String) {
+        guard !isLoading else { return }
         if activeContext == nil {
             rebuildContextForCurrentTarget(loadSaved: false)
         }
@@ -723,7 +736,12 @@ struct AICoachHubView: View {
     }
 
     private func retryLastTurn() {
-        Task { await performSend(persistAsRecordAnalysis: messages.count == 1) }
+        guard !isLoading else { return }
+        if messages.isEmpty {
+            Task { await runInitialAnalysis() }
+        } else {
+            Task { await performSend(persistAsRecordAnalysis: messages.count == 1) }
+        }
     }
 
     private func performSend(persistAsRecordAnalysis: Bool) async {
@@ -1243,8 +1261,12 @@ private struct AIMemoryManagerSheet: View {
                             .padding(.vertical, 2)
                         }
                         .onDelete { offsets in
-                            for idx in offsets {
-                                memoryStore.remove(id: memoryStore.items[idx].id)
+                            // Snapshot IDs first so deleting earlier elements never shifts indices
+                            let idsToDelete = offsets.compactMap { idx in
+                                idx < memoryStore.items.count ? memoryStore.items[idx].id : nil
+                            }
+                            for id in idsToDelete {
+                                memoryStore.remove(id: id)
                             }
                         }
                     }
