@@ -171,15 +171,16 @@ final class AppSyncManager {
             let ownFileURL = folderURL.appendingPathComponent(ownFileName)
 
             var writeError: NSError?
+            var innerWriteError: Error?
             let writeCoord = NSFileCoordinator()
             writeCoord.coordinate(writingItemAt: ownFileURL, options: .forReplacing, error: &writeError) { coordURL in
                 do {
                     try exportData.write(to: coordURL, options: .atomic)
                 } catch {
-                    writeError = error as NSError
+                    innerWriteError = error
                 }
             }
-            if let err = writeError {
+            if let err = writeError ?? innerWriteError {
                 throw err
             }
 
