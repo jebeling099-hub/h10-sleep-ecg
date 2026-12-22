@@ -1492,22 +1492,22 @@ final class H10AnalysisTests: XCTestCase {
         }
 
         let res = SleepAnalysisResult(
-            stages: stages,
-            score: 82,
-            scoreComponents: [],
             sleepOnset: onset,
             wakeTime: onset + Double(totalEpochs) * 30.0,
             totalSleepMinutes: 400,
+            sleepEfficiency: 0.95,
+            stages: stages,
+            awakeMinutes: 0,
+            lightMinutes: 220,
             deepMinutes: 90,
             remMinutes: 90,
-            lightMinutes: 220,
-            awakeMinutes: 0,
-            sleepEfficiency: 0.95,
             restingHR: 55,
             avgRMSSD: 45,
             avgRespirationRate: 14,
             vesCount: 0,
-            svesCount: 0
+            svesCount: 0,
+            score: 82,
+            scoreComponents: []
         )
 
         let opt = SleepHammockAnalyzer.analyze(result: res, epochs: epochsOptimal)
