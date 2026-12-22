@@ -217,11 +217,8 @@ struct SleepReportView: View {
                 }
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appHeroCard(gradient: AppTheme.sleepGradient, accent: color)
     }
-
-    // MARK: - Overview Stats
 
     private func overviewStatsCard(result: SleepAnalysisResult, insights: SleepNightInsights) -> some View {
         let latencyText = insights.onsetLatencyMinutes.map { "\(Int($0.rounded())) min" } ?? "–"
@@ -460,8 +457,7 @@ struct SleepReportView: View {
                 }
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     private func recoveryLabel(for value: Int) -> String {
@@ -529,8 +525,7 @@ struct SleepReportView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     // MARK: - Hypnogram
@@ -580,8 +575,7 @@ struct SleepReportView: View {
                 .frame(height: 170)
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     // MARK: - Overnight Curves
@@ -608,8 +602,7 @@ struct SleepReportView: View {
             metricChart(title: "HRV / RMSSD (ms)", unit: "ms", color: .green, points: rmssdPoints)
             metricChart(title: "Atemfrequenz (/min)", unit: "/min", color: .teal, points: respPoints)
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     private func metricChart(title: String, unit: String, color: Color, points: [EpochMetricPoint]) -> some View {
@@ -658,8 +651,7 @@ struct SleepReportView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     private func rhythmCountPill(title: String, count: Int, color: Color) -> some View {
@@ -726,7 +718,6 @@ private struct NightEventsSection: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 }

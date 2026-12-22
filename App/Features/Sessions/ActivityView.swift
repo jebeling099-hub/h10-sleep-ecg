@@ -26,42 +26,18 @@ struct ActivityView: View {
     @State private var openedActivity: ActivitySessionRecord?
 
     var body: some View {
-        List {
-            if engine.hrrCooldownRemainingSec > 0 || engine.hrrCooldownCompleted {
-                Section {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if engine.hrrCooldownRemainingSec > 0 || engine.hrrCooldownCompleted {
                     hrrCooldownCard
                 }
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
-            }
-
-            Section {
                 activityControlCard
+                recordedActivitiesSection
             }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-
-            Section("Aufgezeichnete Aktivitäten") {
-                let completed = activities.filter { $0.id != engine.activeActivity?.id }
-                if completed.isEmpty {
-                    Text("Noch keine abgeschlossenen Aktivitäten vorhanden.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(completed) { activity in
-                        NavigationLink {
-                            ActivityReportView(record: activity)
-                        } label: {
-                            ActivitySessionRow(record: activity)
-                        }
-                    }
-                    .onDelete { offsets in
-                        deleteActivities(completed, at: offsets)
-                    }
-                }
-            }
+            .ipadReadableContainer()
+            .padding()
         }
-        .listStyle(.insetGrouped)
+        .background(Color(.systemGroupedBackground))
         .navigationTitle("Aktivität")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -133,6 +109,65 @@ struct ActivityView: View {
             }
         } message: {
             Text("Gib optional die am Ergometer / Rollentrainer angezeigten Kilometer ein (du kannst sie auch später im Bericht noch ändern).")
+        }
+    }
+
+    // MARK: - Recorded Activities Section
+
+    private var recordedActivitiesSection: some View {
+        let completed = activities.filter { $0.id != engine.activeActivity?.id }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                AppSectionHeader(
+                    title: "Aufgezeichnete Aktivitäten",
+                    icon: "figure.run.circle.fill",
+                    color: .orange,
+                    subtitle: completed.isEmpty ? nil : "\(completed.count) Einheiten gespeichert"
+                )
+                if !completed.isEmpty {
+                    Button {
+                        AppRouter.shared.selectedTab = .trends
+                    } label: {
+                        AppBadgePill(text: "Trends & PBs", icon: "trophy.fill", color: .orange)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if completed.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "figure.run")
+                        .font(.title2)
+                        .foregroundStyle(.orange)
+                    Text("Noch keine abgeschlossenen Aktivitäten vorhanden.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 22)
+                .appCard()
+            } else {
+                LazyVStack(spacing: 12) {
+                    ForEach(completed) { activity in
+                        NavigationLink {
+                            ActivityReportView(record: activity)
+                        } label: {
+                            ActivitySessionRow(record: activity)
+                                .appCard(padding: 14)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                modelContext.delete(activity)
+                                try? modelContext.save()
+                            } label: {
+                                Label("Aktivität löschen", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -692,7 +727,10 @@ private struct ActivitySessionRow: View {
                         .foregroundStyle(.secondary)
                 }
             }
+
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
         }
-        .padding(.vertical, 4)
     }
 }

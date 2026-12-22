@@ -20,6 +20,7 @@ struct EventDetailView: View {
                 explanationCard
                 disclaimerFooter
             }
+            .ipadReadableContainer()
             .padding()
         }
         .background(Color(.systemGroupedBackground))
@@ -99,8 +100,7 @@ struct EventDetailView: View {
                 .font(.subheadline)
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     private var snippetCard: some View {
@@ -138,8 +138,7 @@ struct EventDetailView: View {
                     .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     @ViewBuilder

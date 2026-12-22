@@ -191,8 +191,7 @@ struct ActivityReportView: View {
             }
             Spacer()
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appHeroCard(gradient: AppTheme.activityGradient, accent: .orange)
     }
 
     // MARK: - Live 2-Minute HRR Cooldown Card
@@ -317,8 +316,7 @@ struct ActivityReportView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     // MARK: - Strava & GPX Export Card
@@ -374,8 +372,7 @@ struct ActivityReportView: View {
                     .foregroundStyle(stravaStatusIsError ? .red : .green)
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     // MARK: - Indoor Distance Editor & CSV Export Card
@@ -420,8 +417,7 @@ struct ActivityReportView: View {
                 .tint(.teal)
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     // MARK: - Stats Grid
@@ -566,8 +562,7 @@ struct ActivityReportView: View {
                 .frame(height: 160)
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     // MARK: - HRV (RMSSD) & DFA-alpha1 Curves
@@ -713,8 +708,7 @@ struct ActivityReportView: View {
                 .frame(height: 100)
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     // MARK: - Splits, Best Efforts & Laps
@@ -807,8 +801,15 @@ struct ActivityReportView: View {
         let total = max(1.0, HeartRateZone.allCases.reduce(0.0) { $0 + record.seconds(in: $1) })
 
         return VStack(alignment: .leading, spacing: 12) {
-            Text("Herzfrequenzzonen")
-                .font(.headline)
+            HStack {
+                Text("Herzfrequenzzonen")
+                    .font(.headline)
+                Spacer()
+                AppBadgePill(
+                    text: "\(Int(engine.estimatedMaxHR.rounded())) bpm · \(engine.useKarvonenZones ? "Karvonen" : "%Max")",
+                    color: .orange
+                )
+            }
 
             VStack(spacing: 10) {
                 ForEach(HeartRateZone.allCases) { zone in
@@ -830,8 +831,7 @@ struct ActivityReportView: View {
                 }
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     private var rpeAndShoeCard: some View {
@@ -877,8 +877,7 @@ struct ActivityReportView: View {
                 }
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     private var rhythmCard: some View {
@@ -913,8 +912,7 @@ struct ActivityReportView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     // MARK: - Helpers
@@ -1039,7 +1037,6 @@ private struct ActivityEventsSection: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 }

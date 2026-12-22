@@ -52,40 +52,16 @@ struct SleepView: View {
     }
 
     var body: some View {
-        List {
-            Section {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
                 ReadinessCardView()
-            }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-
-            Section {
                 nightControlCard
+                recordedNightsSection
             }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-
-            Section("Aufgezeichnete Nächte") {
-                let completedSessions = sessions.filter { $0.id != engine.activeSession?.id }
-                if completedSessions.isEmpty {
-                    Text("Noch keine abgeschlossenen Nächte vorhanden.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(completedSessions) { session in
-                        NavigationLink {
-                            SleepReportView(record: session)
-                        } label: {
-                            SleepSessionRow(record: session)
-                        }
-                    }
-                    .onDelete { offsets in
-                        deleteSessions(completedSessions, at: offsets)
-                    }
-                }
-            }
+            .ipadReadableContainer()
+            .padding()
         }
-        .listStyle(.insetGrouped)
+        .background(Color(.systemGroupedBackground))
         .navigationTitle("Schlaf")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -103,6 +79,63 @@ struct SleepView: View {
         }
         .onAppear {
             currentOutputVolume = AVAudioSession.sharedInstance().outputVolume
+        }
+    }
+
+    private var recordedNightsSection: some View {
+        let completedSessions = sessions.filter { $0.id != engine.activeSession?.id }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                AppSectionHeader(
+                    title: "Aufgezeichnete Nächte",
+                    icon: "moon.zzz.fill",
+                    color: .indigo,
+                    subtitle: completedSessions.isEmpty ? nil : "\(completedSessions.count) Nächte gespeichert"
+                )
+                if !completedSessions.isEmpty {
+                    Button {
+                        AppRouter.shared.selectedTab = .trends
+                    } label: {
+                        AppBadgePill(text: "Trends", icon: "chart.xyaxis.line", color: .teal)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if completedSessions.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "moon.stars")
+                        .font(.title2)
+                        .foregroundStyle(.indigo)
+                    Text("Noch keine abgeschlossenen Nächte vorhanden.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 22)
+                .appCard()
+            } else {
+                LazyVStack(spacing: 12) {
+                    ForEach(completedSessions) { session in
+                        NavigationLink {
+                            SleepReportView(record: session)
+                        } label: {
+                            SleepSessionRow(record: session)
+                                .appCard(padding: 14)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                modelContext.delete(session)
+                                try? modelContext.save()
+                            } label: {
+                                Label("Nacht löschen", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -534,8 +567,11 @@ private struct SleepSessionRow: View {
             }
 
             Spacer()
+
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
         }
-        .padding(.vertical, 4)
     }
 
     private var scoreBadge: some View {
