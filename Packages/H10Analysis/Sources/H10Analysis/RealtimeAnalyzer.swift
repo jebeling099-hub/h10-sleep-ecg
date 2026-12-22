@@ -325,16 +325,24 @@ public final class RealtimeAnalyzer {
         let expectedSamples = max(5, Int(floor((innerEnd - innerStart) * config.ecgSampleRate * 0.50)))
         guard gapSamples.count >= expectedSamples else { return false }
 
-        // Linear endpoint detrending so slow breathing baseline wander does not mask a true cardiac pause
-        let firstS = gapSamples[0]
-        let lastS = gapSamples[gapSamples.count - 1]
-        let dtSpan = max(1e-6, lastS.t - firstS.t)
+        // Robust piecewise-median linear detrending (immune to T-wave tail near innerStart and P-wave near innerEnd)
+        // so slow breathing baseline wander never masks a true cardiac pause while still catching missed R-peaks.
+        let quarter = max(1, gapSamples.count / 4)
+        let leftSlice = gapSamples.prefix(quarter)
+        let rightSlice = gapSamples.suffix(quarter)
+        let leftSorted = leftSlice.map(\.uV).sorted()
+        let rightSorted = rightSlice.map(\.uV).sorted()
+        let leftBase = leftSorted[leftSorted.count / 2]
+        let rightBase = rightSorted[rightSorted.count / 2]
+        let leftT = leftSlice[leftSlice.index(leftSlice.startIndex, offsetBy: leftSlice.count / 2)].t
+        let rightT = rightSlice[rightSlice.index(rightSlice.startIndex, offsetBy: rightSlice.count / 2)].t
+        let dtSpan = max(1e-6, rightT - leftT)
         let medAmp = medianNormalAmplitude() ?? 500.0
         let missedBeatThreshold = 0.35 * medAmp
 
         for item in gapSamples {
-            let frac = (item.t - firstS.t) / dtSpan
-            let trend = firstS.uV + frac * (lastS.uV - firstS.uV)
+            let frac = min(1.0, max(0.0, (item.t - leftT) / dtSpan))
+            let trend = leftBase + frac * (rightBase - leftBase)
             if abs(item.uV - trend) > missedBeatThreshold {
                 return false // likely a missed R-peak, not a true pause
             }

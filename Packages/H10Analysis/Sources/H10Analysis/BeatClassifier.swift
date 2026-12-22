@@ -405,16 +405,23 @@ struct BeatClassifier {
 
     private func estimateQRSWidthMs(_ alignedWave: [Double]) -> Double {
         guard alignedWave.count >= 5 else { return 80.0 }
-        // Remove local outer-edge isoelectric baseline offset before measuring 20% peak width
-        let edgeCount = max(1, alignedWave.count / 10)
+        let center = alignedWave.count / 2
+        let centerVal = alignedWave[center]
+        let rawPeakAbs = abs(centerVal)
+        guard rawPeakAbs > 1e-6 else { return 80.0 }
+
+        // Remove small local outer-edge DC offset ONLY when edges are quiet (< 8% of peak),
+        // so genuinely wide VES complexes that still have energy at ±80 ms are never artificially narrowed.
+        let edgeCount = max(1, alignedWave.count / 12)
         var edgeSum = 0.0
         for i in 0..<edgeCount {
             edgeSum += alignedWave[i] + alignedWave[alignedWave.count - 1 - i]
         }
-        let baseline = edgeSum / Double(edgeCount * 2)
+        let rawEdge = edgeSum / Double(edgeCount * 2)
+        let samePolarityAsPeak = (rawEdge * centerVal) > 0
+        let baseline: Double = (samePolarityAsPeak && abs(rawEdge) > 0.08 * rawPeakAbs) ? 0.0 : rawEdge
 
-        let center = alignedWave.count / 2
-        let peakAbs = abs(alignedWave[center] - baseline)
+        let peakAbs = abs(centerVal - baseline)
         guard peakAbs > 1e-6 else { return 80.0 }
         let threshold = 0.20 * peakAbs
 
