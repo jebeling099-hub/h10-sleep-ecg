@@ -410,16 +410,26 @@ struct BeatClassifier {
         let rawPeakAbs = abs(centerVal)
         guard rawPeakAbs > 1e-6 else { return 80.0 }
 
-        // Remove small local outer-edge DC offset ONLY when edges are quiet (< 8% of peak),
-        // so genuinely wide VES complexes that still have energy at ±80 ms are never artificially narrowed.
-        let edgeCount = max(1, alignedWave.count / 12)
-        var edgeSum = 0.0
+        // Remove a local DC offset ONLY when both ±80 ms outer edges are genuinely flat and
+        // symmetric (true isoelectric baseline), never when wide VES flanks or discordant
+        // ST/T waves are still sloping at the window boundaries.
+        let n = alignedWave.count
+        let edgeCount = max(1, n / 12)
+        var leftSum = 0.0
+        var rightSum = 0.0
         for i in 0..<edgeCount {
-            edgeSum += alignedWave[i] + alignedWave[alignedWave.count - 1 - i]
+            leftSum += alignedWave[i]
+            rightSum += alignedWave[n - 1 - i]
         }
-        let rawEdge = edgeSum / Double(edgeCount * 2)
-        let samePolarityAsPeak = (rawEdge * centerVal) > 0
-        let baseline: Double = (samePolarityAsPeak && abs(rawEdge) > 0.08 * rawPeakAbs) ? 0.0 : rawEdge
+        let leftMean = leftSum / Double(edgeCount)
+        let rightMean = rightSum / Double(edgeCount)
+        let rawEdge = 0.5 * (leftMean + rightMean)
+        let leftSlope = abs(alignedWave[edgeCount] - alignedWave[0])
+        let rightSlope = abs(alignedWave[n - 1 - edgeCount] - alignedWave[n - 1])
+        let isFlatIsoelectricEdges = (leftSlope + rightSlope) < 0.04 * rawPeakAbs
+            && abs(leftMean - rightMean) < 0.04 * rawPeakAbs
+            && abs(rawEdge) <= 0.25 * rawPeakAbs
+        let baseline: Double = isFlatIsoelectricEdges ? rawEdge : 0.0
 
         let peakAbs = abs(centerVal - baseline)
         guard peakAbs > 1e-6 else { return 80.0 }
