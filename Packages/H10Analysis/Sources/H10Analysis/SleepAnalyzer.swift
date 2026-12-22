@@ -194,9 +194,9 @@ public enum SleepAnalyzer {
             // REM increases across the night (after 45 min) and in later cycles.
             let deepCircadianBias: Double
             if progress < 0.38 {
-                deepCircadianBias = 1.1
+                deepCircadianBias = 0.9
             } else if progress < 0.60 {
-                deepCircadianBias = -0.3
+                deepCircadianBias = -0.5
             } else {
                 deepCircadianBias = -3.0
             }
@@ -227,17 +227,17 @@ public enum SleepAnalyzer {
             // in the first half without letting morning REM/light sleep leak into deep sleep)
             var deepScore = deepCircadianBias
             if veryStill {
-                deepScore += 0.9
+                deepScore += 0.7
             } else if still {
                 deepScore += 0.0
             } else {
-                deepScore -= 2.5
+                deepScore -= 2.6
             }
             if let hr = ep.meanHR, let rest = restingHR, let med = medianHR {
                 if progress < 0.38 {
                     let refMed = localSleepHR.median ?? med
-                    if hr <= rest + 3.0 { deepScore += 1.7 }
-                    else if hr <= refMed - 1.0 { deepScore += 1.0 }
+                    if hr <= rest + 2.8 { deepScore += 1.6 }
+                    else if hr <= refMed - 1.2 { deepScore += 0.95 }
                     else if hr >= refMed + 0.5 && !neutralizeHRPenalty { deepScore -= 0.7 }
                 } else {
                     if hr <= rest + 2.5 { deepScore += 1.6 }
@@ -295,7 +295,7 @@ public enum SleepAnalyzer {
         let trans: [[Double]] = [
             // to: awake, light, deep,  rem
             [ 0.0,  -1.8, -6.0, -6.0], // from awake
-            [-2.2,   0.0, -1.5, -2.0], // from light
+            [-2.2,   0.0, -1.8, -2.1], // from light
             [-5.0,  -1.8,  0.0, -7.5], // from deep
             [-4.5,  -1.8, -7.5,  0.0]  // from rem
         ]
