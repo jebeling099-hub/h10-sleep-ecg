@@ -250,17 +250,17 @@ public enum SleepAnalyzer {
                 else if hStd > 2.8 { deepScore -= 1.5 }
             }
             if let r = cleanRMSSDPerEpoch[i], let medR = medianRMSSD {
-                let rStable = (rmssdStd ?? 0) < max(7.5, medR * 0.32)
-                if r >= medR * 1.08 && rStable { deepScore += (progress < 0.38 ? 1.4 : 1.3) }
-                else if r >= medR * 0.92 && rStable { deepScore += 0.6 }
-                else if !rStable { deepScore -= 0.9 }
+                let rStable = (rmssdStd ?? 0) < max(6.5, medR * 0.28)
+                if r >= medR * 1.10 && rStable { deepScore += (progress < 0.38 ? 1.4 : 1.3) }
+                else if r >= medR * (progress < 0.38 ? 0.92 : 0.98) && rStable { deepScore += 0.5 }
+                else if !rStable { deepScore -= (progress < 0.38 ? 1.0 : 1.4) }
             }
             if let rStd = respStd {
-                if rStd < 1.1 { deepScore += (progress < 0.38 ? 0.7 : 0.6) }
-                else if rStd > 1.8 { deepScore -= 1.0 }
+                if rStd < 1.0 { deepScore += (progress < 0.38 ? 0.7 : 0.6) }
+                else if rStd > 1.6 { deepScore -= 1.2 }
             }
             if ep.source == .backupRR {
-                deepScore -= 0.4
+                deepScore -= 0.5
             }
 
             // REM evidence
