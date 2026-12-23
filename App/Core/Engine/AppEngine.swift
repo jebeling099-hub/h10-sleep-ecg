@@ -48,7 +48,24 @@ final class AppEngine {
     private(set) var smartAlarmSnoozeUntil: Date?
     private(set) var smartAlarmTriggerReason: SmartAlarmTriggerReason?
     private(set) var smartAlarmFadeProgress: Double = 0.0
+    private(set) var smartAlarmSoundActive: Bool = false
     private(set) var isSmartAlarmDemoActive: Bool = false
+    private(set) var autoDisconnectNotice: String?
+
+    var autoDisconnectOffStrap: Bool {
+        didSet {
+            guard autoDisconnectOffStrap != oldValue else { return }
+            userDefaults.set(autoDisconnectOffStrap, forKey: DefaultsKey.autoDisconnectOffStrap)
+        }
+    }
+
+    var voiceCoachConfig: VoiceCoachConfig {
+        didSet {
+            guard voiceCoachConfig != oldValue else { return }
+            persistVoiceCoachConfig(voiceCoachConfig)
+            activityVoiceCoachEnabled = voiceCoachConfig.isEnabled
+        }
+    }
 
     var smartAlarmConfig: SmartAlarmConfig {
         didSet {
@@ -235,6 +252,8 @@ final class AppEngine {
         static let smartAlarmConfig = "h10.smartAlarmConfig"
         static let smartAlarmTargetTimestamp = "h10.smartAlarmTargetTimestamp"
         static let smartAlarmSnoozeUntilTimestamp = "h10.smartAlarmSnoozeUntilTimestamp"
+        static let autoDisconnectOffStrap = "h10.autoDisconnectOffStrap"
+        static let voiceCoachConfig = "h10.voiceCoachConfig"
     }
 
     @ObservationIgnored private let userDefaults: UserDefaults = .standard
@@ -284,11 +303,20 @@ final class AppEngine {
     @ObservationIgnored private var lastLapHRCount: Int = 0
     @ObservationIgnored private var activeIntervalPlan: WorkoutIntervalPlan?
     @ObservationIgnored private var lastAnnouncedIntervalStage: String = ""
+    @ObservationIgnored private var nextTimeAnnouncementSec: Double = 0
+    @ObservationIgnored private var nextDistanceAnnouncementMeters: Double = 0
+    @ObservationIgnored private var lastDFAThresholdAnnouncedAt: Date = .distantPast
     @ObservationIgnored private var activityHRSamples: [ActivityHRSample] = []
     @ObservationIgnored private var lastActivitySampleDate: Date = .distantPast
     @ObservationIgnored private var lastActivityPersistDate: Date = .distantPast
     @ObservationIgnored private let maxActivityHRSamples: Int = 7200
     @ObservationIgnored private var preActivityECGEnabled: Bool? = nil
+
+    // Strap-detach auto-disconnect watchdog (MainActor-only)
+    @ObservationIgnored private var strapWatchdogTimer: Timer?
+    @ObservationIgnored private var connectedAtDate: Date?
+    @ObservationIgnored private var lastValidStrapContactDate: Date?
+    @ObservationIgnored private var strapDetachedSince: Date?
 
     // CR2025 Coulomb-interpolated battery & power model (MainActor-only)
     @ObservationIgnored private var lastRawBatteryLevel: Int?
@@ -320,6 +348,10 @@ final class AppEngine {
         let loadedConfig = Self.loadConfig(from: .standard)
         self.config = loadedConfig
         self.smartAlarmConfig = Self.loadSmartAlarmConfig(from: .standard)
+        self.voiceCoachConfig = Self.loadVoiceCoachConfig(from: .standard)
+        self.autoDisconnectOffStrap = UserDefaults.standard.object(forKey: DefaultsKey.autoDisconnectOffStrap) == nil
+            ? true
+            : UserDefaults.standard.bool(forKey: DefaultsKey.autoDisconnectOffStrap)
         self.alertsEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.alertsEnabled)
         let initialECGEnabled: Bool = UserDefaults.standard.object(forKey: DefaultsKey.ecgStreamEnabled) == nil
             ? true
@@ -369,8 +401,11 @@ final class AppEngine {
             onACC: { samples in
                 analysisPipeline.enqueueACC(samples)
             },
-            onHR: { hr, rrIntervals, contact in
+            onHR: { [weak self] hr, rrIntervals, contact in
                 analysisPipeline.enqueueHR(hr: hr, rrIntervals: rrIntervals, contact: contact)
+                Task { @MainActor [weak self] in
+                    self?.noteHeartRateContact(hr: hr, contact: contact)
+                }
             },
             onECGStatus: { [weak self] message in
                 Task { @MainActor [weak self] in
@@ -614,24 +649,52 @@ final class AppEngine {
         }
     }
 
-    /// Runs a fast 8-second demo of sunrise brightness + synthesized fade-in alarm inside Nightstand mode
-    /// without affecting any real sleep session.
+    /// Runs a fast 12-second demo of sunrise brightness (screen + Hue/Innr lamp) + synthesized fade-in alarm
+    /// inside Nightstand mode without affecting any real sleep session.
     func startSmartAlarmDemo() {
         guard activeSession == nil else { return }
         stopSmartAlarmDemo()
         isSmartAlarmDemoActive = true
         isSmartAlarmRinging = true
+        smartAlarmSoundActive = false
         smartAlarmTriggerReason = .lightSleepTransition
         smartAlarmFadeProgress = 0.02
         alarmRingStartedAt = Date()
-        alarmAudio.startAlarm(sound: smartAlarmConfig.sound, fadeInSeconds: 8)
+        SmartLightController.shared.resetRampTracking()
+        if smartAlarmConfig.sunriseEnabled {
+            SmartLightController.shared.applySunriseProgress(0.02, force: true)
+        }
+
+        let soundDelayFrac = smartAlarmConfig.sunriseEnabled
+            ? min(0.60, Double(smartAlarmConfig.soundDelayPercent) / 100.0)
+            : 0.0
+        if soundDelayFrac <= 0.01 {
+            smartAlarmSoundActive = true
+            alarmAudio.startAlarm(
+                sound: smartAlarmConfig.sound,
+                fadeInSeconds: 8,
+                maxVolume: smartAlarmConfig.maxAlarmVolume
+            )
+        }
 
         alarmTimer?.invalidate()
         alarmTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self, self.isSmartAlarmDemoActive else { return }
                 let elapsed = Date().timeIntervalSince(self.alarmRingStartedAt ?? Date())
-                self.smartAlarmFadeProgress = min(1.0, max(0.02, elapsed / 8.0))
+                let p = min(1.0, max(0.02, elapsed / 12.0))
+                self.smartAlarmFadeProgress = p
+                if self.smartAlarmConfig.sunriseEnabled {
+                    SmartLightController.shared.applySunriseProgress(p)
+                }
+                if !self.smartAlarmSoundActive && p >= soundDelayFrac {
+                    self.smartAlarmSoundActive = true
+                    self.alarmAudio.startAlarm(
+                        sound: self.smartAlarmConfig.sound,
+                        fadeInSeconds: 6,
+                        maxVolume: self.smartAlarmConfig.maxAlarmVolume
+                    )
+                }
             }
         }
     }
@@ -641,8 +704,10 @@ final class AppEngine {
         alarmTimer?.invalidate()
         alarmTimer = nil
         alarmAudio.stop()
+        SmartLightController.shared.handleAlarmDismiss()
         isSmartAlarmDemoActive = false
         isSmartAlarmRinging = false
+        smartAlarmSoundActive = false
         smartAlarmTriggerReason = nil
         smartAlarmFadeProgress = 0.0
         alarmRingStartedAt = nil
@@ -656,6 +721,7 @@ final class AppEngine {
         let until = now.addingTimeInterval(duration)
 
         isSmartAlarmRinging = false
+        smartAlarmSoundActive = false
         isSmartAlarmSnoozing = true
         alarmSnoozeStartedAt = now
         smartAlarmSnoozeUntil = until
@@ -668,8 +734,12 @@ final class AppEngine {
     }
 
     func resumeSmartAlarmAudioIfNeededOnForeground() {
-        guard isSmartAlarmRinging, !isSmartAlarmDemoActive, !alarmAudio.isPlaying else { return }
-        if alarmAudio.startAlarm(sound: smartAlarmConfig.sound, fadeInSeconds: smartAlarmConfig.fadeInSeconds) {
+        guard isSmartAlarmRinging, !isSmartAlarmDemoActive, smartAlarmSoundActive, !alarmAudio.isPlaying else { return }
+        if alarmAudio.startAlarm(
+            sound: smartAlarmConfig.sound,
+            fadeInSeconds: smartAlarmConfig.fadeInSeconds,
+            maxVolume: smartAlarmConfig.maxAlarmVolume
+        ) {
             alarmScheduler.cancelBackupAlarms()
         }
     }
@@ -695,6 +765,7 @@ final class AppEngine {
         smartAlarmTargetDate = target
         isSmartAlarmArmed = true
         isSmartAlarmRinging = false
+        smartAlarmSoundActive = false
         isSmartAlarmSnoozing = false
         smartAlarmSnoozeUntil = nil
         smartAlarmTriggerReason = nil
@@ -722,6 +793,7 @@ final class AppEngine {
         alarmScheduler.cancelBackupAlarms()
         isSmartAlarmArmed = false
         isSmartAlarmRinging = false
+        smartAlarmSoundActive = false
         isSmartAlarmSnoozing = false
         smartAlarmSnoozeUntil = nil
         smartAlarmTargetDate = nil
@@ -741,11 +813,30 @@ final class AppEngine {
         lastSmartAlarmTickDate = now
 
         if isSmartAlarmRinging {
-            let fadeSec = Double(max(5, smartAlarmConfig.fadeInSeconds))
+            let lightDuration = Double(max(1, smartAlarmConfig.lightRampMinutes) * 60)
             let elapsed = now.timeIntervalSince(alarmRingStartedAt ?? now)
-            smartAlarmFadeProgress = min(1.0, max(0.05, elapsed / fadeSec))
+            smartAlarmFadeProgress = min(1.0, max(0.02, elapsed / lightDuration))
             if smartAlarmConfig.sunriseEnabled {
                 SmartLightController.shared.applySunriseProgress(smartAlarmFadeProgress)
+            }
+            let soundThreshold = smartAlarmConfig.sunriseEnabled
+                ? min(1.0, max(0.0, Double(smartAlarmConfig.soundDelayPercent) / 100.0))
+                : 0.0
+            if !smartAlarmSoundActive && smartAlarmFadeProgress >= soundThreshold {
+                smartAlarmSoundActive = true
+                let audioStarted = alarmAudio.startAlarm(
+                    sound: smartAlarmConfig.sound,
+                    fadeInSeconds: smartAlarmConfig.fadeInSeconds,
+                    maxVolume: smartAlarmConfig.maxAlarmVolume
+                )
+                if audioStarted {
+                    alarmScheduler.cancelBackupAlarms()
+                } else {
+                    alarmScheduler.scheduleBackupAlarms(for: now.addingTimeInterval(30.0))
+                    if let reason = smartAlarmTriggerReason {
+                        alarmScheduler.fireImmediateWakeNotification(reason: reason)
+                    }
+                }
             }
             return
         }
@@ -800,34 +891,90 @@ final class AppEngine {
     private func triggerSmartAlarm(reason: SmartAlarmTriggerReason) {
         let now = Date()
         isSmartAlarmRinging = true
+        smartAlarmSoundActive = false
         isSmartAlarmSnoozing = false
         smartAlarmSnoozeUntil = nil
         alarmSnoozeStartedAt = nil
         alarmRingStartedAt = now
         smartAlarmTriggerReason = reason
-        smartAlarmFadeProgress = max(smartAlarmFadeProgress, 0.08)
+        smartAlarmFadeProgress = max(smartAlarmFadeProgress, 0.02)
         if smartAlarmConfig.sunriseEnabled {
             SmartLightController.shared.applySunriseProgress(smartAlarmFadeProgress, force: true)
         }
 
         userDefaults.removeObject(forKey: DefaultsKey.smartAlarmSnoozeUntilTimestamp)
 
-        // Only cancel staggered backup notifications if live audio actually started playing
-        let audioStarted = alarmAudio.startAlarm(sound: smartAlarmConfig.sound, fadeInSeconds: smartAlarmConfig.fadeInSeconds)
-        if audioStarted {
-            alarmScheduler.cancelBackupAlarms()
+        let soundThreshold = smartAlarmConfig.sunriseEnabled
+            ? min(1.0, max(0.0, Double(smartAlarmConfig.soundDelayPercent) / 100.0))
+            : 0.0
+        if smartAlarmFadeProgress >= soundThreshold {
+            smartAlarmSoundActive = true
+            let audioStarted = alarmAudio.startAlarm(
+                sound: smartAlarmConfig.sound,
+                fadeInSeconds: smartAlarmConfig.fadeInSeconds,
+                maxVolume: smartAlarmConfig.maxAlarmVolume
+            )
+            if audioStarted {
+                alarmScheduler.cancelBackupAlarms()
+            } else {
+                alarmScheduler.scheduleBackupAlarms(for: now.addingTimeInterval(60.0))
+            }
+            if !audioStarted || UIApplication.shared.applicationState != .active {
+                alarmScheduler.fireImmediateWakeNotification(reason: reason)
+            }
         } else {
-            alarmScheduler.scheduleBackupAlarms(for: now.addingTimeInterval(60.0))
-        }
-        if !audioStarted || UIApplication.shared.applicationState != .active {
-            alarmScheduler.fireImmediateWakeNotification(reason: reason)
+            // Keep backup notification armed while silent sunrise light lead runs
+            let lightDuration = Double(max(1, smartAlarmConfig.lightRampMinutes) * 60)
+            let soundEta = lightDuration * max(0.1, soundThreshold - smartAlarmFadeProgress) + 60.0
+            alarmScheduler.scheduleBackupAlarms(for: now.addingTimeInterval(soundEta))
         }
 
         if let session = activeSession, session.smartAlarmTriggeredAt == nil {
             session.smartAlarmTriggeredAt = now
             session.smartAlarmReasonRaw = reason.rawValue
             session.smartAlarmTargetTime = smartAlarmTargetDate
+            session.smartAlarmDetailText = buildSmartAlarmDetailText(reason: reason)
             try? modelContainer.mainContext.save()
+        }
+    }
+
+    private func buildSmartAlarmDetailText(reason: SmartAlarmTriggerReason) -> String {
+        let medHR = currentNightMedianHR()
+        let latest = sessionEpochs.last
+        let latestHR = latest?.meanHR ?? heartRate.map { Double($0) }
+        let latestAct = latest?.activity
+
+        switch reason {
+        case .microArousal:
+            var parts: [String] = []
+            if let hr = latestHR, let med = medHR {
+                let delta = Int((hr - med).rounded())
+                parts.append("Puls \(Int(hr.rounded())) bpm (\(delta >= 0 ? "+" : "")\(delta) bpm zum Nacht-Median \(Int(med.rounded())) bpm)")
+            }
+            if let act = latestAct, act >= 15 {
+                parts.append("Bewegung \(Int(act.rounded())) mg")
+            }
+            return parts.isEmpty
+                ? reason.explanation
+                : "Mikro-Arousal im Weckfenster erkannt: \(parts.joined(separator: ", "))."
+
+        case .lightSleepTransition:
+            if let hr = latestHR, let med = medHR {
+                return "Ruhiger Leichtschlaf-Übergang im Weckfenster: Puls \(Int(hr.rounded())) bpm (Median \(Int(med.rounded())) bpm), kein Tiefschlaf mehr."
+            }
+            return reason.explanation
+
+        case .targetTimeFallback:
+            if let target = smartAlarmTargetDate {
+                return "Späteste Zielzeit (\(AppFormatters.time(target)) Uhr) erreicht – Wecker sicherheitshalber gestartet."
+            }
+            return reason.explanation
+
+        case .smartSnoozeRelapse:
+            if let hr = latestHR, let med = medHR {
+                return "Smart-Snooze vorzeitig beendet: Puls auf \(Int(hr.rounded())) bpm unter den Nacht-Median (\(Int(med.rounded())) bpm) abgefallen."
+            }
+            return reason.explanation
         }
     }
 
@@ -855,6 +1002,28 @@ final class AppEngine {
             return .default
         }
         return decoded
+    }
+
+    private func persistVoiceCoachConfig(_ cfg: VoiceCoachConfig) {
+        if let data = try? JSONEncoder().encode(cfg) {
+            userDefaults.set(data, forKey: DefaultsKey.voiceCoachConfig)
+        }
+    }
+
+    private static func loadVoiceCoachConfig(from defaults: UserDefaults) -> VoiceCoachConfig {
+        guard let data = defaults.data(forKey: DefaultsKey.voiceCoachConfig),
+              let decoded = try? JSONDecoder().decode(VoiceCoachConfig.self, from: data) else {
+            return .default
+        }
+        return decoded
+    }
+
+    func previewVoiceCoach() {
+        voiceCoach.preview(config: voiceCoachConfig)
+    }
+
+    func availableVoiceCoachVoices() -> [VoiceOption] {
+        WorkoutVoiceCoach.availableVoices()
     }
 
     // MARK: - Activity Session API
@@ -934,6 +1103,15 @@ final class AppEngine {
         lastLapHRCount = 0
         activeIntervalPlan = intervalPlan
         lastAnnouncedIntervalStage = ""
+        let effectiveVoiceEnabled = voiceCoachEnabled && voiceCoachConfig.isEnabled
+        activityVoiceCoachEnabled = effectiveVoiceEnabled
+        nextTimeAnnouncementSec = voiceCoachConfig.timeIntervalMinutes > 0
+            ? Double(voiceCoachConfig.timeIntervalMinutes * 60)
+            : .infinity
+        nextDistanceAnnouncementMeters = voiceCoachConfig.distanceIntervalMeters > 0
+            ? Double(voiceCoachConfig.distanceIntervalMeters)
+            : .infinity
+        lastDFAThresholdAnnouncedAt = .distantPast
         activityHRSamples = []
         lastActivitySampleDate = .distantPast
         lastActivityPersistDate = now
@@ -945,8 +1123,8 @@ final class AppEngine {
         if gpsEnabled {
             locationManager.start(activityType: type, autoPause: autoPause)
         }
-        if voiceCoachEnabled {
-            voiceCoach.speak("\(type.displayName) gestartet.")
+        if effectiveVoiceEnabled {
+            voiceCoach.speak("\(type.displayName) gestartet.", config: voiceCoachConfig)
         }
 
         activityTimer?.invalidate()
@@ -975,7 +1153,7 @@ final class AppEngine {
         lastLapHRSum = 0
         lastLapHRCount = 0
         if activityVoiceCoachEnabled {
-            voiceCoach.speak("Runde \(lap.index) gespeichert.")
+            voiceCoach.speak("Runde \(lap.index) gespeichert.", config: voiceCoachConfig)
         }
     }
 
@@ -994,11 +1172,13 @@ final class AppEngine {
     func adjustIndoorDistance(deltaKm: Double) {
         guard activeActivity != nil, !activeActivityGPSEnabled else { return }
         activeActivityDistanceMeters = max(0, activeActivityDistanceMeters + deltaKm * 1000.0)
+        checkDistanceAnnouncementIfNeeded()
     }
 
     func setIndoorDistance(km: Double) {
         guard activeActivity != nil, !activeActivityGPSEnabled else { return }
         activeActivityDistanceMeters = max(0, km * 1000.0)
+        checkDistanceAnnouncementIfNeeded()
     }
 
     func stopActivity(startHRRCooldown: Bool = false, finalManualDistanceKm: Double? = nil) -> UUID? {
@@ -1363,21 +1543,8 @@ final class AppEngine {
                 self.activeActivityRoutePoints.append(pt)
             }
 
-            // 1 km voice coach split announcement (uses movingSeconds so traffic-light auto-pause never skews pace)
-            let fullKm = Int(update.totalDistanceMeters / 1000.0)
-            if fullKm > self.lastAnnouncedKm {
-                let kmMovingDur = max(60.0, self.activeActivityMovingSeconds - self.lastKmMovingSeconds)
-                self.lastAnnouncedKm = fullKm
-                self.lastKmMovingSeconds = self.activeActivityMovingSeconds
-                if self.activityVoiceCoachEnabled {
-                    self.voiceCoach.announceKilometer(
-                        km: fullKm,
-                        paceSecPerKm: kmMovingDur,
-                        avgHR: self.heartRate,
-                        zone: self.activeActivityZone
-                    )
-                }
-            }
+            // Distance-based voice coach announcement (respects configurable interval)
+            self.checkDistanceAnnouncementIfNeeded()
 
             // Off-route check for GPX breadcrumb guidance (check all points with early exit to avoid skipping turns)
             if !self.activeActivityGuidanceRoute.isEmpty {
@@ -1392,7 +1559,7 @@ final class AppEngine {
                 let off = !onRoute
                 self.activeActivityIsOffRoute = off
                 if off && self.activityVoiceCoachEnabled {
-                    self.voiceCoach.announceOffRouteIfNeeded()
+                    self.voiceCoach.announceOffRouteIfNeeded(config: self.voiceCoachConfig)
                 }
             }
 
@@ -1404,9 +1571,60 @@ final class AppEngine {
             guard let self = self, self.activeActivity != nil else { return }
             self.activeActivityIsAutoPaused = paused
             if self.activityVoiceCoachEnabled {
-                self.voiceCoach.announceAutoPause(paused)
+                self.voiceCoach.announceAutoPause(paused, config: self.voiceCoachConfig)
             }
         }
+    }
+
+    private func buildVoiceCoachSnapshot() -> VoiceCoachSnapshot {
+        let activeType = activeActivity?.activityType ?? .other
+        let moving = activeActivityGPSEnabled ? activeActivityMovingSeconds : activeActivityDuration
+        let avgPace: Double? = (activeActivityDistanceMeters >= 50 && moving > 10)
+            ? (moving / (activeActivityDistanceMeters / 1000.0))
+            : nil
+        let avgSpeed: Double? = (activeActivityDistanceMeters >= 50 && moving > 10)
+            ? ((activeActivityDistanceMeters / 1000.0) / (moving / 3600.0))
+            : nil
+
+        return VoiceCoachSnapshot(
+            activityType: activeType,
+            durationSeconds: moving,
+            distanceMeters: activeActivityDistanceMeters,
+            currentHR: heartRate,
+            avgHR: activeActivityAvgHR,
+            zone: activeActivityZone,
+            dfaAlpha1: activeActivityCurrentDFAAlpha1,
+            rmssd: hrv?.rmssd60,
+            currentPaceSecPerKm: activeActivityCurrentPaceSecPerKm,
+            currentSpeedKmh: activeActivityCurrentSpeedKmh,
+            avgPaceSecPerKm: avgPace,
+            avgSpeedKmh: avgSpeed,
+            cadenceSPM: cadenceSPM,
+            elevationGainMeters: activeActivityElevationGain
+        )
+    }
+
+    private func checkDistanceAnnouncementIfNeeded() {
+        guard activeActivity != nil else { return }
+        let distStep = Double(voiceCoachConfig.distanceIntervalMeters)
+        guard distStep > 0, activeActivityDistanceMeters >= nextDistanceAnnouncementMeters else { return }
+
+        let reachedMeters = floor(activeActivityDistanceMeters / distStep) * distStep
+        nextDistanceAnnouncementMeters = reachedMeters + distStep
+        guard activityVoiceCoachEnabled && voiceCoachConfig.isEnabled else { return }
+
+        let header: String
+        if Int(reachedMeters) % 1000 == 0 {
+            header = "\(Int(reachedMeters) / 1000) Kilometer erreicht."
+        } else {
+            let kmStr = String(format: "%.1f", reachedMeters / 1000.0).replacingOccurrences(of: ".", with: ",")
+            header = "\(kmStr) Kilometer erreicht."
+        }
+        voiceCoach.announcePeriodicUpdate(
+            header: header,
+            snapshot: buildVoiceCoachSnapshot(),
+            config: voiceCoachConfig
+        )
     }
 
     private func tickActivity() {
@@ -1439,6 +1657,9 @@ final class AppEngine {
                 lastValidDFADate = now
                 activityDFASum += alpha1
                 activityDFACount += 1
+                if activityVoiceCoachEnabled && voiceCoachConfig.isEnabled {
+                    voiceCoach.announceDFAThresholdIfNeeded(dfa: alpha1, config: voiceCoachConfig)
+                }
             } else if activeActivityCurrentDFAAlpha1 != nil && now.timeIntervalSince(lastValidDFADate) <= 90.0 {
                 activeActivityDFAIsStale = true
             } else {
@@ -1461,8 +1682,8 @@ final class AppEngine {
                 activeActivityMinHR = min(activeActivityMinHR ?? hr, hr)
                 activeActivityZoneSeconds[zone, default: 0] += dt
 
-                if activityVoiceCoachEnabled, let targetZ = activeActivityTargetZone {
-                    voiceCoach.announceZoneAlertIfNeeded(currentZone: zone, targetZone: targetZ)
+                if activityVoiceCoachEnabled && voiceCoachConfig.isEnabled, let targetZ = activeActivityTargetZone {
+                    voiceCoach.announceZoneAlertIfNeeded(currentZone: zone, targetZone: targetZ, config: voiceCoachConfig)
                 }
             }
 
@@ -1498,6 +1719,22 @@ final class AppEngine {
                     )
                 }
                 lastActivitySampleDate = now
+            }
+        }
+
+        // Time-based periodic voice coach announcement
+        let timeStepSec = Double(voiceCoachConfig.timeIntervalMinutes * 60)
+        let activeTime = activeActivityGPSEnabled ? activeActivityMovingSeconds : activeActivityDuration
+        if timeStepSec > 0 && !activeActivityIsAutoPaused && activeTime >= nextTimeAnnouncementSec {
+            let reachedSec = floor(activeTime / timeStepSec) * timeStepSec
+            nextTimeAnnouncementSec = reachedSec + timeStepSec
+            if activityVoiceCoachEnabled && voiceCoachConfig.isEnabled {
+                let mins = Int(reachedSec / 60.0)
+                voiceCoach.announcePeriodicUpdate(
+                    header: "\(mins) Minuten.",
+                    snapshot: buildVoiceCoachSnapshot(),
+                    config: voiceCoachConfig
+                )
             }
         }
 
@@ -1573,8 +1810,8 @@ final class AppEngine {
         activeActivityIntervalStatus = statusText
         if stageKey != lastAnnouncedIntervalStage {
             lastAnnouncedIntervalStage = stageKey
-            if activityVoiceCoachEnabled {
-                voiceCoach.announceInterval(spoken)
+            if activityVoiceCoachEnabled && voiceCoachConfig.isEnabled {
+                voiceCoach.announceInterval(spoken, config: voiceCoachConfig)
             }
         }
     }
@@ -1745,14 +1982,24 @@ final class AppEngine {
     private func handleConnectionStateChange(_ state: ConnectionState) {
         connection = state
         if state == .connected {
+            let now = Date()
+            connectedAtDate = now
+            lastValidStrapContactDate = now
+            strapDetachedSince = nil
+            autoDisconnectNotice = nil
             if activeSession == nil && activeActivity == nil {
                 ensureActiveLiveSession()
             } else {
                 startH10RRRecordingIfNeeded()
             }
             startPowerTimer()
+            startStrapWatchdog()
         } else {
             stopPowerTimer()
+            stopStrapWatchdog()
+            connectedAtDate = nil
+            lastValidStrapContactDate = nil
+            strapDetachedSince = nil
             heartRate = nil
             signalQuality = .noContact
             respirationRate = nil
@@ -1811,6 +2058,62 @@ final class AppEngine {
         powerTimer?.invalidate()
         powerTimer = nil
         lastPowerTickDate = nil
+    }
+
+    // MARK: - Strap-Detach Auto-Disconnect Watchdog
+
+    private func noteHeartRateContact(hr: Int, contact: Bool) {
+        guard connection == .connected else { return }
+        let now = Date()
+        if contact && hr > 0 {
+            lastValidStrapContactDate = now
+            strapDetachedSince = nil
+        } else if strapDetachedSince == nil {
+            strapDetachedSince = now
+        }
+    }
+
+    private func startStrapWatchdog() {
+        strapWatchdogTimer?.invalidate()
+        strapWatchdogTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.checkStrapDetachedAutoDisconnect()
+            }
+        }
+    }
+
+    private func stopStrapWatchdog() {
+        strapWatchdogTimer?.invalidate()
+        strapWatchdogTimer = nil
+    }
+
+    private func checkStrapDetachedAutoDisconnect() {
+        guard autoDisconnectOffStrap,
+              connection == .connected,
+              activeSession == nil,
+              activeActivity == nil,
+              hrrStartDate == nil else {
+            return
+        }
+        let now = Date()
+        guard let connectedAt = connectedAtDate,
+              now.timeIntervalSince(connectedAt) >= 15.0 else {
+            return
+        }
+
+        let detachedTooLong: Bool = {
+            if let detached = strapDetachedSince, now.timeIntervalSince(detached) >= 20.0 {
+                return true
+            }
+            if let lastValid = lastValidStrapContactDate, now.timeIntervalSince(lastValid) >= 25.0 {
+                return true
+            }
+            return false
+        }()
+
+        guard detachedTooLong else { return }
+        autoDisconnectNotice = "Polar H10 automatisch getrennt (vom Gurt gelöst) – schont die Batterie."
+        bleManager.disconnect()
     }
 
     private func tickPowerModel() {

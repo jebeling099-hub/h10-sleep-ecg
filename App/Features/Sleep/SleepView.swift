@@ -8,8 +8,10 @@ struct SleepView: View {
     @Query(sort: \SleepSessionRecord.startDate, order: .reverse) private var sessions: [SleepSessionRecord]
 
     @Bindable private var engine = AppEngine.shared
+    private let smartLight = SmartLightController.shared
     @State private var openedSession: SleepSessionRecord?
     @State private var showNightstand = false
+    @State private var showSmartLightSheet = false
     @State private var pendingFinishFromNightstand = false
     @State private var currentOutputVolume: Float = AVAudioSession.sharedInstance().outputVolume
 
@@ -85,6 +87,9 @@ struct SleepView: View {
             NightstandModeView {
                 pendingFinishFromNightstand = true
             }
+        }
+        .sheet(isPresented: $showSmartLightSheet) {
+            SmartLightSetupSheet()
         }
         .onAppear {
             currentOutputVolume = AVAudioSession.sharedInstance().outputVolume
@@ -458,17 +463,90 @@ struct SleepView: View {
                         .font(.subheadline)
                     Spacer()
                     Picker("Fade-In", selection: $engine.smartAlarmConfig.fadeInSeconds) {
-                        Text("30 s").tag(30)
                         Text("60 s").tag(60)
-                        Text("90 s").tag(90)
+                        Text("120 s").tag(120)
+                        Text("180 s").tag(180)
+                        Text("300 s").tag(300)
                     }
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 180)
+                    .frame(maxWidth: 210)
                 }
 
-                Toggle("Sonnenaufgang (0 % → 95 % Helligkeit)", isOn: $engine.smartAlarmConfig.sunriseEnabled)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Max. Weck-Lautstärke")
+                            .font(.subheadline)
+                        Spacer()
+                        Text("\(Int((engine.smartAlarmConfig.maxAlarmVolume * 100).rounded())) %")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.orange)
+                    }
+                    Slider(value: $engine.smartAlarmConfig.maxAlarmVolume, in: 0.20...1.00, step: 0.05)
+                        .tint(.orange)
+                }
+
+                Toggle("Sonnenaufgang (Licht-Rampe vor/beim Ton)", isOn: $engine.smartAlarmConfig.sunriseEnabled)
                     .font(.caption)
                     .tint(.orange)
+
+                if engine.smartAlarmConfig.sunriseEnabled {
+                    HStack {
+                        Text("Licht-Sonnenaufgang")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker("Licht-Dauer", selection: $engine.smartAlarmConfig.lightRampMinutes) {
+                            Text("1 Min.").tag(1)
+                            Text("3 Min.").tag(3)
+                            Text("5 Min.").tag(5)
+                            Text("10 Min.").tag(10)
+                            Text("15 Min.").tag(15)
+                        }
+                        .pickerStyle(.menu)
+                    }
+
+                    HStack {
+                        Text("Ton-Start bei Licht")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker("Ton-Start", selection: $engine.smartAlarmConfig.soundDelayPercent) {
+                            Text("Sofort (0 %)").tag(0)
+                            Text("Ab 40 % Licht").tag(40)
+                            Text("Ab 60 % (Empf.)").tag(60)
+                            Text("Ab 80 % Licht").tag(80)
+                            Text("Erst bei 100 %").tag(100)
+                        }
+                        .pickerStyle(.menu)
+                    }
+                }
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Aufwach-Lampe")
+                            .font(.subheadline)
+                        let lampDesc: String = {
+                            if smartLight.config.provider == .philipsHue {
+                                if smartLight.hasHueAPIKey {
+                                    let name = smartLight.config.hueLightName.isEmpty ? "ID \(smartLight.config.hueLightID)" : smartLight.config.hueLightName
+                                    return "Hue/Innr: \(name)"
+                                }
+                                return "Philips Hue (noch nicht gekoppelt)"
+                            } else if smartLight.config.provider == .webhook {
+                                return "Webhook aktiv"
+                            }
+                            return "Nur Bildschirm (Innr/Hue einrichten)"
+                        }()
+                        Text(lampDesc)
+                            .font(.caption2)
+                            .foregroundStyle(smartLight.isEnabled ? .orange : .secondary)
+                    }
+                    Spacer()
+                    Button(smartLight.isEnabled ? "Ändern" : "Einrichten") {
+                        showSmartLightSheet = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(.orange)
+                }
 
                 Toggle("Nachttisch-Modus beim Schlafstart öffnen", isOn: $engine.smartAlarmConfig.autoOpenNightstand)
                     .font(.caption)
@@ -497,7 +575,7 @@ struct SleepView: View {
                     engine.startSmartAlarmDemo()
                     showNightstand = true
                 } label: {
-                    Label("Wecker & Sonnenaufgang testen (8 s)", systemImage: "sun.max.trianglebadge.exclamationmark")
+                    Label("Wecker & Sonnenaufgang testen (12 s)", systemImage: "sun.max.trianglebadge.exclamationmark")
                         .font(.caption.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 4)
@@ -608,5 +686,166 @@ private struct SleepSessionRow: View {
             }
         }
         .frame(width: 44, height: 44)
+    }
+}
+
+struct SmartLightSetupSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    private let smartLight = SmartLightController.shared
+    @State private var webhookTokenInput: String = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Anbieter", selection: Bindable(smartLight).config.provider) {
+                        ForEach(SmartLightProvider.allCases) { p in
+                            Text(p.displayName).tag(p)
+                        }
+                    }
+                } footer: {
+                    Text("Für deine Innr-Lampe an der Hue Bridge wähle „Philips Hue Bridge (WLAN)“.")
+                }
+
+                if smartLight.config.provider == .philipsHue {
+                    Section("Philips Hue / Innr (WLAN)") {
+                        HStack {
+                            TextField("Hue Bridge IP (z. B. 192.168.178.42)", text: Bindable(smartLight).config.hueBridgeIP)
+                                .keyboardType(.numbersAndPunctuation)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+
+                            Button("Finden") {
+                                Task { await smartLight.discoverHueBridgeIP() }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(smartLight.isWorking)
+                        }
+
+                        HStack {
+                            Text("Kopplung")
+                            Spacer()
+                            Text(smartLight.hasHueAPIKey ? "Gekoppelt" : "Nicht gekoppelt")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(smartLight.hasHueAPIKey ? .green : .orange)
+                        }
+
+                        Button {
+                            Task { await smartLight.pairHueBridge() }
+                        } label: {
+                            HStack {
+                                Label(
+                                    smartLight.hasHueAPIKey ? "Neu mit Hue Bridge koppeln" : "Link-Button drücken & koppeln",
+                                    systemImage: "lightbulb.2.fill"
+                                )
+                                Spacer()
+                                if smartLight.isWorking { ProgressView() }
+                            }
+                        }
+                        .disabled(smartLight.isWorking || smartLight.config.hueBridgeIP.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                        if smartLight.hasHueAPIKey {
+                            Button {
+                                Task { await smartLight.fetchHueLights() }
+                            } label: {
+                                Label("Lampen von Bridge laden", systemImage: "arrow.clockwise")
+                            }
+                            .disabled(smartLight.isWorking)
+
+                            if !smartLight.availableHueLights.isEmpty {
+                                Picker("Schlafzimmer-Lampe", selection: Binding(
+                                    get: { smartLight.config.hueLightID },
+                                    set: { smartLight.selectHueLight(id: $0) }
+                                )) {
+                                    ForEach(smartLight.availableHueLights) { light in
+                                        Text("\(light.name) (ID \(light.id))").tag(light.id)
+                                    }
+                                }
+                            } else {
+                                TextField("Lampen-ID (z. B. 1)", text: Bindable(smartLight).config.hueLightID)
+                                    .keyboardType(.numberPad)
+                            }
+
+                            Button("Hue-Kopplung entfernen", role: .destructive) {
+                                smartLight.clearHuePairing()
+                            }
+                        }
+                    }
+                } else if smartLight.config.provider == .webhook {
+                    Section("Webhook") {
+                        TextField("Webhook URL (http://… / https://…)", text: Bindable(smartLight).config.webhookURL)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+
+                        SecureField(
+                            smartLight.hasWebhookToken ? "Bearer-Token gespeichert (neu eingeben)" : "Optionaler Bearer-Token",
+                            text: $webhookTokenInput
+                        )
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                        Button("Token speichern") {
+                            smartLight.saveWebhookToken(webhookTokenInput)
+                            webhookTokenInput = ""
+                        }
+                        .disabled(webhookTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+
+                if smartLight.isEnabled {
+                    Section("Verhalten & Test") {
+                        Toggle("Bildschirm-Sonnenaufgang zusätzlich nutzen", isOn: Bindable(smartLight).config.alsoUseScreenSunrise)
+                            .tint(.orange)
+                        Toggle("Beim Schlummern sanft dimmen", isOn: Bindable(smartLight).config.dimOnSnooze)
+                            .tint(.orange)
+                        Toggle("Beim Ausschalten Lampe mit ausschalten", isOn: Bindable(smartLight).config.turnOffOnDismiss)
+                            .tint(.orange)
+
+                        Button {
+                            smartLight.testSunriseFlash()
+                        } label: {
+                            Label("Lampe kurz testen (65 % warmweiß)", systemImage: "sun.max.fill")
+                        }
+                        .disabled(smartLight.isWorking || smartLight.isTestingRamp)
+
+                        if smartLight.isTestingRamp {
+                            Button(role: .destructive) {
+                                smartLight.stopTestRamp(turnOffLamp: true)
+                            } label: {
+                                Label("Sonnenaufgang-Test stoppen", systemImage: "stop.circle.fill")
+                            }
+                        } else {
+                            Button {
+                                smartLight.testSunriseRamp()
+                            } label: {
+                                Label("Sonnenaufgang testen (12 s, 1 % → 100 %)", systemImage: "sun.horizon.fill")
+                            }
+                            .disabled(smartLight.isWorking)
+                        }
+
+                        Button("Lampe ausschalten") {
+                            smartLight.turnOff()
+                        }
+                    }
+                }
+
+                if let msg = smartLight.statusMessage {
+                    Section {
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundStyle(smartLight.statusIsError ? .red : .green)
+                    }
+                }
+            }
+            .navigationTitle("Aufwach-Lampe")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fertig") { dismiss() }
+                }
+            }
+        }
     }
 }

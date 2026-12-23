@@ -7,12 +7,12 @@ struct ActivityView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ActivitySessionRecord.startDate, order: .reverse) private var activities: [ActivitySessionRecord]
 
-    private let engine = AppEngine.shared
+    @Bindable private var engine = AppEngine.shared
     @State private var selectedType: ActivityType = .running
     @State private var highFrequencyECG: Bool = true
     @State private var gpsEnabled: Bool = true
     @State private var autoPauseEnabled: Bool = true
-    @State private var voiceCoachEnabled: Bool = true
+    @State private var showVoiceCoachSheet: Bool = false
     @State private var useTargetZone: Bool = false
     @State private var targetZone: HeartRateZone = .zone2
     @State private var useIntervalPlan: Bool = false
@@ -45,6 +45,9 @@ struct ActivityView: View {
         }
         .navigationDestination(item: $openedActivity) { record in
             ActivityReportView(record: record)
+        }
+        .sheet(isPresented: $showVoiceCoachSheet) {
+            VoiceCoachSettingsSheet()
         }
         .fileImporter(
             isPresented: $showGPXImporter,
@@ -264,6 +267,18 @@ struct ActivityView: View {
                     .font(.headline)
                     .foregroundStyle(.orange)
                 Spacer()
+                Button {
+                    showVoiceCoachSheet = true
+                } label: {
+                    Image(systemName: engine.voiceCoachConfig.isEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(engine.voiceCoachConfig.isEnabled ? .orange : .secondary)
+                        .padding(6)
+                        .background(Color(.tertiarySystemGroupedBackground), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Sprachansager konfigurieren")
+
                 Text(active.highFrequencyECG ? "130 Hz" : "1 Hz")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(active.highFrequencyECG ? .red : .green)
@@ -546,9 +561,18 @@ struct ActivityView: View {
                         .tint(.orange)
                 }
 
-                Toggle("Sprach-Coach (1 km & Zonen)", isOn: $voiceCoachEnabled)
-                    .font(.caption)
+                HStack {
+                    Toggle("Sprachansager aktiv", isOn: $engine.voiceCoachConfig.isEnabled)
+                        .font(.caption)
+                        .tint(.orange)
+                    Button("Konfigurieren") {
+                        showVoiceCoachSheet = true
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                     .tint(.orange)
+                }
 
                 Toggle("Ziel-Herzfrequenzzone (z. B. Zone 2)", isOn: $useTargetZone)
                     .font(.caption)
@@ -618,7 +642,7 @@ struct ActivityView: View {
                     highFrequencyECG: highFrequencyECG,
                     gpsEnabled: gpsEnabled,
                     autoPause: autoPauseEnabled,
-                    voiceCoachEnabled: voiceCoachEnabled,
+                    voiceCoachEnabled: engine.voiceCoachConfig.isEnabled,
                     targetZone: useTargetZone ? targetZone : nil,
                     targetPaceSecPerKm: nil,
                     intervalPlan: useIntervalPlan ? intervalPlan : nil
@@ -750,6 +774,121 @@ private struct ActivitySessionRow: View {
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.tertiary)
+        }
+    }
+}
+
+struct VoiceCoachSettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable private var engine = AppEngine.shared
+    @State private var voices: [VoiceOption] = []
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Allgemein") {
+                    Toggle("Sprachansager aktiviert", isOn: $engine.voiceCoachConfig.isEnabled)
+                        .tint(.orange)
+                }
+
+                Section {
+                    Picker("Zeitintervall", selection: $engine.voiceCoachConfig.timeIntervalMinutes) {
+                        Text("Aus").tag(0)
+                        Text("Jede Minute").tag(1)
+                        Text("Alle 2 Min.").tag(2)
+                        Text("Alle 3 Min.").tag(3)
+                        Text("Alle 5 Min.").tag(5)
+                        Text("Alle 10 Min.").tag(10)
+                        Text("Alle 15 Min.").tag(15)
+                        Text("Alle 20 Min.").tag(20)
+                        Text("Alle 30 Min.").tag(30)
+                    }
+
+                    Picker("Distanzintervall", selection: $engine.voiceCoachConfig.distanceIntervalMeters) {
+                        Text("Aus").tag(0)
+                        Text("Alle 500 m").tag(500)
+                        Text("Jeden 1 km").tag(1000)
+                        Text("Alle 2 km").tag(2000)
+                        Text("Alle 5 km").tag(5000)
+                    }
+
+                    Toggle("Zielzonen-Warnung", isOn: $engine.voiceCoachConfig.announceZoneAlerts)
+                        .tint(.orange)
+                    Toggle("DFA-α1 Schwellenwarnung (0,75 / 0,50)", isOn: $engine.voiceCoachConfig.announceDFAThreshold)
+                        .tint(.orange)
+                    Toggle("Auto-Pause ansagen", isOn: $engine.voiceCoachConfig.announceAutoPause)
+                        .tint(.orange)
+                    Toggle("Intervall-Wechsel ansagen", isOn: $engine.voiceCoachConfig.announceIntervals)
+                        .tint(.orange)
+                } header: {
+                    Text("Auslöser & Hinweise")
+                }
+
+                Section("Was soll angesagt werden?") {
+                    Toggle("Aktuelle Herzfrequenz", isOn: $engine.voiceCoachConfig.includeCurrentHR)
+                    Toggle("Durchschnitts-Herzfrequenz", isOn: $engine.voiceCoachConfig.includeAvgHR)
+                    Toggle("Herzfrequenzzone", isOn: $engine.voiceCoachConfig.includeHRZone)
+                    Toggle("DFA-α1 (Aerobic / Schwelle)", isOn: $engine.voiceCoachConfig.includeDFAAlpha1)
+                    Toggle("HRV / RMSSD", isOn: $engine.voiceCoachConfig.includeHRV)
+                    Toggle("Trainingsdauer", isOn: $engine.voiceCoachConfig.includeDuration)
+                    Toggle("Distanz (km)", isOn: $engine.voiceCoachConfig.includeDistance)
+                    Toggle("Aktuelle Pace / Tempo", isOn: $engine.voiceCoachConfig.includeCurrentPaceOrSpeed)
+                    Toggle("Durchschnitts-Pace / Tempo", isOn: $engine.voiceCoachConfig.includeAvgPaceOrSpeed)
+                    Toggle("Kadenz (Schritte/Min.)", isOn: $engine.voiceCoachConfig.includeCadence)
+                    Toggle("Höhenmeter", isOn: $engine.voiceCoachConfig.includeElevation)
+                }
+                .tint(.orange)
+
+                Section("Stimme & Klang") {
+                    Picker("Stimme", selection: $engine.voiceCoachConfig.voiceIdentifier) {
+                        ForEach(voices) { option in
+                            Text(option.label).tag(option.id)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Sprechgeschwindigkeit")
+                            Spacer()
+                            Text(String(format: "%.2fx", engine.voiceCoachConfig.speechRate / 0.52))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $engine.voiceCoachConfig.speechRate, in: 0.35...0.65, step: 0.01)
+                            .tint(.orange)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Lautstärke")
+                            Spacer()
+                            Text("\(Int((engine.voiceCoachConfig.volume * 100).rounded())) %")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $engine.voiceCoachConfig.volume, in: 0.20...1.00, step: 0.05)
+                            .tint(.orange)
+                    }
+
+                    Button {
+                        engine.previewVoiceCoach()
+                    } label: {
+                        Label("Test-Ansage abspielen", systemImage: "play.circle.fill")
+                            .fontWeight(.semibold)
+                    }
+                    .tint(.orange)
+                }
+            }
+            .navigationTitle("Sprachansager")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fertig") { dismiss() }
+                }
+            }
+            .onAppear {
+                voices = engine.availableVoiceCoachVoices()
+            }
         }
     }
 }

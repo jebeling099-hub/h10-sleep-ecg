@@ -70,7 +70,9 @@ final class SmartLightController {
     private let defaults = UserDefaults.standard
     private var lastSentProgress: Double = -1.0
     private var lastSendDate: Date = .distantPast
+    private var hasTurnedOnInCurrentRamp: Bool = false
     private var activeTask: Task<Void, Never>?
+    private var testRampTask: Task<Void, Never>?
 
     var config: SmartLightConfig {
         didSet {
@@ -83,6 +85,7 @@ final class SmartLightController {
     private(set) var statusMessage: String?
     private(set) var statusIsError: Bool = false
     private(set) var isWorking: Bool = false
+    private(set) var isTestingRamp: Bool = false
 
     var isEnabled: Bool {
         config.provider != .none
@@ -121,6 +124,7 @@ final class SmartLightController {
     func resetRampTracking() {
         lastSentProgress = -1.0
         lastSendDate = .distantPast
+        hasTurnedOnInCurrentRamp = false
     }
 
     /// Maps `progress` in `0.0...1.0` smoothly to brightness (`1...100%`) and color temp (`2000 K` -> `4500 K`).
@@ -131,15 +135,29 @@ final class SmartLightController {
         let now = Date()
         if !force {
             let delta = abs(clamped - lastSentProgress)
-            guard delta >= 0.03 || now.timeIntervalSince(lastSendDate) >= 2.5 else { return }
+            guard delta >= 0.025 || now.timeIntervalSince(lastSendDate) >= 3.0 else { return }
         }
         lastSentProgress = clamped
         lastSendDate = now
 
+        let isFirstOn = !hasTurnedOnInCurrentRamp
+        hasTurnedOnInCurrentRamp = true
+
         activeTask?.cancel()
         let snapshotConfig = config
         activeTask = Task {
-            await sendLightState(config: snapshotConfig, on: true, progress: clamped)
+            if isFirstOn && snapshotConfig.provider == .philipsHue {
+                // Pre-initialize Hue/Innr bulb at minimum brightness (1) and warmest 2000 K before ramping up
+                // so third-party Zigbee bulbs never pre-flash at their last used bright state.
+                await sendLightState(config: snapshotConfig, on: true, progress: 0.0, transitionTime: 10)
+                if clamped > 0.02 {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    guard !Task.isCancelled else { return }
+                    await sendLightState(config: snapshotConfig, on: true, progress: clamped, transitionTime: 30)
+                }
+            } else {
+                await sendLightState(config: snapshotConfig, on: true, progress: clamped, transitionTime: 30)
+            }
         }
     }
 
@@ -150,12 +168,13 @@ final class SmartLightController {
         activeTask?.cancel()
         let snapshotConfig = config
         activeTask = Task {
-            await sendLightState(config: snapshotConfig, on: true, progress: 0.05)
+            await sendLightState(config: snapshotConfig, on: true, progress: 0.05, transitionTime: 20)
         }
     }
 
     func handleAlarmDismiss() {
         guard isEnabled else { return }
+        stopTestRamp(turnOffLamp: false)
         resetRampTracking()
         if config.turnOffOnDismiss {
             turnOff()
@@ -164,21 +183,24 @@ final class SmartLightController {
 
     func turnOff() {
         guard isEnabled else { return }
+        stopTestRamp(turnOffLamp: false)
+        resetRampTracking()
         activeTask?.cancel()
         let snapshotConfig = config
         activeTask = Task {
-            await sendLightState(config: snapshotConfig, on: false, progress: 0.0)
+            await sendLightState(config: snapshotConfig, on: false, progress: 0.0, transitionTime: 10)
         }
     }
 
     func testSunriseFlash() {
         guard isEnabled else { return }
+        stopTestRamp(turnOffLamp: false)
         isWorking = true
         statusMessage = "Teste Lampe…"
         statusIsError = false
         let snapshotConfig = config
         Task {
-            let ok = await sendLightState(config: snapshotConfig, on: true, progress: 0.65)
+            let ok = await sendLightState(config: snapshotConfig, on: true, progress: 0.65, transitionTime: 10)
             isWorking = false
             if ok {
                 statusIsError = false
@@ -190,7 +212,72 @@ final class SmartLightController {
         }
     }
 
+    /// Runs a live 12-second sunrise test ramp (1 % warm amber -> 100 % morning white) on the actual lamp.
+    func testSunriseRamp() {
+        guard isEnabled else { return }
+        stopTestRamp(turnOffLamp: false)
+        resetRampTracking()
+        isTestingRamp = true
+        statusIsError = false
+        statusMessage = "Sonnenaufgang-Test läuft (12 s)…"
+
+        testRampTask = Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            let steps = 12
+            for step in 0...steps {
+                guard !Task.isCancelled else { return }
+                let progress = Double(step) / Double(steps)
+                self.applySunriseProgress(progress, force: true)
+                if step < steps {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            self.isTestingRamp = false
+            self.statusIsError = false
+            self.statusMessage = "Sonnenaufgang-Test abgeschlossen (100 %)."
+        }
+    }
+
+    func stopTestRamp(turnOffLamp: Bool = true) {
+        testRampTask?.cancel()
+        testRampTask = nil
+        if isTestingRamp {
+            isTestingRamp = false
+            if turnOffLamp {
+                turnOff()
+            }
+        }
+    }
+
     // MARK: - Philips Hue Local Pairing & Light Discovery
+
+    func discoverHueBridgeIP() async {
+        guard let url = URL(string: "https://discovery.meethue.com") else { return }
+        isWorking = true
+        statusIsError = false
+        statusMessage = "Suche Hue Bridge im WLAN…"
+        defer { isWorking = false }
+
+        do {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 8
+            let (data, _) = try await URLSession.shared.data(for: req)
+            if let arr = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+               let firstIP = arr.first?["internalipaddress"] as? String,
+               !firstIP.isEmpty {
+                config.hueBridgeIP = firstIP
+                statusIsError = false
+                statusMessage = "Hue Bridge gefunden: \(firstIP)"
+            } else {
+                statusIsError = true
+                statusMessage = "Keine Bridge automatisch gefunden. Bitte IP aus der Hue App oder Router ablesen."
+            }
+        } catch {
+            statusIsError = true
+            statusMessage = "Bridge-Suche fehlgeschlagen: \(error.localizedDescription)"
+        }
+    }
 
     func pairHueBridge() async {
         let ip = sanitizeHost(config.hueBridgeIP)
@@ -266,7 +353,9 @@ final class SmartLightController {
             }
             found.sort { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
             availableHueLights = found
-            if let first = found.first, !found.contains(where: { $0.id == config.hueLightID }) {
+            if let selected = found.first(where: { $0.id == config.hueLightID }) {
+                config.hueLightName = selected.name
+            } else if let first = found.first {
                 config.hueLightID = first.id
                 config.hueLightName = first.name
             }
@@ -280,13 +369,23 @@ final class SmartLightController {
         }
     }
 
+    func selectHueLight(id: String) {
+        config.hueLightID = id
+        if let found = availableHueLights.first(where: { $0.id == id }) {
+            config.hueLightName = found.name
+        }
+    }
+
     // MARK: - Transport
 
     @discardableResult
-    private func sendLightState(config: SmartLightConfig, on: Bool, progress: Double) async -> Bool {
-        let brightnessPct = on ? max(1, min(100, Int((progress * 100.0).rounded()))) : 0
+    private func sendLightState(config: SmartLightConfig, on: Bool, progress: Double, transitionTime: Int = 30) async -> Bool {
+        let clamped = min(1.0, max(0.0, progress))
+        // Perceptual curve (power 1.6) so low-end steps feel smooth on Zigbee/Innr bulbs
+        let perceptual = pow(clamped, 1.6)
+        let brightnessPct = on ? max(1, min(100, Int((perceptual * 100.0).rounded()))) : 0
         // Smooth warm sunrise ramp: 2000 K (deep warm amber) -> 4500 K (fresh morning daylight)
-        let kelvin = Int((2000.0 + 2500.0 * min(1.0, max(0.0, progress))).rounded())
+        let kelvin = Int((2000.0 + 2500.0 * clamped).rounded())
 
         switch config.provider {
         case .none:
@@ -300,11 +399,11 @@ final class SmartLightController {
                   let url = URL(string: "http://\(ip)/api/\(username)/lights/\(lightID)/state") else {
                 return false
             }
-            let bri254 = max(1, min(254, Int((progress * 254.0).rounded())))
+            let bri254 = max(1, min(254, Int((perceptual * 254.0).rounded())))
             let mired = max(153, min(500, Int((1_000_000.0 / Double(max(2000, kelvin))).rounded())))
             var payload: [String: Any] = [
                 "on": on,
-                "transitiontime": 20 // 2.0 s smooth hardware fade
+                "transitiontime": max(0, transitionTime)
             ]
             if on {
                 payload["bri"] = bri254

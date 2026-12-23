@@ -5,6 +5,11 @@ enum SmartAlarmSound: String, Codable, CaseIterable, Identifiable, Sendable {
     case gentleChimes
     case morningChord
     case softRain
+    case harpArpeggio
+    case oceanWaves
+    case singingBowl
+    case morningBirds
+    case warmPiano
 
     var id: String { rawValue }
 
@@ -13,6 +18,11 @@ enum SmartAlarmSound: String, Codable, CaseIterable, Identifiable, Sendable {
         case .gentleChimes: return "Sanfte Glocken"
         case .morningChord: return "Morgensonne"
         case .softRain: return "Ruhiges Rauschen"
+        case .harpArpeggio: return "Harfen-Arpeggio"
+        case .oceanWaves: return "Meeresrauschen"
+        case .singingBowl: return "Klangschale"
+        case .morningBirds: return "Morgenvögel"
+        case .warmPiano: return "Sanftes Piano"
         }
     }
 
@@ -21,6 +31,11 @@ enum SmartAlarmSound: String, Codable, CaseIterable, Identifiable, Sendable {
         case .gentleChimes: return "bell.and.waves.left.and.right"
         case .morningChord: return "sun.horizon.fill"
         case .softRain: return "cloud.drizzle.fill"
+        case .harpArpeggio: return "music.quarternote.3"
+        case .oceanWaves: return "water.waves"
+        case .singingBowl: return "circle.dotted.and.circle"
+        case .morningBirds: return "bird.fill"
+        case .warmPiano: return "pianokeys"
         }
     }
 }
@@ -36,9 +51,15 @@ struct SmartAlarmConfig: Codable, Equatable, Sendable {
     /// Wake window before target time in minutes (15, 20, 30, 45).
     var windowMinutes: Int = 30
     var sound: SmartAlarmSound = .gentleChimes
-    /// Fade-in duration in seconds (30, 60, 90).
-    var fadeInSeconds: Int = 60
-    /// Gradual warm sunrise glow + screen brightness ramp (0% -> 95%) in nightstand mode.
+    /// Duration of the light sunrise ramp in minutes (1, 3, 5, 10, 15).
+    var lightRampMinutes: Int = 5
+    /// Percentage of light sunrise progress (0, 40, 60, 80, 100) before alarm audio starts fading in.
+    var soundDelayPercent: Int = 60
+    /// Fade-in duration in seconds (60, 120, 180, 300).
+    var fadeInSeconds: Int = 120
+    /// Maximum alarm audio gain (0.20...1.00), independent of system hardware volume.
+    var maxAlarmVolume: Double = 0.65
+    /// Gradual warm sunrise glow + screen brightness / external lamp ramp in nightstand mode.
     var sunriseEnabled: Bool = true
     /// Automatically open Nightstand mode when starting sleep.
     var autoOpenNightstand: Bool = false
@@ -51,7 +72,8 @@ struct SmartAlarmConfig: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case isEnabled, targetHour, targetMinute
         case weekendScheduleEnabled, weekendHour, weekendMinute
-        case windowMinutes, sound, fadeInSeconds
+        case windowMinutes, sound, lightRampMinutes, soundDelayPercent
+        case fadeInSeconds, maxAlarmVolume
         case sunriseEnabled, autoOpenNightstand
         case smartSnoozeEnabled, snoozeMinutes
     }
@@ -68,7 +90,10 @@ struct SmartAlarmConfig: Codable, Equatable, Sendable {
         weekendMinute = try c.decodeIfPresent(Int.self, forKey: .weekendMinute) ?? 30
         windowMinutes = try c.decodeIfPresent(Int.self, forKey: .windowMinutes) ?? 30
         sound = try c.decodeIfPresent(SmartAlarmSound.self, forKey: .sound) ?? .gentleChimes
-        fadeInSeconds = try c.decodeIfPresent(Int.self, forKey: .fadeInSeconds) ?? 60
+        lightRampMinutes = try c.decodeIfPresent(Int.self, forKey: .lightRampMinutes) ?? 5
+        soundDelayPercent = try c.decodeIfPresent(Int.self, forKey: .soundDelayPercent) ?? 60
+        fadeInSeconds = try c.decodeIfPresent(Int.self, forKey: .fadeInSeconds) ?? 120
+        maxAlarmVolume = try c.decodeIfPresent(Double.self, forKey: .maxAlarmVolume) ?? 0.65
         sunriseEnabled = try c.decodeIfPresent(Bool.self, forKey: .sunriseEnabled) ?? true
         autoOpenNightstand = try c.decodeIfPresent(Bool.self, forKey: .autoOpenNightstand) ?? false
         smartSnoozeEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartSnoozeEnabled) ?? true
@@ -112,12 +137,13 @@ final class SmartAlarmAudioEngine {
     }
 
     @discardableResult
-    func startAlarm(sound: SmartAlarmSound, fadeInSeconds: Int) -> Bool {
+    func startAlarm(sound: SmartAlarmSound, fadeInSeconds: Int, maxVolume: Double = 0.65) -> Bool {
         stop()
         let fade = Double(max(5, fadeInSeconds))
-        activeAlarmParams = (sound: sound, fadeInSeconds: fade, maxGain: 0.90)
+        let gain = min(1.0, max(0.15, maxVolume))
+        activeAlarmParams = (sound: sound, fadeInSeconds: fade, maxGain: gain)
         installAudioObservers()
-        let started = startSynth(sound: sound, fadeInSeconds: fade, maxGain: 0.90, isPreview: false, resumeSampleIndex: 0)
+        let started = startSynth(sound: sound, fadeInSeconds: fade, maxGain: gain, isPreview: false, resumeSampleIndex: 0)
         if !started {
             removeAudioObservers()
             activeAlarmParams = nil
@@ -127,7 +153,7 @@ final class SmartAlarmAudioEngine {
 
     func preview(sound: SmartAlarmSound) {
         stop()
-        _ = startSynth(sound: sound, fadeInSeconds: 1.2, maxGain: 0.55, isPreview: true, resumeSampleIndex: 0)
+        _ = startSynth(sound: sound, fadeInSeconds: 0.8, maxGain: 0.55, isPreview: true, resumeSampleIndex: 0)
         previewTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard !Task.isCancelled else { return }
@@ -259,6 +285,13 @@ final class SmartAlarmAudioEngine {
         self.synthState = state
 
         let freqs = Self.chimeFreqs
+        let harpFreqs: [Double] = [293.66, 369.99, 440.00, 493.88, 587.33, 739.99] // D4, F#4, A4, B4, D5, F#5
+        let pianoChords: [[Double]] = [
+            [174.61, 220.00, 261.63, 329.63], // Fmaj7
+            [130.81, 196.00, 246.94, 329.63], // Cmaj7
+            [220.00, 261.63, 329.63, 392.00], // Am7
+            [196.00, 246.94, 293.66, 329.63]  // G6
+        ]
         let node = AVAudioSourceNode { _, _, frameCount, audioBufferList -> OSStatus in
             let ablPointer = UnsafeMutableAudioBufferListPointer(audioBufferList)
             let sr = state.sampleRate
@@ -269,9 +302,12 @@ final class SmartAlarmAudioEngine {
                 let t = Double(state.sampleIndex) / sr
                 state.sampleIndex &+= 1
 
-                // Smooth quadratic fade-in from 6% to 100%
+                // Perceptually linear dB fade-in from -48 dB (~0.004) to 0 dB (1.0)
                 let linearFade = min(1.0, t / fadeSec)
-                var env = (0.06 + 0.94 * linearFade * linearFade) * maxG
+                let dbGain: Double = state.isPreview
+                    ? min(1.0, t / 0.8)
+                    : pow(10.0, (-48.0 * (1.0 - linearFade)) / 20.0)
+                var env = dbGain * maxG
                 if state.isPreview && t > 3.2 {
                     env *= max(0.0, (4.0 - t) / 0.8)
                 }
@@ -308,6 +344,75 @@ final class SmartAlarmAudioEngine {
                     let wave = 0.72 + 0.28 * sin(2.0 * .pi * 0.12 * t)
                     let hum = sin(2.0 * .pi * 220.0 * t) * 0.05
                     rawSample = (state.lpState * 3.2 * wave) + hum
+
+                case .harpArpeggio:
+                    let stepDur = 0.58
+                    let cycleLen = harpFreqs.count * 2 - 2
+                    let step = Int(floor(t / stepDur)) % cycleLen
+                    let noteIdx = step < harpFreqs.count ? step : (cycleLen - step)
+                    let localT = t - floor(t / stepDur) * stepDur
+                    let f = harpFreqs[noteIdx]
+                    let attack = min(1.0, localT / 0.012)
+                    let decay = exp(-localT * 3.0)
+                    let pluck = sin(2.0 * .pi * f * localT) * 0.65
+                        + sin(2.0 * .pi * (f * 2.0) * localT) * 0.25 * exp(-localT * 5.0)
+                        + sin(2.0 * .pi * (f * 3.0) * localT) * 0.10 * exp(-localT * 8.0)
+                    rawSample = pluck * attack * decay
+
+                case .oceanWaves:
+                    state.rngState = state.rngState &* 6364136223846793005 &+ 1442695040888963407
+                    let white = (Double(state.rngState >> 33) / Double(UInt32.max >> 1)) * 2.0 - 1.0
+                    let swell = 0.5 + 0.5 * sin(2.0 * .pi * 0.085 * t - .pi / 2.0)
+                    let alpha = 0.03 + 0.09 * swell
+                    state.lpState = state.lpState * (1.0 - alpha) + white * alpha
+                    let amp = 0.25 + 0.75 * pow(swell, 1.4)
+                    rawSample = state.lpState * 4.0 * amp
+
+                case .singingBowl:
+                    let cycleDur = 6.0
+                    let localT = t - floor(t / cycleDur) * cycleDur
+                    let attack = min(1.0, localT / 0.04)
+                    let decay = exp(-localT * 0.45)
+                    let bowl = sin(2.0 * .pi * 216.0 * localT) * 0.48
+                        + sin(2.0 * .pi * 218.2 * localT) * 0.22
+                        + sin(2.0 * .pi * 594.0 * localT) * 0.20 * exp(-localT * 0.8)
+                        + sin(2.0 * .pi * 1188.0 * localT) * 0.10 * exp(-localT * 1.4)
+                    rawSample = bowl * attack * decay
+
+                case .morningBirds:
+                    state.rngState = state.rngState &* 6364136223846793005 &+ 1442695040888963407
+                    let white = (Double(state.rngState >> 33) / Double(UInt32.max >> 1)) * 2.0 - 1.0
+                    state.lpState = state.lpState * 0.97 + white * 0.03
+                    let breeze = state.lpState * 1.4
+                    let phraseDur = 2.8
+                    let phraseIdx = Int(floor(t / phraseDur))
+                    let pt = t - floor(t / phraseDur) * phraseDur
+                    var bird = 0.0
+                    if pt < 0.75 {
+                        let chirpIdx = Int(floor(pt / 0.25))
+                        let ct = pt - Double(chirpIdx) * 0.25
+                        if ct < 0.16 {
+                            let baseFreq = 2100.0 + Double((phraseIdx + chirpIdx * 2) % 4) * 280.0
+                            let sweep = baseFreq + 420.0 * sin(2.0 * .pi * 7.5 * ct)
+                            let envB = sin(.pi * (ct / 0.16))
+                            bird = sin(2.0 * .pi * sweep * ct) * envB * 0.22
+                        }
+                    }
+                    rawSample = breeze + bird
+
+                case .warmPiano:
+                    let chordDur = 3.2
+                    let chordIdx = Int(floor(t / chordDur)) % pianoChords.count
+                    let localT = t - floor(t / chordDur) * chordDur
+                    let attack = min(1.0, localT / 0.035)
+                    let decay = exp(-localT * 0.65)
+                    let notes = pianoChords[chordIdx]
+                    var sum = 0.0
+                    for (idx, f) in notes.enumerated() {
+                        let weight = idx == 0 ? 0.34 : (0.24 - Double(idx) * 0.03)
+                        sum += (sin(2.0 * .pi * f * localT) + 0.18 * sin(2.0 * .pi * (f * 2.0) * localT) * exp(-localT * 1.5)) * weight
+                    }
+                    rawSample = sum * attack * decay
                 }
 
                 let sampleFloat = Float(max(-0.98, min(0.98, rawSample * env)))

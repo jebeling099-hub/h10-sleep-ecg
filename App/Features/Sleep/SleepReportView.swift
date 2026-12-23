@@ -565,6 +565,15 @@ struct SleepReportView: View {
         let selectedPt: HypnoPoint? = selectedSleepDate.flatMap { target in
             points.min(by: { abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target)) })
         }
+        let alarmTriggerInRange: Date? = {
+            guard let wakeAt = record.smartAlarmTriggeredAt,
+                  let first = points.first?.date,
+                  let last = points.last?.date,
+                  wakeAt >= first.addingTimeInterval(-300) && wakeAt <= last.addingTimeInterval(300) else {
+                return nil
+            }
+            return wakeAt
+        }()
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -599,6 +608,19 @@ struct SleepReportView: View {
                         .interpolationMethod(.stepEnd)
                         .foregroundStyle(.indigo)
                         .lineStyle(StrokeStyle(lineWidth: 2))
+                    }
+                    if let alarmDate = alarmTriggerInRange {
+                        RuleMark(x: .value("Wecker", alarmDate))
+                            .foregroundStyle(.orange)
+                            .lineStyle(StrokeStyle(lineWidth: 1.8, dash: [4, 3]))
+                            .annotation(position: .top, alignment: .trailing) {
+                                Label("Wecker \(AppFormatters.time(alarmDate))", systemImage: "sun.horizon.fill")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.22), in: Capsule())
+                                    .foregroundStyle(.orange)
+                            }
                     }
                     if let sel = selectedPt {
                         RuleMark(x: .value("Auswahl", sel.date))
@@ -636,6 +658,37 @@ struct SleepReportView: View {
                     }
                 }
                 .frame(height: 175)
+            }
+
+            if let wakeAt = record.smartAlarmTriggeredAt {
+                let reason = record.smartAlarmReason
+                let timeStr = AppFormatters.time(wakeAt)
+                let targetSuffix: String = {
+                    guard let target = record.smartAlarmTargetTime else { return "" }
+                    let diffMin = Int(round(target.timeIntervalSince(wakeAt) / 60.0))
+                    if diffMin > 0 {
+                        return " (\(diffMin) Min. vor Zielzeit \(AppFormatters.time(target)) Uhr)"
+                    }
+                    return " (Zielzeit \(AppFormatters.time(target)) Uhr)"
+                }()
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sun.horizon.fill")
+                            .foregroundStyle(.orange)
+                        Text("Sanfter Wecker gestartet: \(timeStr) Uhr\(targetSuffix)")
+                            .font(.caption.weight(.semibold))
+                    }
+                    Text("Grund: \(reason?.displayName ?? "Sanfter Wecker")")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.orange)
+                    Text(record.smartAlarmDetailText ?? reason?.explanation ?? "")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
             }
         }
         .appCard()
@@ -678,6 +731,15 @@ struct SleepReportView: View {
         let selectedPt: EpochMetricPoint? = selectedSleepDate.flatMap { target in
             points.min(by: { abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target)) })
         }
+        let alarmTriggerInRange: Date? = {
+            guard let wakeAt = record.smartAlarmTriggeredAt,
+                  let first = points.first?.date,
+                  let last = points.last?.date,
+                  wakeAt >= first.addingTimeInterval(-300) && wakeAt <= last.addingTimeInterval(300) else {
+                return nil
+            }
+            return wakeAt
+        }()
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -712,6 +774,11 @@ struct SleepReportView: View {
                         )
                         .foregroundStyle(color)
                         .lineStyle(StrokeStyle(lineWidth: 1.8))
+                    }
+                    if let alarmDate = alarmTriggerInRange {
+                        RuleMark(x: .value("Wecker", alarmDate))
+                            .foregroundStyle(.orange.opacity(0.85))
+                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                     }
                     if let sel = selectedPt {
                         RuleMark(x: .value("Auswahl", sel.date))

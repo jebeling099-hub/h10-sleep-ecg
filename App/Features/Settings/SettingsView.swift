@@ -220,6 +220,15 @@ struct SettingsView: View {
                     showForgetAlert = true
                 }
             }
+
+            Toggle("Automatisch trennen, wenn vom Gurt gelöst (20 s)", isOn: $engine.autoDisconnectOffStrap)
+                .tint(.orange)
+
+            if let notice = engine.autoDisconnectNotice {
+                Text(notice)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
         }
     }
 
@@ -897,10 +906,19 @@ struct SettingsView: View {
             }
 
             if smartLight.config.provider == .philipsHue {
-                TextField("Hue Bridge IP (z. B. 192.168.178.42)", text: Bindable(smartLight).config.hueBridgeIP)
-                    .keyboardType(.numbersAndPunctuation)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                HStack {
+                    TextField("Hue Bridge IP (z. B. 192.168.178.42)", text: Bindable(smartLight).config.hueBridgeIP)
+                        .keyboardType(.numbersAndPunctuation)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    Button("Finden") {
+                        Task { await smartLight.discoverHueBridgeIP() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(smartLight.isWorking)
+                }
 
                 HStack {
                     Text("Kopplung")
@@ -933,7 +951,10 @@ struct SettingsView: View {
                     .disabled(smartLight.isWorking)
 
                     if !smartLight.availableHueLights.isEmpty {
-                        Picker("Schlafzimmer-Lampe", selection: Bindable(smartLight).config.hueLightID) {
+                        Picker("Schlafzimmer-Lampe", selection: Binding(
+                            get: { smartLight.config.hueLightID },
+                            set: { smartLight.selectHueLight(id: $0) }
+                        )) {
                             ForEach(smartLight.availableHueLights) { light in
                                 Text("\(light.name) (ID \(light.id))").tag(light.id)
                             }
@@ -980,7 +1001,22 @@ struct SettingsView: View {
                 } label: {
                     Label("Lampe jetzt testen (65 % warmweiß)", systemImage: "sun.max.fill")
                 }
-                .disabled(smartLight.isWorking)
+                .disabled(smartLight.isWorking || smartLight.isTestingRamp)
+
+                if smartLight.isTestingRamp {
+                    Button(role: .destructive) {
+                        smartLight.stopTestRamp(turnOffLamp: true)
+                    } label: {
+                        Label("Sonnenaufgang-Test stoppen", systemImage: "stop.circle.fill")
+                    }
+                } else {
+                    Button {
+                        smartLight.testSunriseRamp()
+                    } label: {
+                        Label("Sonnenaufgang testen (12 s, 1 % → 100 %)", systemImage: "sun.horizon.fill")
+                    }
+                    .disabled(smartLight.isWorking)
+                }
 
                 Button("Lampe ausschalten") {
                     smartLight.turnOff()

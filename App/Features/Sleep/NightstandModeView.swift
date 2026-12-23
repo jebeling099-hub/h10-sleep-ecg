@@ -215,7 +215,8 @@ struct NightstandModeView: View {
     }
 
     private func applyBrightness(for fadeProgress: Double) {
-        if engine.smartAlarmConfig.sunriseEnabled {
+        let externalLampOnly = SmartLightController.shared.isEnabled && !SmartLightController.shared.config.alsoUseScreenSunrise
+        if engine.smartAlarmConfig.sunriseEnabled && !externalLampOnly {
             // 0% brightness overnight (black LCD), ramping smoothly up to 95% on sunrise wake
             let p = min(1.0, max(0.0, fadeProgress))
             UIScreen.main.brightness = CGFloat(p * 0.95)
@@ -229,9 +230,16 @@ struct NightstandModeView: View {
         let secondaryColor = isBright ? Color.black.opacity(0.65) : Color.white.opacity(0.45)
 
         if engine.isSmartAlarmRinging {
-            Text("Sanfter Wecker aktiv")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(isBright ? Color.black.opacity(0.85) : Color.orange)
+            let pct = Int((engine.smartAlarmFadeProgress * 100.0).rounded())
+            if engine.smartAlarmConfig.sunriseEnabled && !engine.smartAlarmSoundActive {
+                Text("Sonnenaufgang (lautlos · Licht \(pct) %)")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(isBright ? Color.black.opacity(0.85) : Color.orange)
+            } else {
+                Text(engine.smartAlarmConfig.sunriseEnabled ? "Sanfter Wecker aktiv (Licht \(pct) %)" : "Sanfter Wecker aktiv")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(isBright ? Color.black.opacity(0.85) : Color.orange)
+            }
         } else if engine.isSmartAlarmSnoozing, let until = engine.smartAlarmSnoozeUntil {
             VStack(spacing: 4) {
                 Label("Schlummert bis \(Self.clockFormatter.string(from: until))", systemImage: "zzz")

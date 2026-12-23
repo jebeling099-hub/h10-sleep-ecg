@@ -14,6 +14,19 @@ public enum SmartAlarmTriggerReason: String, Sendable, Codable, CaseIterable {
         case .smartSnoozeRelapse: return "Smart-Snooze (Puls abgefallen)"
         }
     }
+
+    public var explanation: String {
+        switch self {
+        case .microArousal:
+            return "Im Weckfenster wurde eine deutliche Bewegung oder ein Pulsanstieg (Mikro-Arousal) erkannt."
+        case .lightSleepTransition:
+            return "Im Weckfenster lag eine ruhige Leichtschlaf-Phase ohne Tiefschlaf- oder stabile REM-Signale vor."
+        case .targetTimeFallback:
+            return "Die späteste eingestellte Weckzeit wurde erreicht (Sicherheits-Wecker)."
+        case .smartSnoozeRelapse:
+            return "Während des Schlummerns ist der Puls wieder unter den Nacht-Median gefallen (Gefahr von Tiefschlaf)."
+        }
+    }
 }
 
 public struct SmartAlarmDecision: Sendable, Equatable {

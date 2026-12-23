@@ -85,6 +85,7 @@ final class SleepSessionRecord {
     var smartAlarmTriggeredAt: Date?
     var smartAlarmReasonRaw: String?
     var smartAlarmTargetTime: Date?
+    var smartAlarmDetailText: String?
     /// Persisted Gemini AI analysis text & timestamp.
     var savedAIAnalysis: String?
     var savedAIAnalysisDate: Date?
@@ -105,6 +106,7 @@ final class SleepSessionRecord {
         self.smartAlarmTriggeredAt = nil
         self.smartAlarmReasonRaw = nil
         self.smartAlarmTargetTime = nil
+        self.smartAlarmDetailText = nil
         self.savedAIAnalysis = nil
         self.savedAIAnalysisDate = nil
     }
