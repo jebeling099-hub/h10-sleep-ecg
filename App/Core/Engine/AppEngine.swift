@@ -539,7 +539,7 @@ final class AppEngine {
             backupRR = []
             let ble = self.bleManager
             Task {
-                await ble.stopAndDiscardH10RRRecording(expectedExerciseId: expectedExerciseId)
+                await ble?.stopAndDiscardH10RRRecording(expectedExerciseId: expectedExerciseId)
             }
         } else {
             backupRR = await bleManager.stopAndFetchH10RRRecording(
