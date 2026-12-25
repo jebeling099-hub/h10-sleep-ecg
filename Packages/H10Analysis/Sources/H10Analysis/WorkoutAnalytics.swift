@@ -10,38 +10,123 @@ import Foundation
 public enum WorkoutAnalytics {
     // MARK: - 1. Real-Time DFA-alpha1 (Short-term fractal correlation scaling exponent)
 
-    /// Computes short-term DFA-alpha1 over a ~2-minute RR window (typically 120–350 beats).
-    /// Returns `nil` if fewer than 60 valid beats are present or if the artifact fraction exceeds 5%
-    /// (preventing misleading alpha1 values during belt slips or frequent ectopy).
+    public struct DFAResult: Sendable, Equatable {
+        public let alpha1: Double
+        /// Fraction of beats flagged & interpolated (`0.0...0.05` when accepted).
+        public let artifactFraction: Double
+        /// Number of RR intervals in the analyzed window.
+        public let beatCount: Int
+        /// Coefficient of determination (`R²`) of the log-log fit over scales 4...16.
+        public let rSquared: Double
+
+        public init(alpha1: Double, artifactFraction: Double, beatCount: Int, rSquared: Double) {
+            self.alpha1 = alpha1
+            self.artifactFraction = artifactFraction
+            self.beatCount = beatCount
+            self.rSquared = rSquared
+        }
+    }
+
+    /// Computes short-term DFA-alpha1 over a ~2-minute RR window (typically 180–360 beats at exercise HR)
+    /// following the Peng et al. (1995) / Rogers et al. (2021) / Kubios HRV standard:
+    /// 1. Local centered 11-beat median filter (excluding the center beat) with adaptive 20% threshold
+    ///    so HR drift across a 2-min ramp doesn't cause false rejections or hide small ectopy.
+    /// 2. Strict 5% artifact quality gate (`artifactFraction <= 0.05`, `count >= 100`).
+    /// 3. **Linear interpolation replacement** of flagged beats (never deleting/shifting the series!).
+    /// 4. **Bidirectional non-overlapping linear detrending** (forward + backward) over scales `4...16`.
+    /// 5. OLS log-log regression with `R² >= 0.80` linearity check.
     public static func computeDFAAlpha1(rrMs: [Double]) -> Double? {
-        guard rrMs.count >= 60 else { return nil }
-        let validFlags = RRFiltering.validityFlags(for: rrMs)
-        var validRRs: [Double] = []
-        validRRs.reserveCapacity(rrMs.count)
-        var invalidCount = 0
-        for i in 0..<rrMs.count {
-            if validFlags[i] {
-                validRRs.append(rrMs[i])
-            } else {
-                invalidCount += 1
+        computeDFAResult(rrMs: rrMs)?.alpha1
+    }
+
+    public static func computeDFAResult(rrMs: [Double]) -> DFAResult? {
+        let rawCount = rrMs.count
+        guard rawCount >= 100 else { return nil }
+
+        // 1. Flag physiologically impossible beats & local-median outliers (excluding center beat)
+        var valid = Array(repeating: true, count: rawCount)
+        var scratch: [Double] = []
+        scratch.reserveCapacity(12)
+
+        for i in 0..<rawCount {
+            let v = rrMs[i]
+            if !v.isFinite || v < 250.0 || v > 2000.0 {
+                valid[i] = false
             }
         }
 
-        let artifactFrac = Double(invalidCount) / Double(rrMs.count)
-        guard artifactFrac <= 0.08, validRRs.count >= 60 else { return nil }
+        for i in 0..<rawCount where valid[i] {
+            scratch.removeAll(keepingCapacity: true)
+            let lo = max(0, i - 5)
+            let hi = min(rawCount - 1, i + 5)
+            for j in lo...hi where j != i && valid[j] {
+                scratch.append(rrMs[j])
+            }
+            guard scratch.count >= 3 else { continue }
+            scratch.sort()
+            let localMed = scratch[scratch.count / 2]
+            // 20% threshold from local neighborhood median (Kubios-style ectopic/artifact detection)
+            let maxDiff = max(60.0, 0.20 * localMed)
+            if abs(rrMs[i] - localMed) > maxDiff {
+                valid[i] = false
+            }
+        }
 
-        let n = validRRs.count
-        let mean = validRRs.reduce(0.0, +) / Double(n)
+        var invalidCount = 0
+        for isValid in valid where !isValid { invalidCount += 1 }
+        let artifactFrac = Double(invalidCount) / Double(rawCount)
 
-        // Integrated profile y(k) = sum_{i=0..k} (RR_i - mean)
+        // 2. Strict 5% artifact gate (Rogers et al. 2021)
+        guard artifactFrac <= 0.05 else { return nil }
+
+        // 3. Linear interpolation replacement (preserves exact beat count & temporal alignment)
+        var corrected = rrMs
+        if invalidCount > 0 {
+            var i = 0
+            while i < rawCount {
+                if valid[i] {
+                    i += 1
+                    continue
+                }
+                let gapStart = i
+                while i < rawCount && !valid[i] { i += 1 }
+                let gapEnd = i - 1
+
+                let leftIdx = gapStart - 1
+                let rightIdx = i < rawCount ? i : -1
+
+                if leftIdx >= 0 && rightIdx >= 0 {
+                    let leftVal = corrected[leftIdx]
+                    let rightVal = corrected[rightIdx]
+                    let span = Double(rightIdx - leftIdx)
+                    for k in gapStart...gapEnd {
+                        let frac = Double(k - leftIdx) / span
+                        corrected[k] = leftVal + frac * (rightVal - leftVal)
+                    }
+                } else if leftIdx >= 0 {
+                    let fill = corrected[leftIdx]
+                    for k in gapStart...gapEnd { corrected[k] = fill }
+                } else if rightIdx >= 0 {
+                    let fill = corrected[rightIdx]
+                    for k in gapStart...gapEnd { corrected[k] = fill }
+                } else {
+                    return nil
+                }
+            }
+        }
+
+        // 4. Zero-mean integrated profile y(k) = sum_{i=0..k} (RR_i - mean)
+        let n = corrected.count
+        let mean = corrected.reduce(0.0, +) / Double(n)
         var y = Array(repeating: 0.0, count: n)
         var running = 0.0
         for i in 0..<n {
-            running += validRRs[i] - mean
+            running += corrected[i] - mean
             y[i] = running
         }
 
-        let scales = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        // 5. Bidirectional non-overlapping linear detrending across scales 4...16
+        let scales = 4...16
         var logN: [Double] = []
         var logF: [Double] = []
         logN.reserveCapacity(scales.count)
@@ -49,9 +134,8 @@ public enum WorkoutAnalytics {
 
         for boxSize in scales {
             let numBoxes = n / boxSize
-            guard numBoxes >= 3 else { continue }
+            guard numBoxes >= 4 else { continue }
 
-            // Precompute x stats for 0..<(boxSize)
             let m = Double(boxSize)
             let meanX = (m - 1.0) * 0.5
             var varX = 0.0
@@ -62,49 +146,91 @@ public enum WorkoutAnalytics {
             guard varX > 1e-9 else { continue }
 
             var sumSqErr = 0.0
+            let remainderOffset = n - numBoxes * boxSize
+
+            // Forward pass (0 ..< numBoxes * boxSize)
             for b in 0..<numBoxes {
                 let base = b * boxSize
-                var sumY = 0.0
-                for j in 0..<boxSize { sumY += y[base + j] }
-                let meanY = sumY / m
-
-                var covXY = 0.0
-                for j in 0..<boxSize {
-                    covXY += (Double(j) - meanX) * (y[base + j] - meanY)
-                }
-                let slope = covXY / varX
-                let intercept = meanY - slope * meanX
-
-                for j in 0..<boxSize {
-                    let trend = intercept + slope * Double(j)
-                    let diff = y[base + j] - trend
-                    sumSqErr += diff * diff
-                }
+                sumSqErr += boxLinearDetrendSSE(y: y, base: base, boxSize: boxSize, m: m, meanX: meanX, varX: varX)
+            }
+            // Backward pass (aligned to end of series so no tail beats are discarded)
+            for b in 0..<numBoxes {
+                let base = remainderOffset + b * boxSize
+                sumSqErr += boxLinearDetrendSSE(y: y, base: base, boxSize: boxSize, m: m, meanX: meanX, varX: varX)
             }
 
-            let rms = (sumSqErr / Double(numBoxes * boxSize)).squareRoot()
+            let totalSamples = Double(2 * numBoxes * boxSize)
+            let rms = (sumSqErr / totalSamples).squareRoot()
             if rms > 1e-9 && rms.isFinite {
                 logN.append(log(m))
                 logF.append(log(rms))
             }
         }
 
-        guard logN.count >= 5 else { return nil }
-        let mx = logN.reduce(0.0, +) / Double(logN.count)
-        let my = logF.reduce(0.0, +) / Double(logF.count)
+        guard logN.count >= 8 else { return nil }
+
+        // 6. OLS log-log linear regression + R² goodness-of-fit check
+        let countD = Double(logN.count)
+        let mx = logN.reduce(0.0, +) / countD
+        let my = logF.reduce(0.0, +) / countD
         var num = 0.0
         var den = 0.0
+        var ssTot = 0.0
         for i in 0..<logN.count {
             let dx = logN[i] - mx
-            num += dx * (logF[i] - my)
+            let dy = logF[i] - my
+            num += dx * dy
             den += dx * dx
+            ssTot += dy * dy
         }
         guard den > 1e-9 else { return nil }
         let alpha1 = num / den
         guard alpha1.isFinite, alpha1 >= 0.15, alpha1 <= 2.5 else { return nil }
-        return alpha1
+
+        let intercept = my - alpha1 * mx
+        var ssRes = 0.0
+        for i in 0..<logN.count {
+            let err = logF[i] - (intercept + alpha1 * logN[i])
+            ssRes += err * err
+        }
+        let rSquared = ssTot > 1e-12 ? max(0.0, min(1.0, 1.0 - (ssRes / ssTot))) : 1.0
+        guard rSquared >= 0.80 else { return nil }
+
+        return DFAResult(
+            alpha1: alpha1,
+            artifactFraction: artifactFrac,
+            beatCount: n,
+            rSquared: rSquared
+        )
     }
 
+    @inline(__always)
+    private static func boxLinearDetrendSSE(
+        y: [Double],
+        base: Int,
+        boxSize: Int,
+        m: Double,
+        meanX: Double,
+        varX: Double
+    ) -> Double {
+        var sumY = 0.0
+        for j in 0..<boxSize { sumY += y[base + j] }
+        let meanY = sumY / m
+
+        var covXY = 0.0
+        for j in 0..<boxSize {
+            covXY += (Double(j) - meanX) * (y[base + j] - meanY)
+        }
+        let slope = covXY / varX
+        let intercept = meanY - slope * meanX
+
+        var sse = 0.0
+        for j in 0..<boxSize {
+            let diff = y[base + j] - (intercept + slope * Double(j))
+            sse += diff * diff
+        }
+        return sse
+    }
     // MARK: - 2. Haversine Distance & Grade Adjusted Pace (GAP)
 
     public static func haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double) -> Double {

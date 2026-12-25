@@ -1316,26 +1316,33 @@ final class H10AnalysisTests: XCTestCase {
     // MARK: - WorkoutAnalytics (DFA-alpha1, GAP, Cardiac Drift, Splits, GPX) Tests
 
     func testWorkoutAnalyticsDFAAlpha1CorrelatedVsNoiseAndArtifactGate() {
-        // 1. Strongly correlated AR(1) physiological RR series -> alpha1 > 0.85
+        // 1. Strongly correlated AR(1) physiological RR series -> alpha1 > 0.85, high R²
         var rngCorr: UInt64 = 12345
         var correlated: [Double] = []
         var state = 0.0
-        for _ in 0..<200 {
+        for _ in 0..<240 {
             rngCorr = rngCorr &* 6364136223846793005 &+ 1442695040888963407
             let u = (Double(rngCorr >> 33) / Double(UInt32.max >> 1)) - 1.0
             state = 0.88 * state + 8.0 * u
             correlated.append(750.0 + state)
         }
-        let a1Corr = WorkoutAnalytics.computeDFAAlpha1(rrMs: correlated)
-        XCTAssertNotNil(a1Corr)
-        if let val = a1Corr {
-            XCTAssertGreaterThan(val, 0.85, "Correlated AR(1) RR series should yield high DFA-alpha1")
+        let resCorr = WorkoutAnalytics.computeDFAResult(rrMs: correlated)
+        XCTAssertNotNil(resCorr)
+        if let res = resCorr {
+            XCTAssertGreaterThan(res.alpha1, 0.85, "Correlated AR(1) RR series should yield high DFA-alpha1")
+            XCTAssertGreaterThan(res.rSquared, 0.90, "Log-log fit should be strongly linear")
+            XCTAssertEqual(res.artifactFraction, 0.0, accuracy: 1e-9)
         }
 
-        // 2. Uncorrelated pseudo-random white noise -> alpha1 near 0.50 (0.30...0.72)
+        // 2. Bidirectional symmetry: reversing the clean series yields the exact same alpha1
+        if let resClean = resCorr, let resRev = WorkoutAnalytics.computeDFAResult(rrMs: Array(correlated.reversed())) {
+            XCTAssertEqual(resClean.alpha1, resRev.alpha1, accuracy: 1e-9, "Bidirectional DFA-alpha1 must be time-reversal symmetric")
+        }
+
+        // 3. Uncorrelated pseudo-random white noise -> alpha1 near 0.50 (< 0.72)
         var rng: UInt64 = 42
         var white: [Double] = []
-        for _ in 0..<200 {
+        for _ in 0..<240 {
             rng = rng &* 6364136223846793005 &+ 1442695040888963407
             let u = (Double(rng >> 33) / Double(UInt32.max >> 1)) - 1.0
             white.append(600.0 + 18.0 * u)
@@ -1343,13 +1350,28 @@ final class H10AnalysisTests: XCTestCase {
         let a1White = WorkoutAnalytics.computeDFAAlpha1(rrMs: white)
         XCTAssertNotNil(a1White)
         if let val = a1White {
-            XCTAssertLessThan(val, 0.75, "Uncorrelated RR series should yield lower DFA-alpha1 near 0.5")
+            XCTAssertLessThan(val, 0.72, "Uncorrelated RR series should yield lower DFA-alpha1 near 0.5")
         }
 
-        // 3. > 5% artifacts -> must return nil
+        // 4. Small ectopic contamination (<= 5%, here 3/240 = 1.25%) -> interpolated cleanly, alpha1 stays close
+        var mildArtifacts = correlated
+        mildArtifacts[40] = 1150.0
+        mildArtifacts[120] = 420.0
+        mildArtifacts[190] = 1080.0
+        if let resClean = resCorr, let resMild = WorkoutAnalytics.computeDFAResult(rrMs: mildArtifacts) {
+            XCTAssertEqual(resMild.artifactFraction, 3.0 / 240.0, accuracy: 0.005)
+            XCTAssertEqual(resMild.alpha1, resClean.alpha1, accuracy: 0.10, "Interpolated mild ectopy should preserve DFA-alpha1")
+        } else {
+            XCTFail("Mild <= 5% artifacts should be interpolated instead of returning nil")
+        }
+
+        // 5. > 5% artifacts (here 15/240 = 6.25%) -> must return nil
         var corrupted = correlated
-        for i in stride(from: 0, to: 180, by: 10) { corrupted[i] = 1900.0 }
+        for i in stride(from: 10, to: 235, by: 16) { corrupted[i] = 1350.0 }
         XCTAssertNil(WorkoutAnalytics.computeDFAAlpha1(rrMs: corrupted), "DFA-alpha1 must return nil when artifact fraction > 5%")
+
+        // 6. Too few beats (< 100) -> must return nil
+        XCTAssertNil(WorkoutAnalytics.computeDFAAlpha1(rrMs: Array(correlated.prefix(80))), "DFA-alpha1 must require >= 100 beats")
     }
 
     func testWorkoutAnalyticsSplitsDriftGAPBestEffortsAndGPXRoundTrip() {

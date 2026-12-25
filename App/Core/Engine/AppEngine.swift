@@ -1698,13 +1698,16 @@ final class AppEngine {
             updateIntervalAssistant(plan: plan, elapsedSec: Int(activeActivityMovingSeconds))
         }
 
-        // Compute DFA-alpha1 every 15 s from the last 120 s of RR intervals;
-        // hold the last valid value for up to 90 s during brief motion artifacts instead of vanishing.
+        // Compute DFA-alpha1 every 15 s from the latest 120 s of RR intervals (anchored to latest RR timestamp
+        // so brief BLE buffering never cuts off the window); hold last valid value for up to 90 s during artifacts.
         if now.timeIntervalSince(lastDFAComputeDate) >= 15.0 {
             lastDFAComputeDate = now
-            let cutoff = now.timeIntervalSince1970 - 120.0
+            let anchorT = rrHistory.last?.t ?? now.timeIntervalSince1970
+            let cutoff = anchorT - 120.0
             let windowRRs = rrHistory.filter { $0.t >= cutoff }.map(\.ms)
-            if let alpha1 = WorkoutAnalytics.computeDFAAlpha1(rrMs: windowRRs) {
+            if let dfaResult = WorkoutAnalytics.computeDFAResult(rrMs: windowRRs) {
+                let alpha1 = dfaResult.alpha1
+                activeActivityCurrentDFAAlpha1 = alpha1
                 activeActivityCurrentDFAAlpha1 = alpha1
                 activeActivityDFAIsStale = false
                 lastValidDFADate = now
