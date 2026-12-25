@@ -621,13 +621,17 @@ struct SleepView: View {
 
     private func deleteSessionAndOrphanedEvents(_ session: SleepSessionRecord) {
         let sid: UUID? = session.id
+        let deletedSleepID = session.id
+        var linkedIDs: [UUID] = []
         let evDesc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == sid })
         if let linked = try? modelContext.fetch(evDesc) {
+            linkedIDs = linked.map(\.id)
             for ev in linked { modelContext.delete(ev) }
         }
         modelContext.delete(session)
         try? modelContext.save()
         engine.refreshMeasuredRestingHR()
+        AppSyncManager.shared.recordDeletedSleep(deletedSleepID, linkedEventIDs: linkedIDs, context: modelContext)
     }
 }
 

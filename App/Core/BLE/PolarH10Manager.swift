@@ -314,6 +314,25 @@ final class PolarH10Manager: NSObject {
         }
     }
 
+    /// Stops and deletes any ongoing/stored H10 internal RR recording without downloading it
+    /// (used when live stream coverage is already complete to avoid a 20–40 s BLE transfer).
+    func stopAndDiscardH10RRRecording(expectedExerciseId: String?) async {
+        guard let deviceId = getCurrentDeviceId(), getConnected() else { return }
+        guard api.isFeatureReady(deviceId, feature: .feature_polar_h10_exercise_recording) else {
+            return
+        }
+        try? await api.stopRecording(deviceId)
+        do {
+            for try await entry in api.listExercises(deviceId) {
+                if expectedExerciseId == nil || entry.entryId == expectedExerciseId {
+                    try? await api.removeExercise(deviceId, entry: entry)
+                }
+            }
+        } catch {
+            // Best-effort cleanup
+        }
+    }
+
     // MARK: - Private Scanning & Streaming
 
     private func startScanningForH10() {

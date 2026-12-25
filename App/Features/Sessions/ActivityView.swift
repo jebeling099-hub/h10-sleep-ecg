@@ -176,12 +176,16 @@ struct ActivityView: View {
                                     engine.cancelHRRCooldown()
                                 }
                                 let aid: UUID? = activity.id
+                                let deletedActID = activity.id
+                                var linkedIDs: [UUID] = []
                                 let evDesc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == aid })
                                 if let linked = try? modelContext.fetch(evDesc) {
+                                    linkedIDs = linked.map(\.id)
                                     for ev in linked { modelContext.delete(ev) }
                                 }
                                 modelContext.delete(activity)
                                 try? modelContext.save()
+                                AppSyncManager.shared.recordDeletedActivity(deletedActID, linkedEventIDs: linkedIDs, context: modelContext)
                             } label: {
                                 Label("Aktivität löschen", systemImage: "trash")
                             }
@@ -727,8 +731,13 @@ struct ActivityView: View {
     }
 
     private func deleteActivities(_ list: [ActivitySessionRecord], at offsets: IndexSet) {
+        let ids = offsets.map { list[$0].id }
         for idx in offsets {
             modelContext.delete(list[idx])
+        }
+        try? modelContext.save()
+        for id in ids {
+            AppSyncManager.shared.recordDeletedActivity(id, context: modelContext)
         }
     }
 }
@@ -782,6 +791,7 @@ struct VoiceCoachSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable private var engine = AppEngine.shared
     @State private var voices: [VoiceOption] = []
+    @State private var isLoadingPreview: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -839,23 +849,52 @@ struct VoiceCoachSettingsSheet: View {
                 }
                 .tint(.orange)
 
-                Section("Stimme & Klang") {
-                    Picker("Stimme", selection: $engine.voiceCoachConfig.voiceIdentifier) {
-                        ForEach(voices) { option in
-                            Text(option.label).tag(option.id)
+                Section {
+                    Picker("Stimm-Engine", selection: $engine.voiceCoachConfig.voiceEngine) {
+                        ForEach(VoiceCoachEngine.allCases) { eng in
+                            Text(eng.displayName).tag(eng)
                         }
                     }
+                    .pickerStyle(.segmented)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Sprechgeschwindigkeit")
-                            Spacer()
-                            Text(String(format: "%.2fx", engine.voiceCoachConfig.speechRate / 0.52))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                    if engine.voiceCoachConfig.voiceEngine == .geminiTTS {
+                        Picker("Charakter-Stimme", selection: $engine.voiceCoachConfig.geminiCharacter) {
+                            ForEach(GeminiVoiceCharacter.allCases) { ch in
+                                Text(ch.displayName).tag(ch)
+                            }
                         }
-                        Slider(value: $engine.voiceCoachConfig.speechRate, in: 0.35...0.65, step: 0.01)
-                            .tint(.orange)
+
+                        Text(engine.voiceCoachConfig.geminiCharacter.shortDescription)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        if KeychainHelper.hasGeminiAPIKey {
+                            Label("Nutzt deinen Gemini API-Key · automatischer Offline-Fallback", systemImage: "sparkles")
+                                .font(.caption2)
+                                .foregroundStyle(.green)
+                        } else {
+                            Label("Kein Gemini API-Key hinterlegt – nutzt bis dahin automatisch die lokale iOS-Stimme.", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                    } else {
+                        Picker("Stimme", selection: $engine.voiceCoachConfig.voiceIdentifier) {
+                            ForEach(voices) { option in
+                                Text(option.label).tag(option.id)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Sprechgeschwindigkeit")
+                                Spacer()
+                                Text(String(format: "%.2fx", engine.voiceCoachConfig.speechRate / 0.52))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Slider(value: $engine.voiceCoachConfig.speechRate, in: 0.35...0.65, step: 0.01)
+                                .tint(.orange)
+                        }
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
@@ -871,12 +910,31 @@ struct VoiceCoachSettingsSheet: View {
                     }
 
                     Button {
-                        engine.previewVoiceCoach()
+                        isLoadingPreview = true
+                        Task {
+                            await engine.previewVoiceCoach()
+                            isLoadingPreview = false
+                        }
                     } label: {
-                        Label("Test-Ansage abspielen", systemImage: "play.circle.fill")
-                            .fontWeight(.semibold)
+                        HStack {
+                            Label("Test-Ansage abspielen", systemImage: "play.circle.fill")
+                                .fontWeight(.semibold)
+                            Spacer()
+                            if isLoadingPreview {
+                                ProgressView()
+                            }
+                        }
                     }
+                    .disabled(isLoadingPreview)
                     .tint(.orange)
+                } header: {
+                    Text("Stimme & Klang")
+                } footer: {
+                    if engine.voiceCoachConfig.voiceEngine == .iosSystem {
+                        Text("Tipp für deutlich bessere Offline-Stimmen: iOS-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch → dort kostenlose „Erweitert“- oder „Premium“-Stimmen herunterladen.")
+                    } else {
+                        Text("KI-Studio-Stimmen sind ausdrucksstarke Charakter-Stimmen (keine urheberrechtlich geschützten Promi-Synchronstimmen). Bei Funkloch wechselt die App nahtlos auf die lokale iOS-Stimme.")
+                    }
                 }
             }
             .navigationTitle("Sprachansager")

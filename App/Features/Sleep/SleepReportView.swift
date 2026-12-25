@@ -110,14 +110,18 @@ struct SleepReportView: View {
             Button("Abbrechen", role: .cancel) {}
             Button("Löschen", role: .destructive) {
                 let sid: UUID? = record.id
+                let deletedSleepID = record.id
+                var linkedIDs: [UUID] = []
                 isDeleting = true
                 let evDesc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == sid })
                 if let linked = try? modelContext.fetch(evDesc) {
+                    linkedIDs = linked.map(\.id)
                     for ev in linked { modelContext.delete(ev) }
                 }
                 modelContext.delete(record)
                 try? modelContext.save()
                 AppEngine.shared.refreshMeasuredRestingHR()
+                AppSyncManager.shared.recordDeletedSleep(deletedSleepID, linkedEventIDs: linkedIDs, context: modelContext)
                 dismiss()
             }
         } message: {
@@ -241,15 +245,15 @@ struct SleepReportView: View {
     }
 
     private func overviewStatsCard(result: SleepAnalysisResult, insights: SleepNightInsights) -> some View {
-        let latencyText = insights.onsetLatencyMinutes.map { "\(Int($0.rounded())) min" } ?? "–"
+        let actVals = decodedEpochs.compactMap(\.activity).filter { $0.isFinite && $0 >= 0 }
+        let avgActivity: Double? = actVals.isEmpty ? nil : (actVals.reduce(0.0, +) / Double(actVals.count))
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)], spacing: 10) {
             statTile(title: "Im Bett ab", value: AppFormatters.time(record.startDate), icon: "bed.double.fill", color: .purple)
-            statTile(title: "Eingeschlafen", value: AppFormatters.time(timestamp: result.sleepOnset), icon: "moon.fill", color: .indigo)
-            statTile(title: "Einschlaflatenz", value: latencyText, icon: "hourglass", color: .cyan)
             statTile(title: "Aufgewacht", value: AppFormatters.time(timestamp: result.wakeTime), icon: "sun.max.fill", color: .orange)
             statTile(title: "Ruhepuls", value: AppFormatters.value(result.restingHR, decimals: 0, unit: "bpm"), icon: "heart.fill", color: .red)
             statTile(title: "Ø RMSSD", value: AppFormatters.value(result.avgRMSSD, decimals: 0, unit: "ms"), icon: "waveform.path.ecg", color: .green)
             statTile(title: "Ø Atmung", value: AppFormatters.value(result.avgRespirationRate, decimals: 1, unit: "/min"), icon: "lungs.fill", color: .teal)
+            statTile(title: "Ø Bewegung", value: AppFormatters.value(avgActivity, decimals: 1, unit: "mg"), icon: "figure.walk.motion", color: .orange)
         }
     }
 
@@ -425,6 +429,7 @@ struct SleepReportView: View {
                         subjectiveRecovery = (isSelected ? nil : value)
                         record.subjectiveRecovery = subjectiveRecovery
                         try? modelContext.save()
+                        AppSyncManager.shared.syncIfConfigured(context: modelContext, silent: true)
                     } label: {
                         VStack(spacing: 3) {
                             Text("\(value)")
@@ -456,6 +461,7 @@ struct SleepReportView: View {
                         }
                         record.contextTags = selectedTags
                         try? modelContext.save()
+                        AppSyncManager.shared.syncIfConfigured(context: modelContext, silent: true)
                     } label: {
                         Label(tag.displayName, systemImage: tag.iconName)
                             .font(.caption.weight(.medium))
@@ -501,7 +507,6 @@ struct SleepReportView: View {
             StageRow(stage: .awake, minutes: Double(insights.displayWasoMinutes))
         ]
         let sumSleepStr = AppFormatters.duration(minutes: Double(insights.displayTotalSleepMinutes))
-        let latText = insights.onsetLatencyMinutes.map { " · Einschlaflatenz: \(Int($0.rounded())) min (vor Einschlafen)" } ?? ""
 
         return VStack(alignment: .leading, spacing: 12) {
             Text("Schlafphasen")
@@ -542,7 +547,7 @@ struct SleepReportView: View {
                 }
             }
 
-            Text("Tief + REM + Leicht = \(sumSleepStr) Gesamtschlaf\(latText)")
+            Text("Tief + REM + Leicht = \(sumSleepStr) Gesamtschlaf")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -709,6 +714,13 @@ struct SleepReportView: View {
             guard let v = ep.respirationRate, v.isFinite else { return nil }
             return EpochMetricPoint(id: idx, date: Date(timeIntervalSince1970: ep.start), value: v)
         }
+        let movementPoints: [EpochMetricPoint] = decodedEpochs.enumerated().compactMap { idx, ep in
+            guard let v = ep.activity, v.isFinite, v >= 0 else { return nil }
+            return EpochMetricPoint(id: idx, date: Date(timeIntervalSince1970: ep.start), value: v)
+        }
+        let movementAvg: Double? = movementPoints.isEmpty ? nil : (movementPoints.reduce(0.0) { $0 + $1.value } / Double(movementPoints.count))
+        let movementMax: Double? = movementPoints.map(\.value).max()
+        let movementSpikes: Int = movementPoints.filter { $0.value > 25.0 }.count
 
         return VStack(alignment: .leading, spacing: 18) {
             Text("Verlauf über die Nacht")
@@ -717,6 +729,14 @@ struct SleepReportView: View {
             metricChart(title: "Herzfrequenz (bpm)", unit: "bpm", color: .red, points: hrPoints)
             metricChart(title: "HRV / RMSSD (ms)", unit: "ms", color: .green, points: rmssdPoints)
             metricChart(title: "Atemfrequenz (/min)", unit: "/min", color: .teal, points: respPoints)
+            VStack(alignment: .leading, spacing: 4) {
+                metricChart(title: "Bewegung / Unruhe (mg)", unit: "mg", color: .orange, points: movementPoints)
+                if movementPoints.count >= 2, let avg = movementAvg, let maxV = movementMax {
+                    Text(String(format: "Ø %.1f mg · Max %.0f mg · %d Bewegungs-Spitzen (> 25 mg)", avg, maxV, movementSpikes).replacingOccurrences(of: ".", with: ","))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
         .appCard()
     }

@@ -53,6 +53,7 @@ struct EventDetailView: View {
                 onDeleted?(deletedID)
                 modelContext.delete(record)
                 try? modelContext.save()
+                AppSyncManager.shared.recordDeletedEvent(deletedID, context: modelContext)
                 dismiss()
             }
         } message: {

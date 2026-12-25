@@ -132,16 +132,20 @@ struct ActivityReportView: View {
             Button("Abbrechen", role: .cancel) {}
             Button("Löschen", role: .destructive) {
                 let aid: UUID? = record.id
+                let deletedActID = record.id
+                var linkedIDs: [UUID] = []
                 isDeleting = true
                 if engine.hrrTargetActivityID == aid {
                     engine.cancelHRRCooldown()
                 }
                 let evDesc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == aid })
                 if let linked = try? modelContext.fetch(evDesc) {
+                    linkedIDs = linked.map(\.id)
                     for ev in linked { modelContext.delete(ev) }
                 }
                 modelContext.delete(record)
                 try? modelContext.save()
+                AppSyncManager.shared.recordDeletedActivity(deletedActID, linkedEventIDs: linkedIDs, context: modelContext)
                 dismiss()
             }
         } message: {

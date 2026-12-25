@@ -108,10 +108,14 @@ struct SessionEventsView: View {
 
     private func deleteItems(at offsets: IndexSet) {
         let targets = offsets.map { filteredEvents[$0] }
+        let ids = targets.map(\.id)
         for target in targets {
             deletedIDs.insert(target.id)
             modelContext.delete(target)
         }
         try? modelContext.save()
+        for id in ids {
+            AppSyncManager.shared.recordDeletedEvent(id, context: modelContext)
+        }
     }
 }

@@ -125,24 +125,6 @@ public enum SleepInsightsGenerator {
             ))
         }
 
-        // Onset latency
-        if let lat = latencyMin {
-            let latInt = Int(lat.rounded())
-            if lat >= 5.0 && lat <= 20.0 {
-                strengths.append(SleepInsightItem(
-                    id: "lat_good",
-                    title: "Schnelles, natürliches Einschlafen",
-                    detail: "Einschlaflatenz von \(latInt) min nach dem Start der Aufzeichnung."
-                ))
-            } else if lat > 30.0 {
-                improvements.append(SleepInsightItem(
-                    id: "lat_high",
-                    title: "Verlängerte Einschlaflatenz (\(latInt) min)",
-                    detail: "Du hast über 30 Minuten zum Einschlafen gebraucht – abendliches Runterfahren oder frühere Mahlzeiten können helfen."
-                ))
-            }
-        }
-
         // Efficiency & WASO
         if safeEfficiency >= 0.90 && safeWasoMin <= 20.0 {
             strengths.append(SleepInsightItem(

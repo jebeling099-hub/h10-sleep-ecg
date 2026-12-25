@@ -19,6 +19,11 @@ struct AppBackupPayload: Codable {
     let activities: [ActivityDTO]
     let rhythmEvents: [RhythmEventDTO]
     let liveSessions: [LiveSessionDTO]
+    /// Optional tombstones (for automatic deletion sync across iPhone & iPad).
+    let deletedSleepIDs: [UUID]?
+    let deletedActivityIDs: [UUID]?
+    let deletedEventIDs: [UUID]?
+    let deletedShoeIDs: [UUID]?
 
     struct ShoeDTO: Codable {
         let id: UUID
@@ -46,6 +51,7 @@ struct AppBackupPayload: Codable {
         let smartAlarmTriggeredAt: Date?
         let smartAlarmReasonRaw: String?
         let smartAlarmTargetTime: Date?
+        let smartAlarmDetailText: String?
         let savedAIAnalysis: String?
         let savedAIAnalysisDate: Date?
     }
@@ -119,9 +125,14 @@ struct AppBackupRestoreReport {
     let importedEvents: Int
     let importedShoes: Int
     let importedMemories: Int
+    let deletedCount: Int
 
     var summaryText: String {
-        "Wiederhergestellt: \(importedSleeps) Nächte, \(importedActivities) Aktivitäten, \(importedEvents) Ereignisse, \(importedShoes) Schuhe, \(importedMemories) KI-Infos."
+        var base = "Wiederhergestellt: \(importedSleeps) Nächte, \(importedActivities) Aktivitäten, \(importedEvents) Ereignisse, \(importedShoes) Schuhe, \(importedMemories) KI-Infos."
+        if deletedCount > 0 {
+            base += " (\(deletedCount) gelöschte Einträge synchron entfernt.)"
+        }
+        return base
     }
 }
 
@@ -140,6 +151,7 @@ enum AppBackupError: LocalizedError {
 enum AppBackupManager {
     static func exportBackupData(context: ModelContext) throws -> Data {
         let engine = AppEngine.shared
+        let sync = AppSyncManager.shared
         let sleeps = try context.fetch(FetchDescriptor<SleepSessionRecord>())
         let acts = try context.fetch(FetchDescriptor<ActivitySessionRecord>())
         let events = try context.fetch(FetchDescriptor<RhythmEventRecord>())
@@ -166,6 +178,7 @@ enum AppBackupManager {
                     subjectiveRecovery: $0.subjectiveRecovery, contextTagsRaw: $0.contextTagsRaw,
                     smartAlarmTriggeredAt: $0.smartAlarmTriggeredAt, smartAlarmReasonRaw: $0.smartAlarmReasonRaw,
                     smartAlarmTargetTime: $0.smartAlarmTargetTime,
+                    smartAlarmDetailText: $0.smartAlarmDetailText,
                     savedAIAnalysis: $0.savedAIAnalysis, savedAIAnalysisDate: $0.savedAIAnalysisDate
                 )
             },
@@ -198,7 +211,11 @@ enum AppBackupManager {
             },
             liveSessions: lives.map {
                 .init(id: $0.id, startDate: $0.startDate, endDate: $0.endDate, deviceName: $0.deviceName)
-            }
+            },
+            deletedSleepIDs: Array(sync.deletedSleepIDs),
+            deletedActivityIDs: Array(sync.deletedActivityIDs),
+            deletedEventIDs: Array(sync.deletedEventIDs),
+            deletedShoeIDs: Array(sync.deletedShoeIDs)
         )
 
         let encoder = JSONEncoder()
@@ -242,17 +259,54 @@ enum AppBackupManager {
             throw AppBackupError.unsupportedSchema(payload.schemaVersion)
         }
 
+        // 1. Merge incoming tombstones so deletions propagate cleanly across devices
+        let sync = AppSyncManager.shared
+        sync.mergeTombstones(
+            sleeps: payload.deletedSleepIDs ?? [],
+            activities: payload.deletedActivityIDs ?? [],
+            events: payload.deletedEventIDs ?? [],
+            shoes: payload.deletedShoeIDs ?? []
+        )
+        let tombSleeps = sync.deletedSleepIDs
+        let tombActs = sync.deletedActivityIDs
+        let tombEvents = sync.deletedEventIDs
+        let tombShoes = sync.deletedShoeIDs
+
+        // 2. Delete any local records matching merged tombstones
+        let localSleeps = try context.fetch(FetchDescriptor<SleepSessionRecord>())
+        let localActs = try context.fetch(FetchDescriptor<ActivitySessionRecord>())
+        let localEvents = try context.fetch(FetchDescriptor<RhythmEventRecord>())
+        let localShoes = try context.fetch(FetchDescriptor<ShoeRecord>())
+        var deletedCount = 0
+
+        for rec in localSleeps where tombSleeps.contains(rec.id) {
+            context.delete(rec)
+            deletedCount += 1
+        }
+        for rec in localActs where tombActs.contains(rec.id) {
+            context.delete(rec)
+            deletedCount += 1
+        }
+        for rec in localEvents where tombEvents.contains(rec.id) {
+            context.delete(rec)
+            deletedCount += 1
+        }
+        for rec in localShoes where tombShoes.contains(rec.id) {
+            context.delete(rec)
+            deletedCount += 1
+        }
+
         // Existing IDs for safe, duplicate-free merge (updated in-loop so duplicates inside the JSON cannot crash SwiftData)
-        var existingSleepIDs = Set((try context.fetch(FetchDescriptor<SleepSessionRecord>())).map(\.id))
-        var existingActIDs = Set((try context.fetch(FetchDescriptor<ActivitySessionRecord>())).map(\.id))
-        var existingEventIDs = Set((try context.fetch(FetchDescriptor<RhythmEventRecord>())).map(\.id))
+        var existingSleepIDs = Set(localSleeps.filter { !tombSleeps.contains($0.id) }.map(\.id))
+        var existingActIDs = Set(localActs.filter { !tombActs.contains($0.id) }.map(\.id))
+        var existingEventIDs = Set(localEvents.filter { !tombEvents.contains($0.id) }.map(\.id))
         var existingLiveIDs = Set((try context.fetch(FetchDescriptor<LiveSessionRecord>())).map(\.id))
-        let existingShoes = try context.fetch(FetchDescriptor<ShoeRecord>())
-        var existingShoeIDs = Set(existingShoes.map(\.id))
-        var hasDefaultShoe = existingShoes.contains(where: \.isDefault)
+        let remainingShoes = localShoes.filter { !tombShoes.contains($0.id) }
+        var existingShoeIDs = Set(remainingShoes.map(\.id))
+        var hasDefaultShoe = remainingShoes.contains(where: \.isDefault)
 
         var impSleeps = 0
-        for s in payload.sleepSessions where !existingSleepIDs.contains(s.id) {
+        for s in payload.sleepSessions where !existingSleepIDs.contains(s.id) && !tombSleeps.contains(s.id) {
             existingSleepIDs.insert(s.id)
             let rec = SleepSessionRecord(id: s.id, startDate: s.startDate)
             rec.endDate = s.endDate
@@ -270,6 +324,7 @@ enum AppBackupManager {
             rec.smartAlarmTriggeredAt = s.smartAlarmTriggeredAt
             rec.smartAlarmReasonRaw = s.smartAlarmReasonRaw
             rec.smartAlarmTargetTime = s.smartAlarmTargetTime
+            rec.smartAlarmDetailText = s.smartAlarmDetailText
             rec.savedAIAnalysis = s.savedAIAnalysis
             rec.savedAIAnalysisDate = s.savedAIAnalysisDate
             context.insert(rec)
@@ -277,7 +332,7 @@ enum AppBackupManager {
         }
 
         var impActs = 0
-        for a in payload.activities where !existingActIDs.contains(a.id) {
+        for a in payload.activities where !existingActIDs.contains(a.id) && !tombActs.contains(a.id) {
             existingActIDs.insert(a.id)
             let type = ActivityType(rawValue: a.activityTypeRaw) ?? .other
             let rec = ActivitySessionRecord(id: a.id, activityType: type, startDate: a.startDate, highFrequencyECG: a.highFrequencyECG, gpsEnabled: a.gpsEnabled)
@@ -319,7 +374,7 @@ enum AppBackupManager {
         }
 
         var impEvents = 0
-        for e in payload.rhythmEvents where !existingEventIDs.contains(e.id) {
+        for e in payload.rhythmEvents where !existingEventIDs.contains(e.id) && !tombEvents.contains(e.id) {
             guard let parsedType = RhythmEventType(rawValue: e.typeRaw) else { continue }
             existingEventIDs.insert(e.id)
             let synthetic = RhythmEvent(
@@ -348,7 +403,7 @@ enum AppBackupManager {
         }
 
         var impShoes = 0
-        for sh in payload.shoes where !existingShoeIDs.contains(sh.id) {
+        for sh in payload.shoes where !existingShoeIDs.contains(sh.id) && !tombShoes.contains(sh.id) {
             existingShoeIDs.insert(sh.id)
             let makeDefault = sh.isDefault && !hasDefaultShoe
             if makeDefault { hasDefaultShoe = true }
@@ -380,7 +435,8 @@ enum AppBackupManager {
             importedActivities: impActs,
             importedEvents: impEvents,
             importedShoes: impShoes,
-            importedMemories: impMemories
+            importedMemories: impMemories,
+            deletedCount: deletedCount
         )
     }
 }

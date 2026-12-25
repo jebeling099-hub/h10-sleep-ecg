@@ -2,8 +2,98 @@ import Foundation
 import AVFoundation
 import H10Analysis
 
+enum VoiceCoachEngine: String, Codable, CaseIterable, Identifiable, Sendable {
+    case geminiTTS
+    case iosSystem
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .geminiTTS: return "KI-Studio (Gemini)"
+        case .iosSystem: return "Lokal (Offline)"
+        }
+    }
+}
+
+enum GeminiVoiceCharacter: String, Codable, CaseIterable, Identifiable, Sendable {
+    case cinemaTrailer
+    case energeticCoach
+    case docuNarrator
+    case runningBuddy
+    case studioFemale
+    case calmMindful
+    case sportsCommentator
+    case drillSergeant
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .cinemaTrailer: return "Kino-Trailer (Tief & Episch)"
+        case .energeticCoach: return "Power-Coach (Motivierend)"
+        case .docuNarrator: return "Doku-Sprecher (Souverän & Ruhig)"
+        case .runningBuddy: return "Lauf-Buddy (Locker & Sympathisch)"
+        case .studioFemale: return "Studio-Sprecherin (Klar & Modern)"
+        case .calmMindful: return "Ausdauer-Guide (Warm & Entspannt)"
+        case .sportsCommentator: return "Live-Kommentator (Mitreißend)"
+        case .drillSergeant: return "Drill-Coach (Direkt & Knackig)"
+        }
+    }
+
+    var shortDescription: String {
+        switch self {
+        case .cinemaTrailer: return "Tiefe, markante Blockbuster-Stimme mit ruhiger Dramatik."
+        case .energeticCoach: return "Energischer Profi-Lauftrainer mit positiver Motivation."
+        case .docuNarrator: return "Ruhige, souveräne Dokumentarfilm-Stimme."
+        case .runningBuddy: return "Freundlicher, lockerer Trainingspartner an deiner Seite."
+        case .studioFemale: return "Sehr klare, natürliche weibliche Studio-Stimme."
+        case .calmMindful: return "Warme, entspannte Stimme für lockere Ausdauer-Einheiten."
+        case .sportsCommentator: return "Begeisterter Live-Sportkommentator mit Tempo."
+        case .drillSergeant: return "Strenger, direkter und knackig-kurzer Fitness-Coach."
+        }
+    }
+
+    var voiceName: String {
+        switch self {
+        case .cinemaTrailer: return "Charon"
+        case .energeticCoach: return "Fenrir"
+        case .docuNarrator: return "Orus"
+        case .runningBuddy: return "Puck"
+        case .studioFemale: return "Kore"
+        case .calmMindful: return "Aoede"
+        case .sportsCommentator: return "Zephyr"
+        case .drillSergeant: return "Algenib"
+        }
+    }
+
+    var stylePrompt: String {
+        switch self {
+        case .cinemaTrailer:
+            return "Sprich wie eine tiefe, markante, ruhige deutsche Kinotrailer-Stimme mit leichter Dramatik und sonorem Ton:"
+        case .energeticCoach:
+            return "Sprich wie ein energischer, professioneller deutscher Lauftrainer, der klar und motivierend anfeuert:"
+        case .docuNarrator:
+            return "Sprich wie ein ruhiger, tiefer, souveräner deutscher Dokumentarfilm-Sprecher, sachlich und angenehm:"
+        case .runningBuddy:
+            return "Sprich wie ein lockerer, freundlicher, sympathischer deutscher Trainingspartner beim gemeinsamen Lauf:"
+        case .studioFemale:
+            return "Sprich wie eine sehr klare, moderne, natürliche deutsche Studio-Sprecherin, präzise und angenehm:"
+        case .calmMindful:
+            return "Sprich wie eine warme, ruhige, entspannte deutsche Ausdauer-Trainerin mit ausgeglichenem Tempo:"
+        case .sportsCommentator:
+            return "Sprich wie ein begeisterter, lebendiger deutscher Live-Sportkommentator, dynamisch aber gut verständlich:"
+        case .drillSergeant:
+            return "Sprich wie ein direkter, knackig-kurzer, fordernder deutscher Fitness-Drill-Coach:"
+        }
+    }
+}
+
 struct VoiceCoachConfig: Codable, Equatable, Sendable {
     var isEnabled: Bool = true
+    var voiceEngine: VoiceCoachEngine = .geminiTTS
+    var geminiCharacter: GeminiVoiceCharacter = .energeticCoach
+
     /// Time interval in minutes (`0` = off, `1, 2, 3, 5, 10, 15, 20, 30`).
     var timeIntervalMinutes: Int = 5
     /// Distance interval in meters (`0` = off, `500, 1000, 2000, 5000`).
@@ -28,7 +118,7 @@ struct VoiceCoachConfig: Codable, Equatable, Sendable {
     var announceAutoPause: Bool = true
     var announceIntervals: Bool = true
 
-    // Voice & sound
+    // Local iOS Voice & sound
     var voiceIdentifier: String = ""
     var speechRate: Double = 0.52
     var volume: Double = 0.90
@@ -36,7 +126,8 @@ struct VoiceCoachConfig: Codable, Equatable, Sendable {
     static let `default` = VoiceCoachConfig()
 
     private enum CodingKeys: String, CodingKey {
-        case isEnabled, timeIntervalMinutes, distanceIntervalMeters
+        case isEnabled, voiceEngine, geminiCharacter
+        case timeIntervalMinutes, distanceIntervalMeters
         case includeCurrentHR, includeAvgHR, includeHRZone, includeDFAAlpha1, includeHRV
         case includeDuration, includeDistance, includeCurrentPaceOrSpeed, includeAvgPaceOrSpeed
         case includeCadence, includeElevation
@@ -49,6 +140,8 @@ struct VoiceCoachConfig: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        voiceEngine = try c.decodeIfPresent(VoiceCoachEngine.self, forKey: .voiceEngine) ?? .geminiTTS
+        geminiCharacter = try c.decodeIfPresent(GeminiVoiceCharacter.self, forKey: .geminiCharacter) ?? .energeticCoach
         timeIntervalMinutes = try c.decodeIfPresent(Int.self, forKey: .timeIntervalMinutes) ?? 5
         distanceIntervalMeters = try c.decodeIfPresent(Int.self, forKey: .distanceIntervalMeters) ?? 1000
         includeCurrentHR = try c.decodeIfPresent(Bool.self, forKey: .includeCurrentHR) ?? true
@@ -94,12 +187,16 @@ struct VoiceOption: Identifiable, Hashable, Sendable {
     let label: String
 }
 
-/// Configurable German hands-free audio coach (`AVSpeechSynthesizer` with `.duckOthers`)
-/// for periodic time/distance updates, HR/DFA-alpha1/HRV/pace/cadence metrics, zone & DFA threshold alerts,
-/// auto-pause, and interval transitions.
+/// Configurable German hands-free audio coach supporting both:
+/// - **Gemini TTS Studio Voices** (8 expressive German character presets via `gemini-2.5-flash-preview-tts`)
+/// - **Local iOS `AVSpeechSynthesizer` Voices** (100% offline fallback & selectable quality voices)
 @MainActor
-final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate {
+final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
+    private static let ttsEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"
+
     private let synthesizer = AVSpeechSynthesizer()
+    private var audioPlayer: AVAudioPlayer?
+    private var activeTTSTask: Task<Void, Never>?
     private var lastZoneAlertTime: Date = .distantPast
     private var lastDFAAlertTime: Date = .distantPast
     private var lastOffRouteTime: Date = .distantPast
@@ -145,32 +242,21 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking(at: .word)
-        }
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
-        try? session.setActive(true)
-        isAudioSessionActive = true
-
-        let utterance = AVSpeechUtterance(string: trimmed)
-        if !config.voiceIdentifier.isEmpty, let customVoice = AVSpeechSynthesisVoice(identifier: config.voiceIdentifier) {
-            utterance.voice = customVoice
+        activeTTSTask?.cancel()
+        if config.voiceEngine == .geminiTTS, let apiKey = KeychainHelper.loadGeminiAPIKey(), !apiKey.isEmpty {
+            activeTTSTask = Task { [weak self] in
+                guard let self = self else { return }
+                let played = await self.speakWithGeminiTTS(text: trimmed, apiKey: apiKey, config: config)
+                if !played && !Task.isCancelled {
+                    self.speakLocally(trimmed, config: config)
+                }
+            }
         } else {
-            utterance.voice = AVSpeechSynthesisVoice(language: "de-DE")
+            speakLocally(trimmed, config: config)
         }
-        utterance.rate = Float(min(0.68, max(0.30, config.speechRate)))
-        utterance.volume = Float(min(1.0, max(0.15, config.volume)))
-        activeUtterance = utterance
-        synthesizer.speak(utterance)
     }
 
-    func announcePeriodicUpdate(header: String?, snapshot: VoiceCoachSnapshot, config: VoiceCoachConfig) {
-        let message = composeAnnouncement(header: header, snapshot: snapshot, config: config)
-        speak(message, config: config)
-    }
-
-    func preview(config: VoiceCoachConfig) {
+    func preview(config: VoiceCoachConfig) async {
         let sample = VoiceCoachSnapshot(
             activityType: .running,
             durationSeconds: 18 * 60 + 25,
@@ -188,7 +274,151 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate {
             elevationGainMeters: 42
         )
         let msg = composeAnnouncement(header: "Test-Ansage.", snapshot: sample, config: config)
-        speak(msg, config: config)
+        activeTTSTask?.cancel()
+
+        if config.voiceEngine == .geminiTTS, let apiKey = KeychainHelper.loadGeminiAPIKey(), !apiKey.isEmpty {
+            let played = await speakWithGeminiTTS(text: msg, apiKey: apiKey, config: config)
+            if !played {
+                speakLocally(msg, config: config)
+            }
+        } else {
+            speakLocally(msg, config: config)
+        }
+    }
+
+    private func speakLocally(_ text: String, config: VoiceCoachConfig) {
+        audioPlayer?.stop()
+        audioPlayer = nil
+
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .word)
+        }
+        activateSpokenAudioSession()
+
+        let utterance = AVSpeechUtterance(string: text)
+        if !config.voiceIdentifier.isEmpty, let customVoice = AVSpeechSynthesisVoice(identifier: config.voiceIdentifier) {
+            utterance.voice = customVoice
+        } else {
+            utterance.voice = AVSpeechSynthesisVoice(language: "de-DE")
+        }
+        utterance.rate = Float(min(0.68, max(0.30, config.speechRate)))
+        utterance.volume = Float(min(1.0, max(0.15, config.volume)))
+        activeUtterance = utterance
+        synthesizer.speak(utterance)
+    }
+
+    private func speakWithGeminiTTS(text: String, apiKey: String, config: VoiceCoachConfig) async -> Bool {
+        guard let url = URL(string: Self.ttsEndpoint) else { return false }
+
+        let character = config.geminiCharacter
+        let prompt = "\(character.stylePrompt)\n\(text)"
+        let body: [String: Any] = [
+            "contents": [
+                [
+                    "role": "user",
+                    "parts": [["text": prompt]]
+                ]
+            ],
+            "generationConfig": [
+                "responseModalities": ["AUDIO"],
+                "speechConfig": [
+                    "voiceConfig": [
+                        "prebuiltVoiceConfig": [
+                            "voiceName": character.voiceName
+                        ]
+                    ]
+                ]
+            ]
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 7.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+        guard let httpBody = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        request.httpBody = httpBody
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard !Task.isCancelled else { return false }
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return false
+            }
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let candidates = json["candidates"] as? [[String: Any]],
+                  let content = candidates.first?["content"] as? [String: Any],
+                  let parts = content["parts"] as? [[String: Any]],
+                  let inlineData = parts.first(where: { $0["inlineData"] != nil })?["inlineData"] as? [String: Any],
+                  let base64 = inlineData["data"] as? String,
+                  let rawAudio = Data(base64Encoded: base64),
+                  !rawAudio.isEmpty else {
+                return false
+            }
+
+            let mime = (inlineData["mimeType"] as? String ?? "").lowercased()
+            let playableData: Data
+            if mime.contains("pcm") || mime.contains("l16") {
+                let sampleRate = Self.parseSampleRate(from: mime) ?? 24_000
+                playableData = Self.wrapPCMAsWAV(pcmData: rawAudio, sampleRate: sampleRate, channels: 1, bitsPerSample: 16)
+            } else {
+                playableData = rawAudio
+            }
+
+            if synthesizer.isSpeaking {
+                synthesizer.stopSpeaking(at: .immediate)
+            }
+            audioPlayer?.stop()
+
+            activateSpokenAudioSession()
+            let player = try AVAudioPlayer(data: playableData)
+            player.delegate = self
+            player.volume = Float(min(1.0, max(0.15, config.volume)))
+            player.prepareToPlay()
+            audioPlayer = player
+            return player.play()
+        } catch {
+            return false
+        }
+    }
+
+    private static func parseSampleRate(from mime: String) -> Int? {
+        for token in mime.split(separator: ";") {
+            let clean = token.trimmingCharacters(in: .whitespaces).lowercased()
+            if clean.hasPrefix("rate=") {
+                return Int(clean.dropFirst("rate=".count))
+            }
+        }
+        return nil
+    }
+
+    private static func wrapPCMAsWAV(pcmData: Data, sampleRate: Int, channels: Int, bitsPerSample: Int) -> Data {
+        let byteRate = sampleRate * channels * (bitsPerSample / 8)
+        let blockAlign = channels * (bitsPerSample / 8)
+        let dataSize = UInt32(pcmData.count)
+        let chunkSize = UInt32(36) + dataSize
+
+        var wav = Data(capacity: 44 + pcmData.count)
+        wav.append(contentsOf: "RIFF".utf8)
+        wav.appendLE(chunkSize)
+        wav.append(contentsOf: "WAVE".utf8)
+        wav.append(contentsOf: "fmt ".utf8)
+        wav.appendLE(UInt32(16)) // PCM subchunk size
+        wav.appendLE(UInt16(1))  // Audio format = PCM
+        wav.appendLE(UInt16(channels))
+        wav.appendLE(UInt32(sampleRate))
+        wav.appendLE(UInt32(byteRate))
+        wav.appendLE(UInt16(blockAlign))
+        wav.appendLE(UInt16(bitsPerSample))
+        wav.append(contentsOf: "data".utf8)
+        wav.appendLE(dataSize)
+        wav.append(pcmData)
+        return wav
+    }
+
+    func announcePeriodicUpdate(header: String?, snapshot: VoiceCoachSnapshot, config: VoiceCoachConfig) {
+        let message = composeAnnouncement(header: header, snapshot: snapshot, config: config)
+        speak(message, config: config)
     }
 
     func composeAnnouncement(header: String?, snapshot: VoiceCoachSnapshot, config: VoiceCoachConfig) -> String {
@@ -318,6 +548,10 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func stop() {
+        activeTTSTask?.cancel()
+        activeTTSTask = nil
+        audioPlayer?.stop()
+        audioPlayer = nil
         activeUtterance = nil
         synthesizer.stopSpeaking(at: .immediate)
         lastZoneAlertTime = .distantPast
@@ -347,10 +581,31 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate {
         return "\(mins) Minuten \(secs)"
     }
 
+    private func activateSpokenAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
+        try? session.setActive(true)
+        isAudioSessionActive = true
+    }
+
     private func deactivateAudioSessionIfNeeded() {
         guard isAudioSessionActive else { return }
         isAudioSessionActive = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    // MARK: - Delegates
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            if self.audioPlayer === player {
+                self.audioPlayer = nil
+                if !self.synthesizer.isSpeaking {
+                    self.deactivateAudioSessionIfNeeded()
+                }
+            }
+        }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
@@ -358,7 +613,7 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate {
             guard let self = self else { return }
             if self.activeUtterance === utterance {
                 self.activeUtterance = nil
-                if !synthesizer.isSpeaking {
+                if !synthesizer.isSpeaking && self.audioPlayer == nil {
                     self.deactivateAudioSessionIfNeeded()
                 }
             }
@@ -370,10 +625,19 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate {
             guard let self = self else { return }
             if self.activeUtterance === utterance {
                 self.activeUtterance = nil
-                if !synthesizer.isSpeaking {
+                if !synthesizer.isSpeaking && self.audioPlayer == nil {
                     self.deactivateAudioSessionIfNeeded()
                 }
             }
+        }
+    }
+}
+
+private extension Data {
+    mutating func appendLE<T: FixedWidthInteger>(_ value: T) {
+        var le = value.littleEndian
+        Swift.withUnsafeBytes(of: &le) { bytes in
+            append(contentsOf: bytes)
         }
     }
 }

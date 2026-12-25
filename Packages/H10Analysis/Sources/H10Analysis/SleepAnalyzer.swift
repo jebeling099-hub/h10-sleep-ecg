@@ -217,6 +217,7 @@ public enum SleepAnalyzer {
             let localSleepHR = symmetricLocalSleepHRMedian(
                 epochs: workingEpochs,
                 isAwake: isAwake,
+                centerIndex: i,
                 centerTime: ep.start,
                 halfWindowSec: halfWindowSec
             )
@@ -544,7 +545,7 @@ public enum SleepAnalyzer {
             }
         }
 
-        let batchResps = RSARespirationEstimator.estimatePerEpoch(rawRR: sortedRaw, epochs: out)
+        let batchResps = RSARespirationEstimator.estimatePerEpoch(rawRR: sortedRaw, epochs: out, onlyMissing: true)
         for i in 0..<out.count where out[i].respirationRate == nil {
             out[i].respirationRate = batchResps[i]
         }
@@ -779,20 +780,31 @@ public enum SleepAnalyzer {
     private static func symmetricLocalSleepHRMedian(
         epochs: [EpochSummary],
         isAwake: [Bool],
+        centerIndex: Int,
         centerTime: Timestamp,
         halfWindowSec: Double
     ) -> (median: Double?, count: Int) {
         let lowT = centerTime - halfWindowSec
         let highT = centerTime + halfWindowSec
         var vals: [Double] = []
-        for j in 0..<epochs.count {
-            let t = epochs[j].start
-            if t < lowT { continue }
-            if t > highT { break }
-            if !isAwake[j], let hr = epochs[j].meanHR, hr.isFinite {
+
+        // Walk left from centerIndex
+        var l = centerIndex
+        while l >= 0 && epochs[l].start >= lowT {
+            if !isAwake[l], let hr = epochs[l].meanHR, hr.isFinite {
                 vals.append(hr)
             }
+            l -= 1
         }
+        // Walk right from centerIndex + 1
+        var r = centerIndex + 1
+        while r < epochs.count && epochs[r].start <= highT {
+            if !isAwake[r], let hr = epochs[r].meanHR, hr.isFinite {
+                vals.append(hr)
+            }
+            r += 1
+        }
+
         vals.sort()
         return (percentile(vals, p: 0.50), vals.count)
     }

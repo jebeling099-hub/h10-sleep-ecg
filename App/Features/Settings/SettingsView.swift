@@ -683,14 +683,18 @@ struct SettingsView: View {
                 }
             }
             .onDelete { offsets in
-                let deletedIDs = Set(offsets.map { shoes[$0].id })
+                let deletedIDs = offsets.map { shoes[$0].id }
+                let deletedIDSet = Set(deletedIDs)
                 let deletedWasDefault = offsets.contains { shoes[$0].isDefault }
                 for idx in offsets { modelContext.delete(shoes[idx]) }
                 if deletedWasDefault,
-                   let nextDefault = shoes.first(where: { !deletedIDs.contains($0.id) }) {
+                   let nextDefault = shoes.first(where: { !deletedIDSet.contains($0.id) }) {
                     nextDefault.isDefault = true
                 }
                 try? modelContext.save()
+                for id in deletedIDs {
+                    AppSyncManager.shared.recordDeletedShoe(id, context: modelContext)
+                }
             }
 
             HStack {
@@ -705,6 +709,7 @@ struct SettingsView: View {
                     let shoe = ShoeRecord(name: trimmed, maxKm: Double(newShoeMaxKm), isDefault: shoes.isEmpty)
                     modelContext.insert(shoe)
                     try? modelContext.save()
+                    AppSyncManager.shared.syncIfConfigured(context: modelContext, silent: true)
                     newShoeName = ""
                 }
                 .disabled(newShoeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

@@ -526,36 +526,63 @@ final class AppEngine {
             sessionRawRR.append(contentsOf: flushed.rawRR.prefix(remaining))
         }
 
-        // Best-effort stop & fetch H10 internal RR backup recording
-        let backupRR = await bleManager.stopAndFetchH10RRRecording(
-            expectedExerciseId: expectedExerciseId,
-            sessionStartDate: sessionStartDate
+        // Only block on the slow 20–40 s BLE download of H10 backup RR when live stream actually has gaps
+        // (< 95% coverage of elapsed night duration or any gap > 3 min).
+        let elapsedNightSec = max(0.0, Date().timeIntervalSince(sessionStartDate))
+        let hasCompleteLiveCoverage = Self.hasCompleteLiveCoverage(
+            epochs: sessionEpochs,
+            elapsedSeconds: elapsedNightSec
         )
 
-        let epochLen = config.epochSeconds
-        let baseEpochs: [EpochSummary]
-        let usedBackup: Bool
-
-        if !backupRR.isEmpty {
-            let backupEpochs = RRBackupAnalyzer.epochs(from: backupRR, epochSeconds: epochLen)
-            let merged = RRBackupAnalyzer.merge(stream: sessionEpochs, backup: backupEpochs)
-            usedBackup = merged.contains { $0.source == .backupRR }
-            baseEpochs = merged
+        let backupRR: [RRInterval]
+        if hasCompleteLiveCoverage {
+            backupRR = []
+            let ble = self.bleManager
+            Task {
+                await ble.stopAndDiscardH10RRRecording(expectedExerciseId: expectedExerciseId)
+            }
         } else {
-            baseEpochs = sessionEpochs.sorted { $0.start < $1.start }
-            usedBackup = baseEpochs.contains { $0.source == .backupRR }
+            backupRR = await bleManager.stopAndFetchH10RRRecording(
+                expectedExerciseId: expectedExerciseId,
+                sessionStartDate: sessionStartDate
+            )
         }
 
-        let backupRawRR = backupRR.map { RawSleepRR(t: $0.t, ms: $0.ms, source: .backupRR) }
-        let mergedRawRR = RRFiltering.mergeRawRR(stream: sessionRawRR, backup: backupRawRR)
-        let finalEpochs = mergedRawRR.isEmpty ? baseEpochs : SleepAnalyzer.enrichEpochs(baseEpochs, rawRR: mergedRawRR)
+        let epochLen = config.epochSeconds
+        let capturedEpochs = sessionEpochs
+        let capturedRawRR = sessionRawRR
+        let capturedAge = userAge
         let history = historicalNights(before: sessionStartDate)
 
-        let result = SleepAnalyzer.analyze(
-            epochs: finalEpochs,
-            userAge: userAge,
-            history: history
-        )
+        // Offload CPU analysis off MainActor so UI stays responsive
+        let analyzed = await Task.detached(priority: .userInitiated) { () -> (finalEpochs: [EpochSummary], mergedRawRR: [RawSleepRR], usedBackup: Bool, result: SleepAnalysisResult) in
+            let baseEpochs: [EpochSummary]
+            let usedBackup: Bool
+            if !backupRR.isEmpty {
+                let backupEpochs = RRBackupAnalyzer.epochs(from: backupRR, epochSeconds: epochLen)
+                let merged = RRBackupAnalyzer.merge(stream: capturedEpochs, backup: backupEpochs)
+                usedBackup = merged.contains { $0.source == .backupRR }
+                baseEpochs = merged
+            } else {
+                baseEpochs = capturedEpochs.sorted { $0.start < $1.start }
+                usedBackup = baseEpochs.contains { $0.source == .backupRR }
+            }
+
+            let backupRawRR = backupRR.map { RawSleepRR(t: $0.t, ms: $0.ms, source: .backupRR) }
+            let mergedRawRR = RRFiltering.mergeRawRR(stream: capturedRawRR, backup: backupRawRR)
+            let finalEpochs = mergedRawRR.isEmpty ? baseEpochs : SleepAnalyzer.enrichEpochs(baseEpochs, rawRR: mergedRawRR)
+            let result = SleepAnalyzer.analyze(
+                epochs: finalEpochs,
+                userAge: capturedAge,
+                history: history
+            )
+            return (finalEpochs, mergedRawRR, usedBackup, result)
+        }.value
+
+        let finalEpochs = analyzed.finalEpochs
+        let mergedRawRR = analyzed.mergedRawRR
+        let usedBackup = analyzed.usedBackup
+        let result = analyzed.result
         let afibMinutes = computeAFibMinutes(forSessionID: sessionID)
 
         session.endDate = Date()
@@ -609,6 +636,28 @@ final class AppEngine {
         session.svesCount = result.svesCount
         session.afibSuspectedMinutes = computeAFibMinutes(forSessionID: session.id)
         try? modelContainer.mainContext.save()
+        AppSyncManager.shared.syncIfConfigured(context: modelContainer.mainContext, silent: true)
+    }
+
+    private static func hasCompleteLiveCoverage(epochs: [EpochSummary], elapsedSeconds: Double) -> Bool {
+        guard elapsedSeconds >= 60.0, !epochs.isEmpty else { return false }
+        let sorted = epochs.sorted { $0.start < $1.start }
+        var coveredSec = 0.0
+        var prevEnd: Double? = nil
+        for ep in sorted {
+            let dur = max(0.0, ep.duration)
+            if let pe = prevEnd {
+                if (ep.start - pe) > 180.0 {
+                    return false
+                }
+                let overlap = max(0.0, pe - ep.start)
+                coveredSec += max(0.0, dur - overlap)
+            } else {
+                coveredSec += dur
+            }
+            prevEnd = max(prevEnd ?? ep.start, ep.start + dur)
+        }
+        return (coveredSec / elapsedSeconds) >= 0.95
     }
 
     /// Fetches up to 30 valid completed nights (>= 4 h) within the 90 days strictly before `date`
@@ -1018,8 +1067,8 @@ final class AppEngine {
         return decoded
     }
 
-    func previewVoiceCoach() {
-        voiceCoach.preview(config: voiceCoachConfig)
+    func previewVoiceCoach() async {
+        await voiceCoach.preview(config: voiceCoachConfig)
     }
 
     func availableVoiceCoachVoices() -> [VoiceOption] {
@@ -1417,6 +1466,7 @@ final class AppEngine {
         if let d1 = drop1 { rec.hrr1MinDrop = d1 }
         if let d2 = drop2 { rec.hrr2MinDrop = d2 }
         try? modelContainer.mainContext.save()
+        AppSyncManager.shared.syncIfConfigured(context: modelContainer.mainContext, silent: true)
     }
 
     // MARK: - Max HR Recalculation for Stored Activities
@@ -1451,6 +1501,9 @@ final class AppEngine {
             if recalculateActivityZonesAndTRIMP(for: rec) {
                 updated += 1
             }
+        }
+        if updated > 0 {
+            AppSyncManager.shared.syncIfConfigured(context: modelContainer.mainContext, silent: true)
         }
         return updated
     }
