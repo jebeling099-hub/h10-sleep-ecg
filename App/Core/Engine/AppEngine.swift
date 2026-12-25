@@ -573,6 +573,7 @@ final class AppEngine {
             let finalEpochs = mergedRawRR.isEmpty ? baseEpochs : SleepAnalyzer.enrichEpochs(baseEpochs, rawRR: mergedRawRR)
             let result = SleepAnalyzer.analyze(
                 epochs: finalEpochs,
+                rawRR: mergedRawRR,
                 userAge: capturedAge,
                 history: history
             )
@@ -625,6 +626,7 @@ final class AppEngine {
         let history = historicalNights(before: session.startDate)
         let result = SleepAnalyzer.analyze(
             epochs: enriched,
+            rawRR: rawRR,
             userAge: userAge,
             history: history
         )

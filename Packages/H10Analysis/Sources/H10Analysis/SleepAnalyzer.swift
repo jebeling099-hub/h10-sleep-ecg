@@ -162,7 +162,45 @@ public enum SleepAnalyzer {
         let effectiveWake = wakeTime ?? (workingEpochs.last!.start + workingEpochs.last!.duration)
         let sleepPeriodSec = max(1800.0, effectiveWake - effectiveOnset)
 
+        // 3b. Walch et al. (2019) within-night relative baselines (robust median + MAD over sleep epochs)
+        let sleepIndices = (0..<n).filter { !isAwake[$0] }
+        let sleepHRVals = sleepIndices.compactMap { workingEpochs[$0].meanHR }.filter { $0.isFinite }
+        let (sleepHRMedOpt, sleepHRMADOpt) = medianAndMAD(sleepHRVals) ?? (nil, nil)
+        let sleepHRMed = sleepHRMedOpt ?? medianHR ?? 60.0
+        let sleepHRSigma = max(2.2, 1.4826 * (sleepHRMADOpt ?? 2.0))
+
+        let sleepLnRMSSDs = sleepIndices.compactMap { cleanRMSSDPerEpoch[$0] }.filter { $0 > 1.0 }.map { log($0) }
+        let (sleepLnRMedOpt, sleepLnRMADOpt) = medianAndMAD(sleepLnRMSSDs) ?? (nil, nil)
+        let sleepLnRMed = sleepLnRMedOpt ?? log(max(10.0, medianRMSSD ?? 35.0))
+        let sleepLnRSigma = max(0.14, 1.4826 * (sleepLnRMADOpt ?? 0.12))
+
+        // Chest-strap adaptive motion floor (accounts for breathing/mattress vibration at 8-15 mg)
+        let sleepActs = sleepIndices.compactMap { workingEpochs[$0].activity }.filter { $0.isFinite && $0 >= 0 }.sorted()
+        let actBaseline = min(14.0, percentile(sleepActs, p: 0.25) ?? 3.0)
+
+        // Precompute local variability series for within-night Z-normalization (Fonseca/Walch)
+        let hrStdSeries: [Double?] = (0..<n).map { localStdDev(epochs: workingEpochs, center: $0, radius: 3) { $0.meanHR } }
+        let rmssdStdSeries: [Double?] = (0..<n).map { localStdDevValues(cleanRMSSDPerEpoch, center: $0, radius: 3) }
+        let respStdSeries: [Double?] = (0..<n).map { localStdDev(epochs: workingEpochs, center: $0, radius: 3) { $0.respirationRate } }
+
+        let sleepHRStdVals = sleepIndices.compactMap { hrStdSeries[$0] }.filter { $0.isFinite }
+        let (hrStdMedOpt, hrStdMADOpt) = medianAndMAD(sleepHRStdVals) ?? (nil, nil)
+        let hrStdMed = hrStdMedOpt ?? 1.6
+        let hrStdSigma = max(0.55, 1.4826 * (hrStdMADOpt ?? 0.6))
+
+        let sleepRespStdVals = sleepIndices.compactMap { respStdSeries[$0] }.filter { $0.isFinite }
+        let (respStdMedOpt, respStdMADOpt) = medianAndMAD(sleepRespStdVals) ?? (nil, nil)
+        let respStdMed = respStdMedOpt ?? 1.0
+        let respStdSigma = max(0.35, 1.4826 * (respStdMADOpt ?? 0.35))
+
+        // Non-linear HRV Poincaré SD1/SD2 complexity ratio per epoch (when rawRR is supplied)
+        let poincareRatios: [Double?] = rawRR.isEmpty
+            ? Array(repeating: nil, count: n)
+            : computePoincareSD1OverSD2(epochs: workingEpochs, rawRR: rawRR)
+
         // 4. Compute emission log-likelihoods for 4 states: [0: awake, 1: light, 2: deep, 3: rem]
+        // Hybrid weighting: ~80% scientific methods (Walch Z-scores + Fonseca/CReSS CRSS + Poincaré SD1/SD2),
+        // ~20% Polar H10 chest-strap adaptations (breathing-motion floor, slow-HR-drop fairness, backup penalty).
         var emissions = Array(repeating: Array(repeating: -10.0, count: 4), count: n)
 
         for i in 0..<n {
@@ -178,27 +216,28 @@ public enum SleepAnalyzer {
                 continue
             }
 
-            let hrStd = localStdDev(epochs: workingEpochs, center: i, radius: 3) { $0.meanHR }
-            let rmssdStd = localStdDevValues(cleanRMSSDPerEpoch, center: i, radius: 3)
-            let respStd = localStdDev(epochs: workingEpochs, center: i, radius: 3) { $0.respirationRate }
+            let hrStd = hrStdSeries[i]
+            let rmssdStd = rmssdStdSeries[i]
+            let respStd = respStdSeries[i]
 
+            // Relative chest-strap stillness (20% H10 adaptation: don't punish mild breathing vibration)
             let hasACC = (rawAct != nil)
-            let veryStill = hasACC ? (rawAct! < 10.0) : ((hrStd ?? 2.0) < 1.8)
-            let still = hasACC ? (rawAct! < 18.0) : ((hrStd ?? 2.5) < 3.5)
+            let relAct = rawAct.map { max(0.0, $0 - actBaseline) }
+            let veryStill = hasACC ? ((relAct ?? 0) < 7.0 && (rawAct ?? 0) < 22.0) : ((hrStd ?? 2.0) < 1.8)
+            let still = hasACC ? ((relAct ?? 0) < 14.0 && (rawAct ?? 0) < 32.0) : ((hrStd ?? 2.5) < 3.5)
 
             let sinceOnset = max(0.0, ep.start - effectiveOnset)
             let untilWake = max(0.0, effectiveWake - ep.start)
             let progress = min(1.0, max(0.0, sinceOnset / sleepPeriodSec))
 
-            // Circadian / Process-S prior: deep sleep peaks in first third (0...38%), drops sharply after 60%;
-            // REM increases across the night (after 45 min) and in later cycles.
+            // Walch et al. (2019) circadian / Process-S proxy
             let deepCircadianBias: Double
             if progress < 0.38 {
-                deepCircadianBias = 0.9
-            } else if progress < 0.60 {
-                deepCircadianBias = -0.5
+                deepCircadianBias = 1.15
+            } else if progress < 0.58 {
+                deepCircadianBias = -0.35
             } else {
-                deepCircadianBias = -3.0
+                deepCircadianBias = -3.1
             }
 
             let remCircadianBias: Double
@@ -209,10 +248,10 @@ public enum SleepAnalyzer {
             } else if progress < 0.70 {
                 remCircadianBias = 0.9
             } else {
-                remCircadianBias = 1.6
+                remCircadianBias = 1.7
             }
 
-            // Symmetric shrinking local sleep-HR median [t - k, t + k], k = min(sinceOnset, untilWake, 50 min)
+            // Symmetric shrinking local sleep-HR median [t - k, t + k] for first-third slow-HR-drop fairness
             let halfWindowSec = min(sinceOnset, untilWake, 3000.0)
             let localSleepHR = symmetricLocalSleepHRMedian(
                 epochs: workingEpochs,
@@ -221,69 +260,114 @@ public enum SleepAnalyzer {
                 centerTime: ep.start,
                 halfWindowSec: halfWindowSec
             )
-            // Neutralize relative HR penalty ONLY at night start (< 15 min) or if < 15 non-awake epochs in window
             let neutralizeHRPenalty = (sinceOnset < 900.0) || (localSleepHR.count < 15)
 
-            // Deep evidence (balanced so restless/poor nights can still capture real short N3 bouts
-            // in the first half without letting morning REM/light sleep leak into deep sleep)
+            // --- DEEP SLEEP (N3) EVIDENCE ---
             var deepScore = deepCircadianBias
             if veryStill {
-                deepScore += 0.7
+                deepScore += 0.85
             } else if still {
-                deepScore += 0.0
+                deepScore += 0.25
             } else {
                 deepScore -= 2.6
             }
-            if let hr = ep.meanHR, let rest = restingHR, let med = medianHR {
+
+            // (A) Within-night relative HR Z-score (Walch) + slow-HR-drop local median in first third
+            if let hr = ep.meanHR, let rest = restingHR {
+                let zHR = (hr - sleepHRMed) / sleepHRSigma
                 if progress < 0.38 {
-                    let refMed = localSleepHR.median ?? med
-                    if hr <= rest + 2.8 { deepScore += 1.6 }
-                    else if hr <= refMed - 1.2 { deepScore += 0.95 }
-                    else if hr >= refMed + 0.5 && !neutralizeHRPenalty { deepScore -= 0.7 }
+                    let refMed = localSleepHR.median ?? sleepHRMed
+                    // Combine night-relative Z-score with absolute proximity to nadir
+                    if hr <= rest + 3.2 || zHR <= -0.65 {
+                        deepScore += 1.65
+                    } else if hr <= refMed - 0.8 || zHR <= -0.25 {
+                        deepScore += 1.05
+                    } else if hr >= refMed + 1.0 && !neutralizeHRPenalty {
+                        deepScore -= 0.7
+                    }
                 } else {
-                    if hr <= rest + 2.5 { deepScore += 1.6 }
-                    else if hr <= med - 1.5 { deepScore += 0.9 }
-                    else if hr >= med - 0.5 { deepScore -= 1.4 }
+                    if hr <= rest + 2.5 || zHR <= -0.85 {
+                        deepScore += 1.55
+                    } else if hr <= sleepHRMed - 1.5 {
+                        deepScore += 0.85
+                    } else if hr >= sleepHRMed - 0.5 {
+                        deepScore -= 1.4
+                    }
                 }
             }
+
+            // (B) Relative HR stability Z-score (low variance -> parasympathetic N3)
             if let hStd = hrStd {
-                if hStd < 1.5 { deepScore += (progress < 0.38 ? 0.9 : 0.7) }
-                else if hStd > 2.8 { deepScore -= 1.5 }
-            }
-            if let r = cleanRMSSDPerEpoch[i], let medR = medianRMSSD {
-                let rStable = (rmssdStd ?? 0) < max(6.5, medR * 0.28)
-                if r >= medR * 1.10 && rStable { deepScore += (progress < 0.38 ? 1.4 : 1.3) }
-                else if r >= medR * (progress < 0.38 ? 0.92 : 0.98) && rStable { deepScore += 0.5 }
-                else if !rStable { deepScore -= (progress < 0.38 ? 1.0 : 1.4) }
-            }
-            if let rStd = respStd {
-                if rStd < 1.0 { deepScore += (progress < 0.38 ? 0.7 : 0.6) }
-                else if rStd > 1.6 { deepScore -= 1.2 }
-            }
-            if ep.source == .backupRR {
-                deepScore -= 0.5
+                let zHStd = (hStd - hrStdMed) / hrStdSigma
+                if zHStd <= -0.25 || hStd < 1.6 {
+                    deepScore += 0.85
+                } else if zHStd >= 1.2 || hStd > 3.2 {
+                    deepScore -= 1.35
+                }
             }
 
-            // REM evidence
+            // (C) Relative log-RMSSD Z-score & stability (less harsh on normal night-to-night jitter)
+            if let r = cleanRMSSDPerEpoch[i], r > 1.0, let medR = medianRMSSD {
+                let zLnR = (log(r) - sleepLnRMed) / sleepLnRSigma
+                let rStable = (rmssdStd ?? 0) < max(9.5, medR * 0.36)
+                if (zLnR >= 0.35 || r >= medR * 1.08) && rStable {
+                    deepScore += (progress < 0.38 ? 1.45 : 1.30)
+                } else if (zLnR >= -0.15 || r >= medR * 0.90) && rStable {
+                    deepScore += 0.55
+                } else if !rStable {
+                    deepScore -= (progress < 0.38 ? 0.75 : 1.40)
+                }
+            }
+
+            // (D) Cardiorespiratory coupling: respiratory regularity Z-score (Fonseca / CReSS)
+            if let rStd = respStd {
+                let zRStd = (rStd - respStdMed) / respStdSigma
+                if zRStd <= -0.25 || rStd < 1.0 {
+                    deepScore += 0.80
+                } else if zRStd >= 1.1 || rStd > 1.8 {
+                    deepScore -= 1.15
+                }
+            }
+
+            // (E) Non-linear HRV: Poincaré SD1/SD2 (high SD1/SD2 = dominant RSA, low sympathetic drift -> N3)
+            if let sdRatio = poincareRatios[i] {
+                if sdRatio >= 0.55 {
+                    deepScore += 0.65
+                } else if sdRatio < 0.25 {
+                    deepScore -= 0.55
+                }
+            }
+
+            if ep.source == .backupRR {
+                deepScore -= 0.45
+            }
+
+            // --- REM SLEEP EVIDENCE ---
             var remScore = remCircadianBias
-            if !still { remScore -= 2.5 }
+            if !still { remScore -= 2.4 }
             if let hStd = hrStd {
-                if hStd >= 2.0 { remScore += 2.0 }
-                else if hStd >= 1.3 { remScore += 1.2 }
-                else if hStd < 0.9 { remScore -= 1.2 }
+                let zHStd = (hStd - hrStdMed) / hrStdSigma
+                if hStd >= 2.0 || zHStd >= 0.75 { remScore += 1.95 }
+                else if hStd >= 1.3 || zHStd >= 0.25 { remScore += 1.15 }
+                else if hStd < 0.9 && zHStd < -0.5 { remScore -= 1.15 }
             }
             if let rStd = rmssdStd, let medR = medianRMSSD {
-                if rStd >= max(6.0, medR * 0.24) { remScore += 1.4 }
+                if rStd >= max(6.0, medR * 0.24) { remScore += 1.45 }
             }
-            if let hr = ep.meanHR, let med = medianHR {
-                if hr >= med + 0.8 { remScore += 0.7 }
+            if let hr = ep.meanHR {
+                if hr >= sleepHRMed + 0.8 { remScore += 0.75 }
                 else if let rest = restingHR, hr <= rest + 1.0 { remScore -= 1.2 }
             }
             if let respS = respStd {
-                if respS >= 1.2 { remScore += 1.2 }
+                let zRStd = (respS - respStdMed) / respStdSigma
+                if respS >= 1.2 || zRStd >= 0.65 { remScore += 1.2 }
+            }
+            if let sdRatio = poincareRatios[i], sdRatio < 0.28 {
+                // Sympathetic slow surges elevate SD2 relative to SD1 -> typical of REM
+                remScore += 0.55
             }
 
-            let lightScore = 2.2 + (still ? 0.5 : -0.2)
+            let lightScore = 2.15 + (still ? 0.45 : -0.2)
 
             emissions[i][0] = -4.0
             emissions[i][1] = lightScore
@@ -291,13 +375,13 @@ public enum SleepAnalyzer {
             emissions[i][3] = remScore
         }
 
-        // 5. Viterbi decoding over 4 states
+        // 5. Viterbi decoding over 4 states (balanced transitions so real 3+ min N3 bouts survive)
         // States: 0=awake, 1=light, 2=deep, 3=rem
         let trans: [[Double]] = [
             // to: awake, light, deep,  rem
             [ 0.0,  -1.8, -6.0, -6.0], // from awake
-            [-2.2,   0.0, -1.8, -2.1], // from light
-            [-5.0,  -1.8,  0.0, -7.5], // from deep
+            [-2.2,   0.0, -1.35, -2.0], // from light
+            [-5.0,  -1.35, 0.0, -7.5], // from deep
             [-4.5,  -1.8, -7.5,  0.0]  // from rem
         ]
 
@@ -807,6 +891,67 @@ public enum SleepAnalyzer {
 
         vals.sort()
         return (percentile(vals, p: 0.50), vals.count)
+    }
+
+    /// Computes per-epoch Poincaré SD1/SD2 ratio over a centered 90-second raw RR window.
+    /// High SD1/SD2 (~0.5+) reflects regular respiratory sinus arrhythmia (typical of N3 deep sleep),
+    /// while low SD1/SD2 (<0.3) reflects slow sympathetic surges / drift (typical of REM / wakefulness).
+    private static func computePoincareSD1OverSD2(
+        epochs: [EpochSummary],
+        rawRR: [RawSleepRR]
+    ) -> [Double?] {
+        let sorted = rawRR.filter { $0.t.isFinite && $0.ms.isFinite && $0.ms >= 280.0 && $0.ms <= 2200.0 }
+            .sorted { $0.t < $1.t }
+        guard sorted.count >= 25 else { return Array(repeating: nil, count: epochs.count) }
+
+        var results: [Double?] = Array(repeating: nil, count: epochs.count)
+        let order = epochs.indices.sorted { epochs[$0].start < epochs[$1].start }
+        var left = 0
+        var right = 0
+        let rrCount = sorted.count
+
+        for eIdx in order {
+            let center = epochs[eIdx].start + epochs[eIdx].duration * 0.5
+            let winStart = center - 45.0
+            let winEnd = center + 45.0
+            while left < rrCount && sorted[left].t < winStart { left += 1 }
+            if right < left { right = left }
+            while right < rrCount && sorted[right].t <= winEnd { right += 1 }
+
+            let count = right - left
+            guard count >= 25 else { continue }
+
+            var mean = 0.0
+            for k in left..<right { mean += sorted[k].ms }
+            mean /= Double(count)
+
+            var varSum = 0.0
+            var sdsdSum = 0.0
+            var diffCount = 0
+            for k in left..<right {
+                let d = sorted[k].ms - mean
+                varSum += d * d
+                if k > left {
+                    let gap = sorted[k].t - sorted[k - 1].t
+                    if gap <= 3.0 {
+                        let diff = sorted[k].ms - sorted[k - 1].ms
+                        sdsdSum += diff * diff
+                        diffCount += 1
+                    }
+                }
+            }
+            guard diffCount >= 20 else { continue }
+            let sdnn2 = varSum / Double(count - 1)
+            let sdsd2 = sdsdSum / Double(diffCount)
+            let sd1Sq = 0.5 * sdsd2
+            let sd2Sq = max(1e-6, 2.0 * sdnn2 - sd1Sq)
+            let ratio = (sd1Sq / sd2Sq).squareRoot()
+            if ratio.isFinite && ratio > 0 && ratio <= 3.0 {
+                results[eIdx] = ratio
+            }
+        }
+
+        return results
     }
 
     private static func localStdDev(

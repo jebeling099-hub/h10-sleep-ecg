@@ -907,6 +907,59 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertLessThan(morningDeep, 30, "Morning hours should not be dominated by deep sleep")
     }
 
+    func testSleepAnalyzerDetectsDeepSleepWithChestStrapBreathingMotion() {
+        let startTime: Timestamp = 1_700_000_000.0
+        var epochs: [EpochSummary] = []
+
+        // Simulate a 7.5 h night where the chest strap has a 12-14 mg breathing/mattress vibration baseline
+        // (previously caused 0 min deep sleep because rawAct >= 10 mg lost the stillness bonus).
+        for i in 0..<900 {
+            let t = startTime + Double(i) * 30.0
+            let meanHR: Double
+            let rmssd: Double
+            let activity: Double
+            if i < 20 || i >= 880 {
+                meanHR = 74.0
+                rmssd = 25.0
+                activity = 55.0
+            } else if i >= 40 && i < 200 {
+                // First-third real N3 deep sleep bout with mild 12 mg breathing vibration
+                meanHR = 56.0
+                rmssd = 48.0
+                activity = 12.0
+            } else if i >= 620 && i < 760 {
+                // Late-night REM with variable HR and slight noise
+                meanHR = 65.0 + ((i % 2 == 0) ? 3.5 : -3.5)
+                rmssd = 34.0 + ((i % 3 == 0) ? 12.0 : -4.0)
+                activity = 14.0
+            } else {
+                // Light sleep baseline with 13 mg breathing vibration
+                meanHR = 61.5
+                rmssd = 36.0
+                activity = 13.0
+            }
+
+            epochs.append(EpochSummary(
+                start: t,
+                duration: 30,
+                meanHR: meanHR,
+                minHR: meanHR - 2.0,
+                rmssd: rmssd,
+                activity: activity,
+                respirationRate: (i >= 40 && i < 200) ? 13.0 : 14.5 + ((i % 2 == 0) ? 1.5 : -1.5),
+                vesCount: 0,
+                svesCount: 0,
+                artifactFraction: 0,
+                source: .stream
+            ))
+        }
+
+        let result = SleepAnalyzer.analyze(epochs: epochs, userAge: 28)
+        XCTAssertGreaterThan(result.deepMinutes, 35.0, "Hybrid Z-score + adaptive motion floor should detect real N3 deep sleep even at 12 mg chest-strap baseline")
+        let morningDeep = result.stages[620..<880].filter { $0 == .deep }.count
+        XCTAssertLessThan(morningDeep, 15, "Morning REM must still be rejected as deep sleep")
+    }
+
     func testRRBackupAnalyzerRejectsContactLossJumpOutliers() {
         let startTime: Timestamp = 1_700_000_000.0
         var rrs: [RRInterval] = []
