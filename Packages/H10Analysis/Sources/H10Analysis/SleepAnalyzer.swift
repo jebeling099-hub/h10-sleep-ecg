@@ -233,7 +233,7 @@ public enum SleepAnalyzer {
             // Walch et al. (2019) circadian / Process-S proxy
             let deepCircadianBias: Double
             if progress < 0.38 {
-                deepCircadianBias = 1.15
+                deepCircadianBias = 0.65
             } else if progress < 0.58 {
                 deepCircadianBias = -0.85
             } else {
@@ -277,13 +277,14 @@ public enum SleepAnalyzer {
                 let zHR = (hr - sleepHRMed) / sleepHRSigma
                 if progress < 0.38 {
                     let refMed = localSleepHR.median ?? sleepHRMed
-                    // Combine night-relative Z-score with absolute proximity to nadir
-                    if hr <= rest + 3.2 || zHR <= -0.65 {
+                    // Combine night-relative Z-score with absolute proximity to nadir;
+                    // keep completely average HR/HRV flat plateaus classified as light sleep.
+                    if hr <= rest + 2.8 || zHR <= -0.65 {
                         deepScore += 1.65
-                    } else if hr <= refMed - 0.8 || zHR <= -0.25 {
-                        deepScore += 1.05
-                    } else if hr >= refMed + 1.0 && !neutralizeHRPenalty {
-                        deepScore -= 0.7
+                    } else if hr <= refMed - 1.0 || zHR <= -0.35 {
+                        deepScore += 0.95
+                    } else if hr >= refMed - 0.2 && !neutralizeHRPenalty {
+                        deepScore -= 0.65
                     }
                 } else {
                     if hr <= rest + 2.5 {
