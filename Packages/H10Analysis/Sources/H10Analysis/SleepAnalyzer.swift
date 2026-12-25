@@ -235,9 +235,9 @@ public enum SleepAnalyzer {
             if progress < 0.38 {
                 deepCircadianBias = 1.15
             } else if progress < 0.58 {
-                deepCircadianBias = -0.35
+                deepCircadianBias = -0.85
             } else {
-                deepCircadianBias = -3.1
+                deepCircadianBias = -3.2
             }
 
             let remCircadianBias: Double
@@ -286,10 +286,10 @@ public enum SleepAnalyzer {
                         deepScore -= 0.7
                     }
                 } else {
-                    if hr <= rest + 2.5 || zHR <= -0.85 {
-                        deepScore += 1.55
+                    if hr <= rest + 2.5 {
+                        deepScore += 1.45
                     } else if hr <= sleepHRMed - 1.5 {
-                        deepScore += 0.85
+                        deepScore += 0.80
                     } else if hr >= sleepHRMed - 0.5 {
                         deepScore -= 1.4
                     }
