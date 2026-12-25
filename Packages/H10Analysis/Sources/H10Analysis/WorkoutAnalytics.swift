@@ -115,14 +115,19 @@ public enum WorkoutAnalytics {
             }
         }
 
-        // 4. Zero-mean integrated profile y(k) = sum_{i=0..k} (RR_i - mean)
+        // 4. Zero-mean integrated profile y(k) = sum_{i=0..k} (RR_i - mean) — forward AND reversed
+        //    so bidirectional DFA is 100% mathematically time-reversal symmetric (Peng et al. 1995).
         let n = corrected.count
         let mean = corrected.reduce(0.0, +) / Double(n)
-        var y = Array(repeating: 0.0, count: n)
-        var running = 0.0
+        var yFwd = Array(repeating: 0.0, count: n)
+        var yRev = Array(repeating: 0.0, count: n)
+        var runFwd = 0.0
+        var runRev = 0.0
         for i in 0..<n {
-            running += corrected[i] - mean
-            y[i] = running
+            runFwd += corrected[i] - mean
+            yFwd[i] = runFwd
+            runRev += corrected[n - 1 - i] - mean
+            yRev[i] = runRev
         }
 
         // 5. Bidirectional non-overlapping linear detrending across scales 4...16
@@ -146,17 +151,16 @@ public enum WorkoutAnalytics {
             guard varX > 1e-9 else { continue }
 
             var sumSqErr = 0.0
-            let remainderOffset = n - numBoxes * boxSize
 
             // Forward pass (0 ..< numBoxes * boxSize)
             for b in 0..<numBoxes {
                 let base = b * boxSize
-                sumSqErr += boxLinearDetrendSSE(y: y, base: base, boxSize: boxSize, m: m, meanX: meanX, varX: varX)
+                sumSqErr += boxLinearDetrendSSE(y: yFwd, base: base, boxSize: boxSize, m: m, meanX: meanX, varX: varX)
             }
-            // Backward pass (aligned to end of series so no tail beats are discarded)
+            // Reversed pass (0 ..< numBoxes * boxSize of reversed profile -> uses tail beats identically)
             for b in 0..<numBoxes {
-                let base = remainderOffset + b * boxSize
-                sumSqErr += boxLinearDetrendSSE(y: y, base: base, boxSize: boxSize, m: m, meanX: meanX, varX: varX)
+                let base = b * boxSize
+                sumSqErr += boxLinearDetrendSSE(y: yRev, base: base, boxSize: boxSize, m: m, meanX: meanX, varX: varX)
             }
 
             let totalSamples = Double(2 * numBoxes * boxSize)
