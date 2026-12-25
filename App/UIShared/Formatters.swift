@@ -25,6 +25,13 @@ enum AppFormatters {
         return f
     }()
 
+    private static let shortDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = germanLocale
+        f.dateFormat = "dd.MM.yyyy"
+        return f
+    }()
+
     private static let shortDateTimeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = germanLocale
@@ -50,6 +57,10 @@ enum AppFormatters {
 
     static func timeWithSeconds(_ date: Date) -> String {
         timeWithSecondsFormatter.string(from: date)
+    }
+
+    static func shortDate(_ date: Date) -> String {
+        shortDateFormatter.string(from: date)
     }
 
     static func shortDateTime(_ date: Date) -> String {

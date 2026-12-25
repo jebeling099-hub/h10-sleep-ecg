@@ -1427,6 +1427,58 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertNil(WorkoutAnalytics.computeDFAAlpha1(rrMs: Array(correlated.prefix(80))), "DFA-alpha1 must require >= 100 beats")
     }
 
+    func testDFAThresholdTestRegressionEstimatesLT1AndLT2() {
+        // Synthetic progressive ramp: DFA = 2.15 - 0.01 * HR
+        // => LT1 (0.75) at HR = 140 bpm, LT2 (0.50) at HR = 165 bpm
+        let hrs: [Double] = [115, 125, 135, 145, 155, 165, 175]
+        let samples = hrs.enumerated().map { idx, hr in
+            WorkoutAnalytics.DFAThresholdSample(
+                timestamp: 1_700_000_000.0 + Double(idx * 60),
+                stepIndex: idx + 1,
+                heartRate: hr,
+                dfaAlpha1: 2.15 - 0.01 * hr,
+                artifactFraction: 0.01,
+                rSquared: 0.96
+            )
+        }
+        let result = WorkoutAnalytics.computeThresholdTestResult(samples: samples, activityType: .running)
+        XCTAssertNotNil(result)
+        XCTAssertEqual(result?.lt1HeartRateBPM, 140)
+        XCTAssertEqual(result?.lt2HeartRateBPM, 165)
+        XCTAssertGreaterThan(result?.rSquared ?? 0, 0.99)
+    }
+
+    func testRealtimeAnalyzerClassifiesSleepPositionFromH10Accelerometer() {
+        let analyzer = RealtimeAnalyzer()
+        let t0: Timestamp = 1_700_000_000.0
+
+        // Epoch 1 (0..30s): Lying on back (z = +980 mg)
+        var acc1: [ACCSample] = []
+        for k in 0..<250 {
+            acc1.append(ACCSample(t: t0 + Double(k) * 0.12, x: 40, y: -30, z: 980))
+        }
+        analyzer.process(acc: acc1)
+
+        // Epoch 2 (30..65s): Lying on left side (y = +970 mg) + triggers flush of epoch 1
+        var acc2: [ACCSample] = []
+        for k in 0..<300 {
+            acc2.append(ACCSample(t: t0 + 30.0 + Double(k) * 0.12, x: 30, y: 970, z: 20))
+        }
+        analyzer.process(acc: acc2)
+
+        // Epoch 3 (66..100s): Lying on stomach (z = -990 mg) + triggers flush of epoch 2
+        var acc3: [ACCSample] = []
+        for k in 0..<300 {
+            acc3.append(ACCSample(t: t0 + 66.0 + Double(k) * 0.12, x: 20, y: -10, z: -990))
+        }
+        analyzer.process(acc: acc3)
+
+        let epochs = analyzer.drainEpochs()
+        XCTAssertGreaterThanOrEqual(epochs.count, 2)
+        XCTAssertEqual(epochs[0].sleepPosition, .back)
+        XCTAssertEqual(epochs[1].sleepPosition, .leftSide)
+    }
+
     func testWorkoutAnalyticsSplitsDriftGAPBestEffortsAndGPXRoundTrip() {
         // Simulate a 2.2 km run straight north at 3.33 m/s (5:00/km) with cardiac drift in 2nd half
         let startT: Timestamp = 1_700_000_000.0

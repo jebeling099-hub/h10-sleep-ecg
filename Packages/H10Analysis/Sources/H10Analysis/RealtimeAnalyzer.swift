@@ -176,7 +176,14 @@ public final class RealtimeAnalyzer {
             let dev = respActivity.process(sample)
             runningDynamics.process(sample)
             artifactDetector.updateMovement(mg: respActivity.currentMovementMG, at: sample.t)
-            epochAggregator.recordActivity(dev, respirationRate: respActivity.currentRespirationRate, at: sample.t)
+            epochAggregator.recordActivity(
+                dev,
+                respirationRate: respActivity.currentRespirationRate,
+                accX: Double(sample.x),
+                accY: Double(sample.y),
+                accZ: Double(sample.z),
+                at: sample.t
+            )
         }
     }
 

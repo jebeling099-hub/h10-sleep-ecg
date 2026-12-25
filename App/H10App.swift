@@ -30,11 +30,13 @@ final class H10AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationC
 @main
 struct H10App: App {
     @UIApplicationDelegateAdaptor(H10AppDelegate.self) private var appDelegate
+    private let themeManager = AppThemeManager.shared
 
     var body: some Scene {
         WindowGroup {
             RootView()
-                .tint(.red)
+                .tint(themeManager.accentTint)
+                .preferredColorScheme(themeManager.preferredColorScheme)
                 .modelContainer(AppEngine.shared.modelContainer)
         }
     }

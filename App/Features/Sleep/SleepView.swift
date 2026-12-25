@@ -64,7 +64,7 @@ struct SleepView: View {
             .ipadReadableContainer()
             .padding()
         }
-        .background(Color(.systemGroupedBackground))
+        .background(AppThemeManager.shared.screenBackground)
         .navigationTitle("Schlaf")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -806,6 +806,10 @@ struct SmartLightSetupSheet: View {
                             .tint(.orange)
                         Toggle("Beim Ausschalten Lampe mit ausschalten", isOn: Bindable(smartLight).config.turnOffOnDismiss)
                             .tint(.orange)
+                        if !smartLight.config.turnOffOnDismiss {
+                            Toggle("Nach Wecker-Abschalten auf 30 % wärmstes Weiß dimmen", isOn: Bindable(smartLight).config.warmDimOnDismiss)
+                                .tint(.orange)
+                        }
 
                         Button {
                             smartLight.testSunriseFlash()

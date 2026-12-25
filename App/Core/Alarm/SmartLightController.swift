@@ -41,10 +41,32 @@ struct SmartLightConfig: Codable, Equatable, Sendable {
     var dimOnSnooze: Bool = true
     /// If true, turns the lamp off when dismissing the alarm (usually off so the room stays lit).
     var turnOffOnDismiss: Bool = false
+    /// If true (and `turnOffOnDismiss` is false), dims the lamp to 30% warmest white (2000 K) on alarm dismiss.
+    var warmDimOnDismiss: Bool = true
     /// If true, keeps using the iPad/iPhone display sunrise in addition to the lamp.
     var alsoUseScreenSunrise: Bool = false
 
     static let `default` = SmartLightConfig()
+
+    private enum CodingKeys: String, CodingKey {
+        case provider, hueBridgeIP, hueLightID, hueLightName, webhookURL
+        case dimOnSnooze, turnOffOnDismiss, warmDimOnDismiss, alsoUseScreenSunrise
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decodeIfPresent(SmartLightProvider.self, forKey: .provider) ?? .none
+        hueBridgeIP = try c.decodeIfPresent(String.self, forKey: .hueBridgeIP) ?? ""
+        hueLightID = try c.decodeIfPresent(String.self, forKey: .hueLightID) ?? "1"
+        hueLightName = try c.decodeIfPresent(String.self, forKey: .hueLightName) ?? ""
+        webhookURL = try c.decodeIfPresent(String.self, forKey: .webhookURL) ?? ""
+        dimOnSnooze = try c.decodeIfPresent(Bool.self, forKey: .dimOnSnooze) ?? true
+        turnOffOnDismiss = try c.decodeIfPresent(Bool.self, forKey: .turnOffOnDismiss) ?? false
+        warmDimOnDismiss = try c.decodeIfPresent(Bool.self, forKey: .warmDimOnDismiss) ?? true
+        alsoUseScreenSunrise = try c.decodeIfPresent(Bool.self, forKey: .alsoUseScreenSunrise) ?? false
+    }
 }
 
 /// Entitlement-free local smart-light controller for sunrise wake-up lamps.
@@ -178,6 +200,19 @@ final class SmartLightController {
         resetRampTracking()
         if config.turnOffOnDismiss {
             turnOff()
+        } else if config.warmDimOnDismiss {
+            // Smoothly dim to 30% brightness & warmest white (2000 K / 500 mired) after waking up
+            activeTask?.cancel()
+            let snapshotConfig = config
+            activeTask = Task {
+                await sendExplicitState(
+                    config: snapshotConfig,
+                    on: true,
+                    brightnessPct: 30,
+                    kelvin: 2000,
+                    transitionTime: 20
+                )
+            }
         }
     }
 
@@ -386,6 +421,28 @@ final class SmartLightController {
         let brightnessPct = on ? max(1, min(100, Int((perceptual * 100.0).rounded()))) : 0
         // Smooth warm sunrise ramp: 2000 K (deep warm amber) -> 4500 K (fresh morning daylight)
         let kelvin = Int((2000.0 + 2500.0 * clamped).rounded())
+        return await sendExplicitState(
+            config: config,
+            on: on,
+            brightnessPct: brightnessPct,
+            kelvin: kelvin,
+            transitionTime: transitionTime,
+            rawProgress: clamped
+        )
+    }
+
+    @discardableResult
+    private func sendExplicitState(
+        config: SmartLightConfig,
+        on: Bool,
+        brightnessPct: Int,
+        kelvin: Int,
+        transitionTime: Int = 20,
+        rawProgress: Double? = nil
+    ) async -> Bool {
+        let pct = on ? max(1, min(100, brightnessPct)) : 0
+        let safeKelvin = max(2000, min(6500, kelvin))
+        let progressVal = rawProgress ?? (Double(pct) / 100.0)
 
         switch config.provider {
         case .none:
@@ -399,8 +456,8 @@ final class SmartLightController {
                   let url = URL(string: "http://\(ip)/api/\(username)/lights/\(lightID)/state") else {
                 return false
             }
-            let bri254 = max(1, min(254, Int((perceptual * 254.0).rounded())))
-            let mired = max(153, min(500, Int((1_000_000.0 / Double(max(2000, kelvin))).rounded())))
+            let bri254 = max(1, min(254, Int((Double(pct) / 100.0 * 254.0).rounded())))
+            let mired = max(153, min(500, Int((1_000_000.0 / Double(safeKelvin)).rounded())))
             var payload: [String: Any] = [
                 "on": on,
                 "transitiontime": max(0, transitionTime)
@@ -431,9 +488,9 @@ final class SmartLightController {
             let payload: [String: Any] = [
                 "source": "h10_sleep_ecg",
                 "state": on ? "on" : "off",
-                "progress": progress,
-                "brightness_pct": brightnessPct,
-                "color_temp_kelvin": kelvin
+                "progress": progressVal,
+                "brightness_pct": pct,
+                "color_temp_kelvin": safeKelvin
             ]
             var req = URLRequest(url: url)
             req.httpMethod = "POST"

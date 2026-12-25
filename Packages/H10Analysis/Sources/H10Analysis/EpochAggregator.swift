@@ -17,6 +17,10 @@ struct EpochAggregator {
         var activityCount: Int = 0
         var respSum: Double = 0
         var respCount: Int = 0
+        var accXSum: Double = 0
+        var accYSum: Double = 0
+        var accZSum: Double = 0
+        var accVecCount: Int = 0
     }
 
     var epochDuration: Double
@@ -89,7 +93,14 @@ struct EpochAggregator {
         currentBucket = cur
     }
 
-    mutating func recordActivity(_ devMG: Double, respirationRate: Double?, at t: Timestamp) {
+    mutating func recordActivity(
+        _ devMG: Double,
+        respirationRate: Double?,
+        accX: Double? = nil,
+        accY: Double? = nil,
+        accZ: Double? = nil,
+        at t: Timestamp
+    ) {
         guard t.isFinite else { return }
         advanceIfNeeded(to: t)
 
@@ -101,6 +112,12 @@ struct EpochAggregator {
             if let resp = respirationRate, resp.isFinite, resp > 0 {
                 bucket.respSum += resp
                 bucket.respCount += 1
+            }
+            if let x = accX, let y = accY, let z = accZ, x.isFinite, y.isFinite, z.isFinite {
+                bucket.accXSum += x
+                bucket.accYSum += y
+                bucket.accZSum += z
+                bucket.accVecCount += 1
             }
         }
 
@@ -192,6 +209,24 @@ struct EpochAggregator {
             artifactFraction = 0.0
         }
 
+        let position: SleepPosition? = {
+            guard bucket.accVecCount >= 5 else { return nil }
+            let n = Double(bucket.accVecCount)
+            let mx = bucket.accXSum / n
+            let my = bucket.accYSum / n
+            let mz = bucket.accZSum / n
+            let mag = (mx * mx + my * my + mz * mz).squareRoot()
+            guard mag >= 500.0 else { return nil }
+            let ax = abs(mx), ay = abs(my), az = abs(mz)
+            if ax >= 650.0 && ax >= ay && ax >= az {
+                return .upright
+            } else if az >= ay {
+                return mz >= 0 ? .back : .stomach
+            } else {
+                return my >= 0 ? .leftSide : .rightSide
+            }
+        }()
+
         return EpochSummary(
             start: bucket.start,
             duration: epochDuration,
@@ -203,7 +238,8 @@ struct EpochAggregator {
             vesCount: bucket.vesCount,
             svesCount: bucket.svesCount,
             artifactFraction: artifactFraction,
-            source: .stream
+            source: .stream,
+            sleepPosition: position
         )
     }
 

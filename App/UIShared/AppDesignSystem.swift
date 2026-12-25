@@ -7,6 +7,159 @@ enum RootSheet: String, Identifiable {
     var id: String { rawValue }
 }
 
+enum AppDesignTheme: String, Codable, CaseIterable, Identifiable, Sendable {
+    case classic
+    case clinicalOLED
+    case nordicCalm
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .classic: return "Klassisch (Standard)"
+        case .clinicalOLED: return "Klinisch-Präzise (OLED Studio)"
+        case .nordicCalm: return "Nordic Calm (Warm & Organisch)"
+        }
+    }
+
+    var shortDescription: String {
+        switch self {
+        case .classic:
+            return "Das bisherige iOS-Design mit klaren Karten und kräftigen Akzenten."
+        case .clinicalOLED:
+            return "Tiefschwarzer OLED-Kontrast, scharfe Linien & Cyan/Smaragd-Akzente – ideal für EKG, HRV und Datenanalyse."
+        case .nordicCalm:
+            return "Sanfte, augenschonende Sand- & Salbei-Töne mit weicheren Formen – ideal für Schlaf & Erholung."
+        }
+    }
+
+    var previewColors: [Color] {
+        switch self {
+        case .classic:
+            return [.indigo, .orange, .red, .teal]
+        case .clinicalOLED:
+            return [.black, .cyan, .mint, .yellow]
+        case .nordicCalm:
+            return [Color(red: 0.72, green: 0.62, blue: 0.50), Color(red: 0.36, green: 0.64, blue: 0.54), Color(red: 0.85, green: 0.48, blue: 0.32), Color(red: 0.52, green: 0.48, blue: 0.68)]
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class AppThemeManager {
+    static let shared = AppThemeManager()
+
+    private let key = "h10.designTheme"
+
+    var theme: AppDesignTheme {
+        didSet {
+            guard theme != oldValue else { return }
+            UserDefaults.standard.set(theme.rawValue, forKey: key)
+        }
+    }
+
+    private init() {
+        if let raw = UserDefaults.standard.string(forKey: key),
+           let loaded = AppDesignTheme(rawValue: raw) {
+            self.theme = loaded
+        } else {
+            self.theme = .classic
+        }
+    }
+
+    var preferredColorScheme: ColorScheme? {
+        switch theme {
+        case .classic, .nordicCalm: return nil
+        case .clinicalOLED: return .dark
+        }
+    }
+
+    var accentTint: Color {
+        switch theme {
+        case .classic: return .red
+        case .clinicalOLED: return .cyan
+        case .nordicCalm: return Color(red: 0.28, green: 0.58, blue: 0.48)
+        }
+    }
+
+    var cardRadius: CGFloat {
+        switch theme {
+        case .classic: return 20
+        case .clinicalOLED: return 13
+        case .nordicCalm: return 24
+        }
+    }
+
+    var tileRadius: CGFloat {
+        switch theme {
+        case .classic: return 14
+        case .clinicalOLED: return 10
+        case .nordicCalm: return 18
+        }
+    }
+
+    var screenBackground: Color {
+        switch theme {
+        case .classic:
+            return Color(.systemGroupedBackground)
+        case .clinicalOLED:
+            return Color.black
+        case .nordicCalm:
+            return Color(UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.09, green: 0.09, blue: 0.08, alpha: 1.0)
+                    : UIColor(red: 0.96, green: 0.94, blue: 0.91, alpha: 1.0)
+            })
+        }
+    }
+
+    var cardBackground: Color {
+        switch theme {
+        case .classic:
+            return Color(.secondarySystemGroupedBackground)
+        case .clinicalOLED:
+            return Color(red: 0.07, green: 0.09, blue: 0.12)
+        case .nordicCalm:
+            return Color(UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.14, green: 0.14, blue: 0.125, alpha: 1.0)
+                    : UIColor(red: 0.995, green: 0.99, blue: 0.975, alpha: 1.0)
+            })
+        }
+    }
+
+    var tileBackground: Color {
+        switch theme {
+        case .classic:
+            return Color(.tertiarySystemGroupedBackground)
+        case .clinicalOLED:
+            return Color(red: 0.11, green: 0.14, blue: 0.18)
+        case .nordicCalm:
+            return Color(UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.18, green: 0.175, blue: 0.16, alpha: 1.0)
+                    : UIColor(red: 0.945, green: 0.925, blue: 0.895, alpha: 1.0)
+            })
+        }
+    }
+
+    func cardStroke(accent: Color?) -> Color {
+        switch theme {
+        case .classic:
+            return accent.map { $0.opacity(0.24) } ?? Color.primary.opacity(0.06)
+        case .clinicalOLED:
+            return accent.map { $0.opacity(0.45) } ?? Color.cyan.opacity(0.18)
+        case .nordicCalm:
+            return accent.map { $0.opacity(0.22) } ?? Color(red: 0.55, green: 0.48, blue: 0.40).opacity(0.16)
+        }
+    }
+
+    var cardStrokeWidth: CGFloat {
+        theme == .clinicalOLED ? 1.15 : 1.0
+    }
+}
+
 /// Central UI router for top-level navigation and universal Settings / Sensor Power sheets.
 @MainActor
 @Observable
@@ -41,45 +194,72 @@ final class AppRouter {
     private init() {}
 }
 
+@MainActor
 enum AppTheme {
-    static let cardRadius: CGFloat = 20
-    static let tileRadius: CGFloat = 14
+    static var cardRadius: CGFloat { AppThemeManager.shared.cardRadius }
+    static var tileRadius: CGFloat { AppThemeManager.shared.tileRadius }
     static let ipadMaxWidth: CGFloat = 860
 
-    static let sleepGradient = LinearGradient(
-        colors: [Color.indigo.opacity(0.18), Color.purple.opacity(0.06)],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
-    )
+    static var sleepGradient: LinearGradient {
+        switch AppThemeManager.shared.theme {
+        case .classic:
+            return LinearGradient(colors: [Color.indigo.opacity(0.18), Color.purple.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .clinicalOLED:
+            return LinearGradient(colors: [Color.cyan.opacity(0.16), Color.blue.opacity(0.04)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .nordicCalm:
+            return LinearGradient(colors: [Color(red: 0.45, green: 0.48, blue: 0.68).opacity(0.20), Color(red: 0.36, green: 0.64, blue: 0.54).opacity(0.08)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
 
-    static let activityGradient = LinearGradient(
-        colors: [Color.orange.opacity(0.18), Color.pink.opacity(0.06)],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
-    )
+    static var activityGradient: LinearGradient {
+        switch AppThemeManager.shared.theme {
+        case .classic:
+            return LinearGradient(colors: [Color.orange.opacity(0.18), Color.pink.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .clinicalOLED:
+            return LinearGradient(colors: [Color.yellow.opacity(0.14), Color.orange.opacity(0.05)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .nordicCalm:
+            return LinearGradient(colors: [Color(red: 0.85, green: 0.48, blue: 0.32).opacity(0.20), Color(red: 0.78, green: 0.64, blue: 0.42).opacity(0.08)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
 
-    static let trendsGradient = LinearGradient(
-        colors: [Color.teal.opacity(0.18), Color.mint.opacity(0.06)],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
-    )
+    static var trendsGradient: LinearGradient {
+        switch AppThemeManager.shared.theme {
+        case .classic:
+            return LinearGradient(colors: [Color.teal.opacity(0.18), Color.mint.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .clinicalOLED:
+            return LinearGradient(colors: [Color.mint.opacity(0.16), Color.cyan.opacity(0.05)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .nordicCalm:
+            return LinearGradient(colors: [Color(red: 0.32, green: 0.62, blue: 0.52).opacity(0.20), Color(red: 0.56, green: 0.68, blue: 0.54).opacity(0.08)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
 
-    static let liveGradient = LinearGradient(
-        colors: [Color.red.opacity(0.16), Color.orange.opacity(0.05)],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
-    )
+    static var liveGradient: LinearGradient {
+        switch AppThemeManager.shared.theme {
+        case .classic:
+            return LinearGradient(colors: [Color.red.opacity(0.16), Color.orange.opacity(0.05)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .clinicalOLED:
+            return LinearGradient(colors: [Color.cyan.opacity(0.15), Color.red.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .nordicCalm:
+            return LinearGradient(colors: [Color(red: 0.78, green: 0.38, blue: 0.34).opacity(0.18), Color(red: 0.85, green: 0.60, blue: 0.40).opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
 
-    static let coachGradient = LinearGradient(
-        colors: [Color.indigo.opacity(0.18), Color.purple.opacity(0.08)],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
-    )
+    static var coachGradient: LinearGradient {
+        switch AppThemeManager.shared.theme {
+        case .classic:
+            return LinearGradient(colors: [Color.indigo.opacity(0.18), Color.purple.opacity(0.08)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .clinicalOLED:
+            return LinearGradient(colors: [Color.cyan.opacity(0.18), Color.mint.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .nordicCalm:
+            return LinearGradient(colors: [Color(red: 0.36, green: 0.60, blue: 0.54).opacity(0.20), Color(red: 0.55, green: 0.50, blue: 0.65).opacity(0.08)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
 }
 
 // MARK: - Unified Card Modifiers
 
 struct AppCardModifier: ViewModifier {
+    private let themeManager = AppThemeManager.shared
     var accent: Color? = nil
     var padding: CGFloat = 16
 
@@ -87,20 +267,18 @@ struct AppCardModifier: ViewModifier {
         content
             .padding(padding)
             .background(
-                Color(.secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
+                themeManager.cardBackground,
+                in: RoundedRectangle(cornerRadius: themeManager.cardRadius, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
-                    .stroke(
-                        accent.map { $0.opacity(0.24) } ?? Color.primary.opacity(0.06),
-                        lineWidth: 1
-                    )
+                RoundedRectangle(cornerRadius: themeManager.cardRadius, style: .continuous)
+                    .stroke(themeManager.cardStroke(accent: accent), lineWidth: themeManager.cardStrokeWidth)
             )
     }
 }
 
 struct AppHeroCardModifier: ViewModifier {
+    private let themeManager = AppThemeManager.shared
     let gradient: LinearGradient
     let accent: Color
     var padding: CGFloat = 18
@@ -110,15 +288,15 @@ struct AppHeroCardModifier: ViewModifier {
             .padding(padding)
             .background {
                 ZStack {
-                    RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
-                        .fill(Color(.secondarySystemGroupedBackground))
-                    RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
+                    RoundedRectangle(cornerRadius: themeManager.cardRadius, style: .continuous)
+                        .fill(themeManager.cardBackground)
+                    RoundedRectangle(cornerRadius: themeManager.cardRadius, style: .continuous)
                         .fill(gradient)
                 }
             }
             .overlay(
-                RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
-                    .stroke(accent.opacity(0.26), lineWidth: 1)
+                RoundedRectangle(cornerRadius: themeManager.cardRadius, style: .continuous)
+                    .stroke(themeManager.cardStroke(accent: accent), lineWidth: themeManager.cardStrokeWidth)
             )
     }
 }
@@ -170,6 +348,7 @@ struct AppSectionHeader: View {
 }
 
 struct AppMetricTile: View {
+    private let themeManager = AppThemeManager.shared
     let title: String
     let value: String
     let icon: String
@@ -185,7 +364,7 @@ struct AppMetricTile: View {
 
             Text(value)
                 .font(.title3.weight(.bold).monospacedDigit())
-                .fontDesign(.rounded)
+                .fontDesign(themeManager.theme == .clinicalOLED ? .monospaced : .rounded)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
 
@@ -199,8 +378,12 @@ struct AppMetricTile: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(13)
         .background(
-            Color(.tertiarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous)
+            themeManager.tileBackground,
+            in: RoundedRectangle(cornerRadius: themeManager.tileRadius, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: themeManager.tileRadius, style: .continuous)
+                .stroke(themeManager.theme == .clinicalOLED ? Color.cyan.opacity(0.12) : Color.clear, lineWidth: 0.75)
         )
     }
 }
@@ -229,6 +412,7 @@ struct AppBadgePill: View {
 struct AppToolbarUtilities: ToolbarContent {
     private let engine = AppEngine.shared
     private let router = AppRouter.shared
+    private let themeManager = AppThemeManager.shared
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
@@ -263,7 +447,7 @@ struct AppToolbarUtilities: ToolbarContent {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+                .background(themeManager.tileBackground, in: Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Polar H10 Status")

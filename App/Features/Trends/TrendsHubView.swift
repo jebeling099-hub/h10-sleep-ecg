@@ -65,7 +65,7 @@ struct TrendsHubView: View {
                 .ipadReadableContainer()
                 .padding()
             }
-            .background(Color(.systemGroupedBackground))
+            .background(AppThemeManager.shared.screenBackground)
             .navigationTitle("Trends")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
@@ -127,12 +127,124 @@ struct TrendsHubView: View {
             }
             .appHeroCard(gradient: AppTheme.trendsGradient, accent: .teal)
 
+            // Prominent ACWR Traffic-Light Card (Acute vs. Chronic Load)
+            acwrTrafficLightCard(loadSummary)
+
             // Training-to-Sleep Synergy Card
             trainingToSleepSynergyCard(synergy)
 
             // Automatic LT1 & VO2max Trend Card
             lt1AndVO2Card(thresholdVO2)
         }
+    }
+
+    private func acwrTrafficLightCard(_ load: TrainingLoadSummary) -> some View {
+        let acwr = max(0.0, load.currentACWR)
+        let (zoneTitle, zoneColor, advice): (String, Color, String) = {
+            if load.currentCTL < 5.0 && load.currentATL < 5.0 {
+                return ("Noch wenig Daten", .secondary, "Zeichne einige Aktivitäten auf, damit deine akute (7 T) vs. chronische (28 T) Belastungsampel kalibriert ist.")
+            }
+            if acwr < 0.80 {
+                return ("Unterfordert / Erholung", .blue, "Akute Last liegt unter deiner 28-Tage-Basis – ideal für Tapering oder Regeneration, für Formaufbau wieder leicht steigern.")
+            } else if acwr <= 1.30 {
+                return ("Optimaler Aufbau (Sweet Spot)", .green, "Dein Verhältnis aus akuter (7 T) und chronischer (28 T) Last liegt perfekt im grünen Bereich (0,80–1,30).")
+            } else if acwr <= 1.50 {
+                return ("Erhöhte Belastung (Vorsicht)", .orange, "Die akute Last steigt spürbar über deine Basis (1,30–1,50) – achte auf ausreichend Schlaf und lockere Tage.")
+            } else {
+                return ("Überlastungs-Risiko", .red, "ACWR über 1,50 – deutlich erhöhtes Ermüdungs- und Verletzungsrisiko. Plane 1–2 ruhige Regenerationstage ein.")
+            }
+        }()
+
+        // Gauge position mapped across 0.0 ... 2.0
+        let gaugeFrac = min(1.0, max(0.0, acwr / 2.0))
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                AppSectionHeader(
+                    title: "Trainingsbelastung (ACWR-Ampel)",
+                    icon: "trafficlight.fill",
+                    color: zoneColor,
+                    subtitle: "Akut (7 T) vs. Chronisch (28 T)"
+                )
+                AppBadgePill(text: String(format: "ACWR %.2f", acwr).replacingOccurrences(of: ".", with: ","), color: zoneColor)
+            }
+
+            // 4-zone traffic light bar (0.0...0.80 blue, 0.80...1.30 green, 1.30...1.50 orange, 1.50...2.0 red)
+            VStack(spacing: 5) {
+                GeometryReader { geo in
+                    let w = max(1, geo.size.width)
+                    let xPos = min(max(8, CGFloat(gaugeFrac) * w), max(8, w - 8))
+                    ZStack(alignment: .leading) {
+                        HStack(spacing: 2) {
+                            RoundedRectangle(cornerRadius: 4).fill(Color.blue.opacity(0.35)).frame(width: w * 0.40)
+                            RoundedRectangle(cornerRadius: 4).fill(Color.green.opacity(0.45)).frame(width: w * 0.25)
+                            RoundedRectangle(cornerRadius: 4).fill(Color.orange.opacity(0.45)).frame(width: w * 0.10)
+                            RoundedRectangle(cornerRadius: 4).fill(Color.red.opacity(0.45))
+                        }
+                        .frame(height: 12)
+
+                        Circle()
+                            .fill(zoneColor)
+                            .frame(width: 18, height: 18)
+                            .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                            .offset(x: xPos - 9)
+                    }
+                }
+                .frame(height: 20)
+
+                HStack {
+                    Text("< 0,80")
+                    Spacer()
+                    Text("0,80–1,30 Optimal")
+                        .foregroundStyle(.green)
+                    Spacer()
+                    Text("1,30–1,50")
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Text("> 1,50")
+                        .foregroundStyle(.red)
+                }
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                AppMetricTile(
+                    title: "Akut (7 T ATL)",
+                    value: String(format: "%.0f", load.currentATL),
+                    icon: "flame.fill",
+                    color: .orange
+                )
+                AppMetricTile(
+                    title: "Chronisch (28 T)",
+                    value: String(format: "%.0f", load.currentCTL),
+                    icon: "chart.line.uptrend.xyaxis",
+                    color: .teal
+                )
+                AppMetricTile(
+                    title: "Form (TSB)",
+                    value: String(format: "%+.0f", load.currentTSB),
+                    icon: "bolt.heart.fill",
+                    color: load.currentTSB >= -10 ? .green : .orange
+                )
+            }
+
+            HStack(alignment: .top, spacing: 8) {
+                Circle()
+                    .fill(zoneColor)
+                    .frame(width: 10, height: 10)
+                    .padding(.top, 4)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(zoneTitle)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(zoneColor)
+                    Text(advice)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .appCard(accent: zoneColor)
     }
 
     private func trainingToSleepSynergyCard(_ synergy: TrainingSleepSynergySummary) -> some View {

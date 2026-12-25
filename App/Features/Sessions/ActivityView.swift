@@ -13,6 +13,7 @@ struct ActivityView: View {
     @State private var gpsEnabled: Bool = true
     @State private var autoPauseEnabled: Bool = true
     @State private var showVoiceCoachSheet: Bool = false
+    @State private var showThresholdTestSheet: Bool = false
     @State private var useTargetZone: Bool = false
     @State private var targetZone: HeartRateZone = .zone2
     @State private var useIntervalPlan: Bool = false
@@ -37,7 +38,7 @@ struct ActivityView: View {
             .ipadReadableContainer()
             .padding()
         }
-        .background(Color(.systemGroupedBackground))
+        .background(AppThemeManager.shared.screenBackground)
         .navigationTitle("Aktivität")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -48,6 +49,9 @@ struct ActivityView: View {
         }
         .sheet(isPresented: $showVoiceCoachSheet) {
             VoiceCoachSettingsSheet()
+        }
+        .sheet(isPresented: $showThresholdTestSheet) {
+            DFAThresholdTestSheet()
         }
         .fileImporter(
             isPresented: $showGPXImporter,
@@ -659,6 +663,18 @@ struct ActivityView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.orange)
+            .disabled(engine.activeSession != nil || engine.isFinishingSession)
+
+            Button {
+                showThresholdTestSheet = true
+            } label: {
+                Label("DFA-α1 Live-Schwellentest (LT1 / LT2)", systemImage: "gauge.with.dots.needle.67percent")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.bordered)
+            .tint(.teal)
             .disabled(engine.activeSession != nil || engine.isFinishingSession)
         }
     }

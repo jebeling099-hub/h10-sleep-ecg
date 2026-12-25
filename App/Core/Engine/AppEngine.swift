@@ -1073,6 +1073,10 @@ final class AppEngine {
         await voiceCoach.preview(config: voiceCoachConfig)
     }
 
+    func speakCoachAnnouncement(_ text: String) {
+        voiceCoach.speak(text, config: voiceCoachConfig)
+    }
+
     func availableVoiceCoachVoices() -> [VoiceOption] {
         WorkoutVoiceCoach.availableVoices()
     }
@@ -2085,8 +2089,12 @@ final class AppEngine {
     }
 
     private func handleBatteryLevel(_ level: Int) {
+        let previousRaw = lastRawBatteryLevel
         batteryLevel = level
-        if lastRawBatteryLevel == nil || level != lastRawBatteryLevel {
+        if previousRaw == nil || level != previousRaw {
+            if let prev = previousRaw, level - prev >= 35 {
+                BatteryHistoryStore.shared.autoSwapPromptVisible = true
+            }
             lastRawBatteryLevel = level
             consumedSinceRawMAh = 0.0
             userDefaults.set(level, forKey: DefaultsKey.lastRawBattery)
@@ -2179,8 +2187,10 @@ final class AppEngine {
         let now = Date()
         if let lastTick = lastPowerTickDate {
             let dtSeconds = max(0, min(300.0, now.timeIntervalSince(lastTick)))
-            consumedSinceRawMAh += sensorCurrentDrawMA * (dtSeconds / 3600.0)
+            let dtHours = dtSeconds / 3600.0
+            consumedSinceRawMAh += sensorCurrentDrawMA * dtHours
             userDefaults.set(consumedSinceRawMAh, forKey: DefaultsKey.consumedSinceRawMAh)
+            BatteryHistoryStore.shared.recordRuntime(dtHours: dtHours, isHighFreqECG: isECGStreamActuallyActive)
         }
         lastPowerTickDate = now
 

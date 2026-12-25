@@ -57,6 +57,7 @@ struct SleepReportView: View {
                             nightInsightsCard(insights: insights)
                             morningCheckInCard
                             stagesCard(result: result, insights: insights)
+                            sleepPositionsCard
                             hypnogramCard(result: result)
                             overnightCurvesCard
                             rhythmSummaryCard(result: result)
@@ -552,6 +553,82 @@ struct SleepReportView: View {
                 .foregroundStyle(.secondary)
         }
         .appCard()
+    }
+
+    // MARK: - Sleep Positions (from H10 3-Axis ACC)
+
+    @ViewBuilder
+    private var sleepPositionsCard: some View {
+        let posEpochs = decodedEpochs.filter { $0.sleepPosition != nil }
+        if !posEpochs.isEmpty {
+            let totalSec = max(1.0, posEpochs.reduce(0.0) { $0 + max(0.0, $1.duration) })
+            let rows: [(pos: SleepPosition, minutes: Double, pct: Double, avgHR: Double?)] = SleepPosition.allCases.compactMap { pos in
+                let matching = posEpochs.filter { $0.sleepPosition == pos }
+                guard !matching.isEmpty else { return nil }
+                let sec = matching.reduce(0.0) { $0 + max(0.0, $1.duration) }
+                let hrs = matching.compactMap(\.meanHR).filter { $0.isFinite && $0 > 25 }
+                let avgHR = hrs.isEmpty ? nil : (hrs.reduce(0.0, +) / Double(hrs.count))
+                return (pos: pos, minutes: sec / 60.0, pct: (sec / totalSec) * 100.0, avgHR: avgHR)
+            }.sorted { $0.minutes > $1.minutes }
+
+            VStack(alignment: .leading, spacing: 12) {
+                AppSectionHeader(
+                    title: "Schlafpositionen (H10-Sensor)",
+                    icon: "bed.double.fill",
+                    color: .cyan,
+                    subtitle: "Erkannt aus der 3-Achsen-Lage auf der Brust"
+                )
+
+                GeometryReader { geo in
+                    let spacing: CGFloat = 2
+                    let usableWidth = max(0, geo.size.width - CGFloat(max(0, rows.count - 1)) * spacing)
+                    HStack(spacing: spacing) {
+                        ForEach(rows, id: \.pos) { row in
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(positionColor(row.pos))
+                                .frame(width: max(3, usableWidth * CGFloat(row.pct / 100.0)))
+                        }
+                    }
+                }
+                .frame(height: 12)
+
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    ForEach(rows, id: \.pos) { row in
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(positionColor(row.pos))
+                                .frame(width: 9, height: 9)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("\(row.pos.displayName) · \(Int(row.pct.rounded())) %")
+                                    .font(.caption.weight(.semibold))
+                                let hrPart = row.avgHR.map { " · Ø \(Int($0.rounded())) bpm" } ?? ""
+                                Text("\(AppFormatters.duration(minutes: row.minutes))\(hrPart)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(8)
+                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+
+                Text("Hinweis: Erfordert das Tragen des Polar H10 mittig auf der Brust mit dem Polar-Logo aufrecht.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .appCard(accent: .cyan)
+        }
+    }
+
+    private func positionColor(_ pos: SleepPosition) -> Color {
+        switch pos {
+        case .back: return .indigo
+        case .leftSide: return .teal
+        case .rightSide: return .cyan
+        case .stomach: return .orange
+        case .upright: return .gray
+        }
     }
 
     // MARK: - Hypnogram

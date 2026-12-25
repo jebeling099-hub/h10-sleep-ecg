@@ -208,6 +208,135 @@ public enum WorkoutAnalytics {
         )
     }
 
+    // MARK: - 1b. Guided DFA-alpha1 Step/Ramp Threshold Test (LT1 & LT2 Regression)
+
+    public struct DFAThresholdSample: Sendable, Codable, Equatable, Identifiable {
+        public let id: UUID
+        public let timestamp: Timestamp
+        public let stepIndex: Int
+        public let heartRate: Double
+        public let dfaAlpha1: Double
+        public let artifactFraction: Double
+        public let rSquared: Double
+
+        public init(
+            id: UUID = UUID(),
+            timestamp: Timestamp,
+            stepIndex: Int,
+            heartRate: Double,
+            dfaAlpha1: Double,
+            artifactFraction: Double,
+            rSquared: Double
+        ) {
+            self.id = id
+            self.timestamp = timestamp
+            self.stepIndex = stepIndex
+            self.heartRate = heartRate
+            self.dfaAlpha1 = dfaAlpha1
+            self.artifactFraction = artifactFraction
+            self.rSquared = rSquared
+        }
+    }
+
+    public struct DFAThresholdTestResult: Sendable, Codable, Equatable {
+        public let date: Date
+        public let activityType: ActivityType
+        public let lt1HeartRateBPM: Int?
+        public let lt2HeartRateBPM: Int?
+        public let slope: Double
+        public let intercept: Double
+        public let rSquared: Double
+        public let sampleCount: Int
+        public let samples: [DFAThresholdSample]
+
+        public init(
+            date: Date,
+            activityType: ActivityType,
+            lt1HeartRateBPM: Int?,
+            lt2HeartRateBPM: Int?,
+            slope: Double,
+            intercept: Double,
+            rSquared: Double,
+            sampleCount: Int,
+            samples: [DFAThresholdSample]
+        ) {
+            self.date = date
+            self.activityType = activityType
+            self.lt1HeartRateBPM = lt1HeartRateBPM
+            self.lt2HeartRateBPM = lt2HeartRateBPM
+            self.slope = slope
+            self.intercept = intercept
+            self.rSquared = rSquared
+            self.sampleCount = sampleCount
+            self.samples = samples
+        }
+    }
+
+    /// Fits an OLS linear regression `DFA-alpha1 = intercept + slope * HR` across clean ramp-test samples
+    /// (`artifactFraction <= 0.05`) to estimate LT1 (`alpha1 = 0.75`) and LT2 (`alpha1 = 0.50`) in bpm.
+    public static func computeThresholdTestResult(
+        samples: [DFAThresholdSample],
+        activityType: ActivityType,
+        date: Date = Date()
+    ) -> DFAThresholdTestResult? {
+        let valid = samples.filter {
+            $0.artifactFraction <= 0.05 &&
+            $0.heartRate.isFinite && $0.heartRate >= 80.0 && $0.heartRate <= 235.0 &&
+            $0.dfaAlpha1.isFinite && $0.dfaAlpha1 >= 0.20 && $0.dfaAlpha1 <= 1.80
+        }
+        guard valid.count >= 4 else { return nil }
+
+        let hrs = valid.map(\.heartRate)
+        guard let minHR = hrs.min(), let maxHR = hrs.max(), (maxHR - minHR) >= 12.0 else {
+            return nil
+        }
+
+        let n = Double(valid.count)
+        let meanX = hrs.reduce(0.0, +) / n
+        let meanY = valid.map(\.dfaAlpha1).reduce(0.0, +) / n
+
+        var num = 0.0
+        var den = 0.0
+        var ssTot = 0.0
+        for s in valid {
+            let dx = s.heartRate - meanX
+            let dy = s.dfaAlpha1 - meanY
+            num += dx * dy
+            den += dx * dx
+            ssTot += dy * dy
+        }
+        guard den > 1e-9 else { return nil }
+        let slope = num / den
+        // DFA-alpha1 must decrease with increasing HR for a valid progressive ramp
+        guard slope < -0.002 else { return nil }
+        let intercept = meanY - slope * meanX
+
+        var ssRes = 0.0
+        for s in valid {
+            let err = s.dfaAlpha1 - (intercept + slope * s.heartRate)
+            ssRes += err * err
+        }
+        let rSquared = ssTot > 1e-12 ? max(0.0, min(1.0, 1.0 - (ssRes / ssTot))) : 0.0
+
+        let rawLT1 = (0.75 - intercept) / slope
+        let rawLT2 = (0.50 - intercept) / slope
+
+        let lt1: Int? = (rawLT1.isFinite && rawLT1 >= 85.0 && rawLT1 <= 230.0) ? Int(rawLT1.rounded()) : nil
+        let lt2: Int? = (rawLT2.isFinite && rawLT2 >= 100.0 && rawLT2 <= 235.0 && (lt1 == nil || rawLT2 > rawLT1)) ? Int(rawLT2.rounded()) : nil
+
+        return DFAThresholdTestResult(
+            date: date,
+            activityType: activityType,
+            lt1HeartRateBPM: lt1,
+            lt2HeartRateBPM: lt2,
+            slope: slope,
+            intercept: intercept,
+            rSquared: rSquared,
+            sampleCount: valid.count,
+            samples: valid
+        )
+    }
+
     @inline(__always)
     private static func boxLinearDetrendSSE(
         y: [Double],

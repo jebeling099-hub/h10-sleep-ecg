@@ -158,6 +158,36 @@ public struct HRVMetrics: Sendable, Codable, Equatable {
 
 public enum EpochSource: String, Sendable, Codable { case stream, backupRR }
 
+public enum SleepPosition: String, Sendable, Codable, CaseIterable, Identifiable {
+    case back
+    case leftSide
+    case rightSide
+    case stomach
+    case upright
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .back: return "Rücken"
+        case .leftSide: return "Links"
+        case .rightSide: return "Rechts"
+        case .stomach: return "Bauch"
+        case .upright: return "Aufrecht"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .back: return "bed.double.fill"
+        case .leftSide: return "arrow.turn.down.left"
+        case .rightSide: return "arrow.turn.down.right"
+        case .stomach: return "figure.cooldown"
+        case .upright: return "figure.stand"
+        }
+    }
+}
+
 public struct EpochSummary: Sendable, Codable, Equatable {
     public var start: Timestamp
     public var duration: Double            // seconds, normally 30
@@ -173,13 +203,17 @@ public struct EpochSummary: Sendable, Codable, Equatable {
     /// 0...1 fraction of the epoch that was noise / no contact.
     public var artifactFraction: Double
     public var source: EpochSource
+    /// Estimated chest sleeping posture from Polar H10 3-axis accelerometer (nil when ACC absent).
+    public var sleepPosition: SleepPosition?
+
     public init(start: Timestamp, duration: Double = 30, meanHR: Double?, minHR: Double?, rmssd: Double?,
                 activity: Double?, respirationRate: Double?, vesCount: Int, svesCount: Int,
-                artifactFraction: Double, source: EpochSource) {
+                artifactFraction: Double, source: EpochSource, sleepPosition: SleepPosition? = nil) {
         self.start = start; self.duration = duration; self.meanHR = meanHR; self.minHR = minHR
         self.rmssd = rmssd; self.activity = activity; self.respirationRate = respirationRate
         self.vesCount = vesCount; self.svesCount = svesCount
         self.artifactFraction = artifactFraction; self.source = source
+        self.sleepPosition = sleepPosition
     }
 }
 

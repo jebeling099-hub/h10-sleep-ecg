@@ -5,6 +5,9 @@ struct SensorPowerSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private let engine = AppEngine.shared
+    private let batteryStore = BatteryHistoryStore.shared
+    @State private var swapNoteInput: String = ""
+    @State private var showSwapAlert: Bool = false
 
     private var effectiveBatteryPercent: Double? {
         engine.preciseBatteryPercent ?? engine.batteryLevel.map { Double($0) }
@@ -38,15 +41,59 @@ struct SensorPowerSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if let pct = effectiveBatteryPercent,
+                       pct <= 20.0 || (engine.estimatedRemainingHours ?? 999) <= 15.0 {
+                        HStack(spacing: 10) {
+                            Image(systemName: "battery.25percent")
+                                .font(.title3)
+                                .foregroundStyle(.red)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("CR2025 bald leer – Wechsel einplanen")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.red)
+                                Text("Besorge dir rechtzeitig eine frische CR2025-Knopfzelle, damit die 130-Hz-EKG-Qualität nicht abfällt.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                    }
+
+                    if batteryStore.autoSwapPromptVisible {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sparkles")
+                                .foregroundStyle(.green)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Neuer Akku erkannt (+35 % Sprung)")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("Möchtest du den Batteriewechsel in deiner Historie speichern?")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Loggen") {
+                                showSwapAlert = true
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .tint(.green)
+                        }
+                        .padding(12)
+                        .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                    }
+
                     batteryCard
                     currentDrawCard
                     runtimeCard
+                    batteryHistoryCard
                     methodologyNoteCard
                 }
                 .ipadReadableContainer(maxWidth: 680)
                 .padding()
             }
-            .background(Color(.systemGroupedBackground))
+            .background(AppThemeManager.shared.screenBackground)
             .navigationTitle("Sensor-Energie & Akku")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -55,6 +102,16 @@ struct SensorPowerSheet: View {
                         dismiss()
                     }
                 }
+            }
+            .alert("Batteriewechsel eintragen", isPresented: $showSwapAlert) {
+                TextField("Marke / Notiz (z. B. Panasonic CR2025)", text: $swapNoteInput)
+                Button("Speichern") {
+                    batteryStore.logBatterySwap(note: swapNoteInput)
+                    swapNoteInput = ""
+                }
+                Button("Abbrechen", role: .cancel) {}
+            } message: {
+                Text("Speichert die Laufzeit der bisherigen CR2025-Zelle in deiner Historie und startet den Zähler neu.")
             }
         }
     }
@@ -221,6 +278,85 @@ struct SensorPowerSheet: View {
         }
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: - Dual Battery History Card
+
+    private var batteryHistoryCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                AppSectionHeader(
+                    title: "CR2025 Batterie-Historie",
+                    icon: "clock.arrow.circlepath",
+                    color: .indigo,
+                    subtitle: "Aktiv seit \(AppFormatters.shortDate(batteryStore.currentCellInstalledAt)) (\(batteryStore.currentCellDaysActive) Tage)"
+                )
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                AppMetricTile(
+                    title: "Gesamt",
+                    value: String(format: "%.1f h", batteryStore.currentCellTotalHours).replacingOccurrences(of: ".", with: ","),
+                    icon: "clock.fill",
+                    color: .indigo
+                )
+                AppMetricTile(
+                    title: "130 Hz EKG",
+                    value: String(format: "%.1f h", batteryStore.currentCellECG130Hours).replacingOccurrences(of: ".", with: ","),
+                    icon: "waveform.path.ecg",
+                    color: .orange
+                )
+                AppMetricTile(
+                    title: "1 Hz Spar",
+                    value: String(format: "%.1f h", batteryStore.currentCellLowPower1HzHours).replacingOccurrences(of: ".", with: ","),
+                    icon: "leaf.fill",
+                    color: .green
+                )
+            }
+
+            if let avgDays = batteryStore.averageDaysPerCell, let avgHrs = batteryStore.averageHoursPerCell {
+                Text(String(format: "Ø Lebensdauer bisheriger Zellen: %.0f Tage · %.0f Betriebsstunden", avgDays, avgHrs))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Button {
+                showSwapAlert = true
+            } label: {
+                Label("Batteriewechsel jetzt eintragen", systemImage: "plus.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.indigo)
+
+            if !batteryStore.history.isEmpty {
+                Divider()
+                VStack(spacing: 8) {
+                    ForEach(batteryStore.history.prefix(6)) { rec in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(AppFormatters.shortDate(rec.date)) · \(rec.note)")
+                                    .font(.caption.weight(.semibold))
+                                Text(String(format: "%d Tage · %.1f h gesamt (%.1f h 130 Hz / %.1f h 1 Hz)", rec.daysUsed, rec.totalHoursUsed, rec.ecg130HzHours, rec.lowPower1HzHours).replacingOccurrences(of: ".", with: ","))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                batteryStore.deleteRecord(id: rec.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .appCard(accent: .indigo)
     }
 
     // MARK: - Methodology Note

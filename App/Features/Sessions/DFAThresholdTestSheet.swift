@@ -1,0 +1,528 @@
+import SwiftUI
+import Charts
+import H10Analysis
+
+/// Guided progressive step/ramp test assistant for Polar H10 DFA-alpha1 threshold estimation (LT1 ≈ 0.75, LT2 ≈ 0.50).
+struct DFAThresholdTestSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    private let engine = AppEngine.shared
+
+    private static let savedResultKey = "h10.latestDFAThresholdTest"
+
+    enum Phase {
+        case setup
+        case running
+        case result
+    }
+
+    @State private var phase: Phase = .setup
+    @State private var selectedSport: ActivityType = .running
+    @State private var stepDurationMinutes: Int = 3
+    @State private var totalSteps: Int = 6
+    @State private var voicePromptsEnabled: Bool = true
+
+    @State private var currentStep: Int = 1
+    @State private var stepElapsedSec: Int = 0
+    @State private var totalElapsedSec: Int = 0
+    @State private var samples: [WorkoutAnalytics.DFAThresholdSample] = []
+    @State private var latestDFAResult: WorkoutAnalytics.DFAResult?
+    @State private var testResult: WorkoutAnalytics.DFAThresholdTestResult?
+    @State private var savedLastResult: WorkoutAnalytics.DFAThresholdTestResult?
+    @State private var statusNote: String?
+
+    @State private var timer: Timer?
+    @State private var lastSampleAt: Date = .distantPast
+
+    private let stepDescriptions: [String] = [
+        "Stufe 1: Sehr locker einrollen / einlaufen",
+        "Stufe 2: Lockeres Grundlagentempo (Nasenatmung)",
+        "Stufe 3: Zügiges aerobes Tempo (nahe LT1)",
+        "Stufe 4: Moderat-flott (Übergangsbereich)",
+        "Stufe 5: Anspruchsvolles Schwellentempo (nahe LT2)",
+        "Stufe 6: Hart (oberhalb LT2 – kontrolliert halten)",
+        "Stufe 7: Sehr hart (Abschlussstufe)"
+    ]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    switch phase {
+                    case .setup:
+                        setupContent
+                    case .running:
+                        runningContent
+                    case .result:
+                        resultContent
+                    }
+                }
+                .ipadReadableContainer(maxWidth: 720)
+                .padding()
+            }
+            .background(AppThemeManager.shared.screenBackground)
+            .navigationTitle("DFA-α1 Schwellentest")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(phase == .running ? "Abbrechen" : "Schließen") {
+                        stopTimer()
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                loadSavedResult()
+            }
+            .onDisappear {
+                stopTimer()
+            }
+        }
+    }
+
+    // MARK: - Setup Phase
+
+    private var setupContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 8) {
+                AppSectionHeader(
+                    title: "Geführter LT1 / LT2 Rampentest",
+                    icon: "gauge.with.dots.needle.67percent",
+                    color: .orange,
+                    subtitle: "Bestimmt deine aerobe (α1 ≈ 0,75) & anaerobe (α1 ≈ 0,50) Schwelle"
+                )
+                Text("Steigere das Tempo in gleichmäßigen Stufen (ohne Sprints/Stopps). Der Polar H10 misst alle 15 Sekunden deinen DFA-α1-Wert mit strengem 5-%-Artefaktfilter.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .appHeroCard(gradient: AppTheme.activityGradient, accent: .orange)
+
+            if engine.connection != .connected {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text("Bitte verbinde zuerst deinen Polar H10 Brustgurt (gut anfeuchten für < 5 % Artefakte).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .appCard(accent: .orange, padding: 12)
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Sportart")
+                        .font(.subheadline)
+                    Spacer()
+                    Picker("Sportart", selection: $selectedSport) {
+                        Text("Laufen").tag(ActivityType.running)
+                        Text("Radfahren").tag(ActivityType.cycling)
+                        Text("Indoor-Rad").tag(ActivityType.indoorCycling)
+                    }
+                    .pickerStyle(.menu)
+                }
+
+                Divider()
+
+                HStack {
+                    Text("Stufenlänge")
+                        .font(.subheadline)
+                    Spacer()
+                    Picker("Stufenlänge", selection: $stepDurationMinutes) {
+                        Text("2 Min.").tag(2)
+                        Text("3 Min. (Empf.)").tag(3)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 220)
+                }
+
+                Divider()
+
+                Stepper("Stufenanzahl: \(totalSteps) (\(totalSteps * stepDurationMinutes) Min.)", value: $totalSteps, in: 4...7)
+                    .font(.subheadline)
+
+                Divider()
+
+                Toggle("Sprachhinweis bei Stufenwechsel", isOn: $voicePromptsEnabled)
+                    .font(.subheadline)
+                    .tint(.orange)
+            }
+            .appCard()
+
+            Button {
+                startTest()
+            } label: {
+                Label("Schwellentest jetzt starten", systemImage: "play.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
+            .disabled(engine.connection != .connected)
+
+            if let prev = savedLastResult {
+                VStack(alignment: .leading, spacing: 10) {
+                    AppSectionHeader(
+                        title: "Letzter gespeicherter Test",
+                        icon: "clock.arrow.circlepath",
+                        color: .teal,
+                        subtitle: "\(AppFormatters.shortDateTime(prev.date)) · \(prev.activityType.displayName)"
+                    )
+                    HStack(spacing: 10) {
+                        AppMetricTile(
+                            title: "LT1 (α1 = 0,75)",
+                            value: prev.lt1HeartRateBPM.map { "\($0) bpm" } ?? "–",
+                            icon: "gauge.with.dots.needle.33percent",
+                            color: .green
+                        )
+                        AppMetricTile(
+                            title: "LT2 (α1 = 0,50)",
+                            value: prev.lt2HeartRateBPM.map { "\($0) bpm" } ?? "–",
+                            icon: "flame.fill",
+                            color: .orange
+                        )
+                    }
+                    Button("Auswertung erneut ansehen") {
+                        testResult = prev
+                        phase = .result
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+                .appCard()
+            }
+        }
+    }
+
+    // MARK: - Running Phase
+
+    private var runningContent: some View {
+        let stepTotalSec = stepDurationMinutes * 60
+        let remainingSec = max(0, stepTotalSec - stepElapsedSec)
+        let desc = stepDescriptions[min(stepDescriptions.count - 1, max(0, currentStep - 1))]
+
+        return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    AppBadgePill(text: "Stufe \(currentStep) / \(totalSteps)", color: .orange)
+                    Spacer()
+                    Text("Gesamt \(AppFormatters.timer(seconds: Double(totalElapsedSec)))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                Text(desc)
+                    .font(.headline)
+
+                Text(AppFormatters.timer(seconds: Double(remainingSec)))
+                    .font(.system(size: 44, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .center)
+
+                ProgressView(value: Double(stepElapsedSec), total: Double(max(1, stepTotalSec)))
+                    .tint(.orange)
+            }
+            .appHeroCard(gradient: AppTheme.activityGradient, accent: .orange)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                AppMetricTile(
+                    title: "Herzfrequenz",
+                    value: engine.heartRate.map { "\($0) bpm" } ?? "–",
+                    icon: "heart.fill",
+                    color: .red
+                )
+                let dfaVal = latestDFAResult?.alpha1
+                let dfaColor: Color = dfaVal.map { $0 >= 0.75 ? .green : ($0 >= 0.50 ? .orange : .red) } ?? .secondary
+                AppMetricTile(
+                    title: "Live DFA-α1",
+                    value: dfaVal.map { String(format: "%.2f", $0).replacingOccurrences(of: ".", with: ",") } ?? "Sammelt…",
+                    icon: "waveform.path.ecg",
+                    color: dfaColor
+                )
+                let artText = latestDFAResult.map { String(format: "%.1f %%", $0.artifactFraction * 100.0).replacingOccurrences(of: ".", with: ",") } ?? "–"
+                AppMetricTile(
+                    title: "Artefakte",
+                    value: artText,
+                    icon: "checkmark.shield.fill",
+                    color: (latestDFAResult?.artifactFraction ?? 0) <= 0.03 ? .green : .orange,
+                    subtitle: "\(samples.count) Messpunkte"
+                )
+            }
+
+            if samples.count >= 2 {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Live-Kurve (DFA-α1 über Puls)")
+                        .font(.subheadline.weight(.semibold))
+                    thresholdScatterChart(samples: samples, result: nil)
+                }
+                .appCard()
+            } else {
+                Text("Die ersten sauberen DFA-α1-Messpunkte erscheinen nach ca. 60–90 Sekunden gleichmäßiger Bewegung (≥ 100 saubere Herzschläge).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .appCard(padding: 12)
+            }
+
+            if let note = statusNote {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
+            HStack(spacing: 12) {
+                if currentStep < totalSteps {
+                    Button {
+                        advanceStep()
+                    } label: {
+                        Label("Nächste Stufe", systemImage: "forward.fill")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.orange)
+                }
+
+                Button {
+                    finishAndEvaluate()
+                } label: {
+                    Label("Test auswerten", systemImage: "checkmark.circle.fill")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+            }
+        }
+    }
+
+    // MARK: - Result Phase
+
+    @ViewBuilder
+    private var resultContent: some View {
+        if let res = testResult {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 12) {
+                    AppSectionHeader(
+                        title: "Schwellentest-Ergebnis",
+                        icon: "checkmark.seal.fill",
+                        color: .green,
+                        subtitle: "\(res.sampleCount) saubere Messpunkte · R² = \(String(format: "%.2f", res.rSquared).replacingOccurrences(of: ".", with: ","))"
+                    )
+
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                        AppMetricTile(
+                            title: "Aerobe Schwelle (LT1)",
+                            value: res.lt1HeartRateBPM.map { "\($0) bpm" } ?? "Nicht erreicht",
+                            icon: "gauge.with.dots.needle.33percent",
+                            color: .green,
+                            subtitle: "bei DFA-α1 = 0,75"
+                        )
+                        AppMetricTile(
+                            title: "Anaerobe Schwelle (LT2)",
+                            value: res.lt2HeartRateBPM.map { "\($0) bpm" } ?? "Nicht erreicht",
+                            icon: "flame.fill",
+                            color: .orange,
+                            subtitle: "bei DFA-α1 = 0,50"
+                        )
+                    }
+                }
+                .appHeroCard(gradient: AppTheme.trendsGradient, accent: .green)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("DFA-α1 vs. Herzfrequenz (Regression)")
+                        .font(.headline)
+                    thresholdScatterChart(samples: res.samples, result: res)
+                }
+                .appCard()
+
+                Button {
+                    phase = .setup
+                } label: {
+                    Label("Neuen Test starten", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+            }
+        } else {
+            VStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.largeTitle)
+                    .foregroundStyle(.orange)
+                Text("Noch nicht genug auswertbare Daten")
+                    .font(.headline)
+                Text("Für eine valide Regression braucht der Test mindestens 4 saubere Messpunkte (< 5 % Artefakte) über mindestens 12 bpm Pulsanstieg mit abfallendem DFA-α1.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("Zurück") {
+                    phase = .setup
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+            }
+            .frame(maxWidth: .infinity)
+            .appCard()
+        }
+    }
+
+    private func thresholdScatterChart(
+        samples: [WorkoutAnalytics.DFAThresholdSample],
+        result: WorkoutAnalytics.DFAThresholdTestResult?
+    ) -> some View {
+        let hrs = samples.map(\.heartRate)
+        let minHR = max(70.0, (hrs.min() ?? 100.0) - 8.0)
+        let maxHR = min(235.0, (hrs.max() ?? 180.0) + 8.0)
+
+        return Chart {
+            RuleMark(y: .value("LT1", 0.75))
+                .foregroundStyle(.green.opacity(0.7))
+                .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                .annotation(position: .top, alignment: .trailing) {
+                    Text("LT1 (0,75)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.green)
+                }
+
+            RuleMark(y: .value("LT2", 0.50))
+                .foregroundStyle(.orange.opacity(0.7))
+                .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                .annotation(position: .bottom, alignment: .trailing) {
+                    Text("LT2 (0,50)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.orange)
+                }
+
+            ForEach(samples) { pt in
+                PointMark(
+                    x: .value("Puls", pt.heartRate),
+                    y: .value("DFA-α1", pt.dfaAlpha1)
+                )
+                .foregroundStyle(pt.dfaAlpha1 >= 0.75 ? .green : (pt.dfaAlpha1 >= 0.50 ? .orange : .red))
+                .symbolSize(45)
+            }
+
+            if let res = result {
+                let yStart = min(1.8, max(0.2, res.intercept + res.slope * minHR))
+                let yEnd = min(1.8, max(0.2, res.intercept + res.slope * maxHR))
+                LineMark(x: .value("Puls", minHR), y: .value("Trend", yStart))
+                    .foregroundStyle(.indigo)
+                    .lineStyle(StrokeStyle(lineWidth: 2))
+                LineMark(x: .value("Puls", maxHR), y: .value("Trend", yEnd))
+                    .foregroundStyle(.indigo)
+                    .lineStyle(StrokeStyle(lineWidth: 2))
+            }
+        }
+        .chartXScale(domain: minHR...maxHR)
+        .chartYScale(domain: 0.2...1.5)
+        .frame(height: 190)
+    }
+
+    // MARK: - Test Control
+
+    private func startTest() {
+        currentStep = 1
+        stepElapsedSec = 0
+        totalElapsedSec = 0
+        samples = []
+        latestDFAResult = nil
+        testResult = nil
+        statusNote = nil
+        lastSampleAt = Date()
+        phase = .running
+
+        if voicePromptsEnabled {
+            engine.speakCoachAnnouncement("Schwellentest gestartet. Stufe 1: Sehr locker beginnen.")
+        }
+
+        stopTimer()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+            Task { @MainActor in
+                tick()
+            }
+        }
+    }
+
+    private func tick() {
+        guard phase == .running else { return }
+        totalElapsedSec += 1
+        stepElapsedSec += 1
+
+        let now = Date()
+        if now.timeIntervalSince(lastSampleAt) >= 15.0 {
+            lastSampleAt = now
+            sampleDFA(at: now)
+        }
+
+        if stepElapsedSec >= stepDurationMinutes * 60 {
+            if currentStep < totalSteps {
+                advanceStep()
+            } else {
+                finishAndEvaluate()
+            }
+        }
+    }
+
+    private func advanceStep() {
+        currentStep += 1
+        stepElapsedSec = 0
+        if voicePromptsEnabled {
+            engine.speakCoachAnnouncement("Stufe \(currentStep) von \(totalSteps). Tempo jetzt leicht erhöhen.")
+        }
+    }
+
+    private func sampleDFA(at now: Date) {
+        let rrHistory = engine.rrHistory
+        guard let anchorT = rrHistory.last?.t else { return }
+        let cutoff = anchorT - 120.0
+        let windowRRs = rrHistory.filter { $0.t >= cutoff }.map(\.ms)
+        if let res = WorkoutAnalytics.computeDFAResult(rrMs: windowRRs) {
+            latestDFAResult = res
+            if let hr = engine.heartRate, hr >= 70 {
+                let sample = WorkoutAnalytics.DFAThresholdSample(
+                    timestamp: now.timeIntervalSince1970,
+                    stepIndex: currentStep,
+                    heartRate: Double(hr),
+                    dfaAlpha1: res.alpha1,
+                    artifactFraction: res.artifactFraction,
+                    rSquared: res.rSquared
+                )
+                samples.append(sample)
+                statusNote = nil
+            }
+        } else if totalElapsedSec >= 90 {
+            statusNote = "Aktuelles Fenster verworfen (> 5 % Artefakte oder < 100 Schläge) – Gurt prüfen & gleichmäßig weiterlaufen."
+        }
+    }
+
+    private func finishAndEvaluate() {
+        stopTimer()
+        if let res = WorkoutAnalytics.computeThresholdTestResult(
+            samples: samples,
+            activityType: selectedSport
+        ) {
+            testResult = res
+            savedLastResult = res
+            if let data = try? JSONEncoder().encode(res) {
+                UserDefaults.standard.set(data, forKey: Self.savedResultKey)
+            }
+            if voicePromptsEnabled, let lt1 = res.lt1HeartRateBPM {
+                engine.speakCoachAnnouncement("Schwellentest beendet. Deine aerobe Schwelle liegt bei \(lt1) Schlägen pro Minute.")
+            }
+        } else {
+            testResult = nil
+        }
+        phase = .result
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func loadSavedResult() {
+        if let data = UserDefaults.standard.data(forKey: Self.savedResultKey),
+           let decoded = try? JSONDecoder().decode(WorkoutAnalytics.DFAThresholdTestResult.self, from: data) {
+            savedLastResult = decoded
+        }
+    }
+}

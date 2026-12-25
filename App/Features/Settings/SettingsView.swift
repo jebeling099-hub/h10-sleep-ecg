@@ -72,6 +72,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                appearanceSection
                 deviceSection
                 backupSection
                 profileSection
@@ -129,6 +130,53 @@ struct SettingsView: View {
             } message: {
                 Text("Der gespeicherte Polar H10 wird getrennt und nicht mehr automatisch verbunden.")
             }
+        }
+    }
+
+    // MARK: - Appearance / Design Theme Section
+
+    private var appearanceSection: some View {
+        let tm = AppThemeManager.shared
+        return Section {
+            ForEach(AppDesignTheme.allCases) { option in
+                let isSelected = tm.theme == option
+                Button {
+                    tm.theme = option
+                } label: {
+                    HStack(spacing: 12) {
+                        HStack(spacing: 3) {
+                            ForEach(Array(option.previewColors.enumerated()), id: \.offset) { _, c in
+                                Circle()
+                                    .fill(c)
+                                    .frame(width: 12, height: 12)
+                                    .overlay(Circle().stroke(Color.primary.opacity(0.15), lineWidth: 0.5))
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(option.displayName)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text(option.shortDescription)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        if isSelected {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(tm.accentTint)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .buttonStyle(.plain)
+            }
+        } header: {
+            Text("Erscheinungsbild & Design")
+        } footer: {
+            Text("Wechselt sofort zwischen dem klassischen Design, dem kontrastreichen OLED-Studio-Look für EKG/Daten und dem ruhigen Nordic-Calm-Design für Schlaf & Erholung.")
         }
     }
 
@@ -1000,6 +1048,10 @@ struct SettingsView: View {
                     .tint(.orange)
                 Toggle("Beim Ausschalten Lampe mit ausschalten", isOn: Bindable(smartLight).config.turnOffOnDismiss)
                     .tint(.orange)
+                if !smartLight.config.turnOffOnDismiss {
+                    Toggle("Nach Wecker-Abschalten auf 30 % wärmstes Weiß dimmen", isOn: Bindable(smartLight).config.warmDimOnDismiss)
+                        .tint(.orange)
+                }
 
                 Button {
                     smartLight.testSunriseFlash()
