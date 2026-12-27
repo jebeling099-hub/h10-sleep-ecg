@@ -186,7 +186,7 @@ struct ActivityView: View {
         let inputs: [RunningPerformanceMetrics.WeeklyWorkoutInput] = activities
             .filter { $0.endDate != nil }
             .map { act in
-                let z2Sec = act.zoneSeconds[HeartRateZone.zone2] ?? 0
+                let z2Sec = act.zone2Seconds
                 return RunningPerformanceMetrics.WeeklyWorkoutInput(
                     date: act.startDate,
                     distanceMeters: act.distanceMeters,
