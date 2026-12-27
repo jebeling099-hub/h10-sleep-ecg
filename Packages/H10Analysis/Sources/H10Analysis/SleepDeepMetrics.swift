@@ -66,19 +66,74 @@ public struct MicroArousalSummary: Sendable, Equatable {
     }
 }
 
-// MARK: - 4. Persönlicher „Schlafzyklus-Takt“
+// MARK: - 4. Persönlicher „Schlafzyklus-Takt“ (NREM→REM Ultradian-Modell + Konfidenz)
+
+public struct DetectedSleepCycle: Sendable, Equatable, Identifiable {
+    public let id: Int
+    public let index: Int
+    /// Net sleep minutes (excluding prolonged wake phases inside the cycle).
+    public let netDurationMinutes: Double
+    /// Wall-clock minutes from cycle start to REM end (including wake phases).
+    public let grossDurationMinutes: Double
+    /// Total awake minutes excluded from `netDurationMinutes`.
+    public let awakeMinutesInside: Double
+    /// Duration of the consolidated REM episode closing this cycle.
+    public let remEpisodeMinutes: Double
+    /// Objective confidence score (`0.0 ... 1.0`) from signal quality, REM sharpness, and continuity.
+    public let confidence: Double
+
+    public init(
+        id: Int,
+        index: Int,
+        netDurationMinutes: Double,
+        grossDurationMinutes: Double,
+        awakeMinutesInside: Double,
+        remEpisodeMinutes: Double,
+        confidence: Double
+    ) {
+        self.id = id
+        self.index = index
+        self.netDurationMinutes = netDurationMinutes
+        self.grossDurationMinutes = grossDurationMinutes
+        self.awakeMinutesInside = awakeMinutesInside
+        self.remEpisodeMinutes = remEpisodeMinutes
+        self.confidence = confidence
+    }
+}
 
 public struct PersonalSleepCycleSummary: Sendable, Equatable {
+    /// Measured median cycle length in minutes (`90.0` only as explicit non-personalized fallback when `isPersonalized == false`).
     public let cycleLengthMinutes: Double
     public let measuredCyclesCount: Int
     public let isPersonalized: Bool
+    /// Interquartile range (IQR) in minutes indicating how consistent the user's cycles are.
+    public let spreadMinutes: Double?
+    /// Mean confidence (`0.0 ... 1.0`) across accepted cycles.
+    public let averageConfidence: Double
+    /// Human-readable confidence badge label ("Hoch", "Mittel", "Niedrig", "Richtwert").
+    public let confidenceLabel: String
+    /// Individual detected cycles from the analyzed nights (for diagnostics / transparency).
+    public let detectedCycles: [DetectedSleepCycle]
     /// Ideal wake-up timestamps if going to sleep right now (assuming 15 min onset buffer).
     public let suggestedWakeDates: [Date]
 
-    public init(cycleLengthMinutes: Double, measuredCyclesCount: Int, isPersonalized: Bool, suggestedWakeDates: [Date]) {
+    public init(
+        cycleLengthMinutes: Double,
+        measuredCyclesCount: Int,
+        isPersonalized: Bool,
+        spreadMinutes: Double? = nil,
+        averageConfidence: Double = 0.0,
+        confidenceLabel: String = "Richtwert",
+        detectedCycles: [DetectedSleepCycle] = [],
+        suggestedWakeDates: [Date]
+    ) {
         self.cycleLengthMinutes = cycleLengthMinutes
         self.measuredCyclesCount = measuredCyclesCount
         self.isPersonalized = isPersonalized
+        self.spreadMinutes = spreadMinutes
+        self.averageConfidence = averageConfidence
+        self.confidenceLabel = confidenceLabel
+        self.detectedCycles = detectedCycles
         self.suggestedWakeDates = suggestedWakeDates
     }
 }
@@ -350,57 +405,205 @@ public enum SleepDeepMetrics {
         )
     }
 
-    // MARK: 4. Persönlicher „Schlafzyklus-Takt“
+    // MARK: 4. Persönlicher „Schlafzyklus-Takt“ (NREM→REM + Hysterese + Konfidenz)
 
-    /// Measures inter-cycle durations between consecutive REM/deep sleep peaks (55...135 min)
-    /// across multiple stored nights and predicts ideal upcoming wake windows from `bedtime`.
-    public static func computePersonalCycleLength(
-        nightsStages: [[SleepStage]],
-        epochMinutes: Double = 0.5,
-        bedtime: Date = Date()
-    ) -> PersonalSleepCycleSummary {
-        var intervals: [Double] = []
+    public struct NightCycleInput: Sendable {
+        public let stages: [SleepStage]
+        public let artifactFractions: [Double]?
+        public let epochMinutes: Double
 
-        for stages in nightsStages {
-            guard stages.count >= 120 else { continue }
-            // Find centers of REM blocks lasting >= 3 min (6 epochs); fall back to deep blocks
-            var blockCenters: [Double] = []
-            for target: SleepStage in [.rem, .deep] {
-                blockCenters.removeAll(keepingCapacity: true)
-                var i = 0
-                while i < stages.count {
-                    guard stages[i] == target else { i += 1; continue }
-                    let start = i
-                    while i < stages.count && stages[i] == target { i += 1 }
-                    let len = i - start
-                    if len >= 6 {
-                        blockCenters.append((Double(start + i) * 0.5) * epochMinutes)
-                    }
-                }
-                if blockCenters.count >= 2 {
-                    var added = 0
-                    for k in 1..<blockCenters.count {
-                        let gap = blockCenters[k] - blockCenters[k - 1]
-                        if gap >= 55.0 && gap <= 135.0 {
-                            intervals.append(gap)
-                            added += 1
-                        }
-                    }
-                    if added > 0 { break }
-                }
+        public init(stages: [SleepStage], artifactFractions: [Double]? = nil, epochMinutes: Double = 0.5) {
+            self.stages = stages
+            self.artifactFractions = artifactFractions
+            self.epochMinutes = max(0.25, epochMinutes)
+        }
+    }
+
+    private struct ConsolidatedREMEpisode {
+        let startIndex: Int
+        let endIndex: Int // exclusive
+        let pureREMEpochs: Int
+        let spanEpochs: Int
+    }
+
+    /// Detects consolidated REM episodes using Feinberg & Floyd (1979)-style hysteresis:
+    /// merges `.rem` blocks separated by brief `.light` dips (`<= 5 min`) or micro-arousals
+    /// (`<= 2 min` awake), and discards spurious REM blips shorter than `4 min` pure REM.
+    private static func consolidateREMEpisodes(stages: [SleepStage], epochMinutes: Double) -> [ConsolidatedREMEpisode] {
+        // 1. Collect raw contiguous .rem segments
+        var raw: [(start: Int, end: Int, remCount: Int)] = []
+        var i = 0
+        while i < stages.count {
+            guard stages[i] == .rem else { i += 1; continue }
+            let start = i
+            while i < stages.count && stages[i] == .rem { i += 1 }
+            raw.append((start: start, end: i, remCount: i - start))
+        }
+        guard !raw.isEmpty else { return [] }
+
+        let maxLightGapEpochs = Int((5.0 / epochMinutes).rounded())
+        let maxAwakeGapEpochs = Int((2.0 / epochMinutes).rounded())
+        let minPureREMEpochs = max(2, Int((4.0 / epochMinutes).rounded()))
+
+        // 2. Merge raw segments across brief non-REM interruptions (no deep-sleep bridging!)
+        var merged: [(start: Int, end: Int, remCount: Int)] = [raw[0]]
+        for seg in raw.dropFirst() {
+            var last = merged.removeLast()
+            let gapLen = seg.start - last.end
+            let gapSlice = stages[last.end..<seg.start]
+            let hasDeep = gapSlice.contains(.deep)
+            let awakeCount = gapSlice.filter { $0 == .awake }.count
+            let lightCount = gapSlice.filter { $0 == .light }.count
+
+            let canMerge = !hasDeep &&
+                awakeCount <= maxAwakeGapEpochs &&
+                lightCount <= maxLightGapEpochs &&
+                gapLen <= (maxLightGapEpochs + maxAwakeGapEpochs)
+
+            if canMerge {
+                last.end = seg.end
+                last.remCount += seg.remCount
+                merged.append(last)
+            } else {
+                merged.append(last)
+                merged.append(seg)
             }
         }
 
-        let isPersonalized = intervals.count >= 3
-        let cycleMin: Double
-        if isPersonalized {
-            let sorted = intervals.sorted()
-            cycleMin = sorted[sorted.count / 2]
-        } else {
-            cycleMin = 90.0
+        // 3. Keep only genuine REM episodes (>= 4 min pure REM)
+        return merged.compactMap { ep in
+            guard ep.remCount >= minPureREMEpochs else { return nil }
+            return ConsolidatedREMEpisode(
+                startIndex: ep.start,
+                endIndex: ep.end,
+                pureREMEpochs: ep.remCount,
+                spanEpochs: ep.end - ep.start
+            )
+        }
+    }
+
+    /// Detects physiological ultradian NREM→REM sleep cycles (net sleep duration `65...130 min`,
+    /// prolonged awake periods excluded from net cycle length) with objective per-cycle confidence.
+    public static func detectCycles(in input: NightCycleInput, startingId: Int = 0) -> [DetectedSleepCycle] {
+        let stages = input.stages
+        let epMin = input.epochMinutes
+        guard stages.count >= Int(65.0 / epMin) else { return [] }
+
+        let remEpisodes = consolidateREMEpisodes(stages: stages, epochMinutes: epMin)
+        guard !remEpisodes.isEmpty else { return [] }
+
+        var cycles: [DetectedSleepCycle] = []
+        var searchCursor = 0
+
+        for (idx, remEp) in remEpisodes.enumerated() {
+            // Find true NREM/sleep onset starting from `searchCursor` (skipping leading awake epochs)
+            var cycleStart = searchCursor
+            while cycleStart < remEp.startIndex && stages[cycleStart] == .awake {
+                cycleStart += 1
+            }
+            guard cycleStart < remEp.endIndex else {
+                searchCursor = remEp.endIndex
+                continue
+            }
+
+            let slice = stages[cycleStart..<remEp.endIndex]
+            let grossEpochs = slice.count
+            let awakeEpochs = slice.filter { $0 == .awake }.count
+            let netEpochs = grossEpochs - awakeEpochs
+
+            let grossMin = Double(grossEpochs) * epMin
+            let netMin = Double(netEpochs) * epMin
+            let awakeMin = Double(awakeEpochs) * epMin
+            let remMin = Double(remEp.pureREMEpochs) * epMin
+
+            searchCursor = remEp.endIndex
+
+            // Physiological acceptance range for a single ultradian NREM→REM cycle (65...130 min net sleep)
+            guard netMin >= 65.0 && netMin <= 130.0 else { continue }
+
+            // 1. Signal quality score (45 %): penalizes artifactFraction / missing signal
+            let signalScore: Double = {
+                guard let artifacts = input.artifactFractions, artifacts.count == stages.count else {
+                    return 0.78 // neutral when epoch-level artifact array isn't provided
+                }
+                let sliceArt = artifacts[cycleStart..<remEp.endIndex]
+                let validArt = sliceArt.map { $0.isFinite ? max(0.0, min(1.0, $0)) : 1.0 }
+                let meanArt = validArt.reduce(0.0, +) / Double(max(1, validArt.count))
+                return max(0.0, min(1.0, 1.0 - meanArt * 1.4))
+            }()
+
+            // 2. REM consolidation & transition sharpness (35 %)
+            let remPurity = Double(remEp.pureREMEpochs) / Double(max(1, remEp.spanEpochs))
+            let remLengthFactor = min(1.0, remMin / 10.0)
+            let remScore = 0.65 * remPurity + 0.35 * remLengthFactor
+
+            // 3. Sleep continuity (20 %): penalizes heavy fragmentation inside the cycle
+            let awakeFrac = Double(awakeEpochs) / Double(max(1, grossEpochs))
+            let continuityScore = max(0.0, min(1.0, 1.0 - awakeFrac * 2.0))
+
+            let confidence = max(0.0, min(1.0, 0.45 * signalScore + 0.35 * remScore + 0.20 * continuityScore))
+
+            cycles.append(DetectedSleepCycle(
+                id: startingId + cycles.count,
+                index: idx + 1,
+                netDurationMinutes: netMin,
+                grossDurationMinutes: grossMin,
+                awakeMinutesInside: awakeMin,
+                remEpisodeMinutes: remMin,
+                confidence: confidence
+            ))
         }
 
-        // Suggest 4, 5, and 6 cycles after a 15-minute sleep-onset buffer
+        return cycles
+    }
+
+    /// Computes personal ultradian sleep-cycle length from multiple nights with full signal-quality
+    /// weighting and transparent confidence (never pulling artificially toward 90 minutes).
+    public static func computePersonalCycleLength(
+        nights: [NightCycleInput],
+        bedtime: Date = Date()
+    ) -> PersonalSleepCycleSummary {
+        var allCycles: [DetectedSleepCycle] = []
+        for night in nights {
+            let detected = detectCycles(in: night, startingId: allCycles.count)
+            allCycles.append(contentsOf: detected)
+        }
+
+        // Only use cycles with sufficient confidence (>= 0.40) for the personal median
+        let usable = allCycles.filter { $0.confidence >= 0.40 }
+        let sortedDurations = usable.map(\.netDurationMinutes).sorted()
+        let isPersonalized = sortedDurations.count >= 3
+
+        let cycleMin: Double
+        let spread: Double?
+        let avgConf: Double
+        let label: String
+
+        if isPersonalized {
+            let mid = sortedDurations.count / 2
+            cycleMin = sortedDurations.count % 2 == 0
+                ? (sortedDurations[mid - 1] + sortedDurations[mid]) * 0.5
+                : sortedDurations[mid]
+
+            let q1Idx = Int(Double(sortedDurations.count - 1) * 0.25)
+            let q3Idx = Int(Double(sortedDurations.count - 1) * 0.75)
+            spread = sortedDurations[q3Idx] - sortedDurations[q1Idx]
+
+            avgConf = usable.reduce(0.0) { $0 + $1.confidence } / Double(usable.count)
+            if avgConf >= 0.78 && (spread ?? 99) <= 15.0 {
+                label = "Hoch"
+            } else if avgConf >= 0.58 {
+                label = "Mittel"
+            } else {
+                label = "Niedrig"
+            }
+        } else {
+            cycleMin = 90.0
+            spread = nil
+            avgConf = allCycles.isEmpty ? 0.0 : (allCycles.reduce(0.0) { $0 + $1.confidence } / Double(allCycles.count))
+            label = "Richtwert"
+        }
+
         let onset = bedtime.addingTimeInterval(15.0 * 60.0)
         let wakeDates = [4, 5, 6].map { cycles in
             onset.addingTimeInterval(Double(cycles) * cycleMin * 60.0)
@@ -408,10 +611,24 @@ public enum SleepDeepMetrics {
 
         return PersonalSleepCycleSummary(
             cycleLengthMinutes: cycleMin,
-            measuredCyclesCount: intervals.count,
+            measuredCyclesCount: usable.count,
             isPersonalized: isPersonalized,
+            spreadMinutes: spread,
+            averageConfidence: avgConf,
+            confidenceLabel: label,
+            detectedCycles: allCycles,
             suggestedWakeDates: wakeDates
         )
+    }
+
+    /// Backwards-compatible convenience wrapper accepting stage arrays directly.
+    public static func computePersonalCycleLength(
+        nightsStages: [[SleepStage]],
+        epochMinutes: Double = 0.5,
+        bedtime: Date = Date()
+    ) -> PersonalSleepCycleSummary {
+        let inputs = nightsStages.map { NightCycleInput(stages: $0, artifactFractions: nil, epochMinutes: epochMinutes) }
+        return computePersonalCycleLength(nights: inputs, bedtime: bedtime)
     }
 
     // MARK: 5. Persönlicher „Belastungs-Echo“-Rechner (Lag 1–3 Nächte)

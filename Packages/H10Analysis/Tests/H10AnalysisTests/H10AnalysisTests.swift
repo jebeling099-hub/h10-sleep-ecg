@@ -2143,4 +2143,91 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertGreaterThan(earlyPred.deltaReadinessVsOneHourLater, 0)
         XCTAssertLessThan(earlyPred.expectedRestingHR ?? 99, latePred.expectedRestingHR ?? 0)
     }
+
+    func testSleepCycleDetectorGroundTruthScientificVerification() {
+        /// Builds a synthetic NREM->REM night with exact target cycle length (in minutes).
+        /// Each epoch = 0.5 min (30 s). First half contains deep sleep; second half replaces deep with light.
+        func makeSyntheticNight(
+            cycleMinutes: Double,
+            cycleCount: Int,
+            remMinutes: Double = 14.0,
+            wakeGapInCycle2Minutes: Double = 0.0,
+            artifactRatio: Double = 0.0,
+            microDipInREM: Bool = false
+        ) -> SleepDeepMetrics.NightCycleInput {
+            let epPerCycle = Int((cycleMinutes / 0.5).rounded())
+            let remEp = Int((remMinutes / 0.5).rounded())
+            let nremEp = max(10, epPerCycle - remEp)
+            let wakeEp = Int((wakeGapInCycle2Minutes / 0.5).rounded())
+
+            var stages: [SleepStage] = Array(repeating: .awake, count: 6) // 3 min sleep latency
+            for c in 0..<cycleCount {
+                let deepEp = (c < 2) ? Int(Double(nremEp) * 0.35) : 0
+                let lightEp = nremEp - deepEp
+                let firstLight = lightEp / 2
+                let secondLight = lightEp - firstLight
+
+                stages.append(contentsOf: Array(repeating: .light, count: firstLight))
+                stages.append(contentsOf: Array(repeating: .deep, count: deepEp))
+
+                // Inject prolonged wake phase strictly inside Cycle 2 (index 1)
+                if c == 1 && wakeEp > 0 {
+                    stages.append(contentsOf: Array(repeating: .awake, count: wakeEp))
+                }
+                stages.append(contentsOf: Array(repeating: .light, count: secondLight))
+
+                if microDipInREM && remEp >= 16 {
+                    let half = remEp / 2
+                    stages.append(contentsOf: Array(repeating: .rem, count: half))
+                    stages.append(.light)
+                    stages.append(.awake)
+                    stages.append(contentsOf: Array(repeating: .rem, count: remEp - half - 2))
+                } else {
+                    stages.append(contentsOf: Array(repeating: .rem, count: remEp))
+                }
+            }
+
+            var artifacts = Array(repeating: 0.03, count: stages.count)
+            if artifactRatio > 0 {
+                let step = max(1, Int((1.0 / artifactRatio).rounded()))
+                for i in stride(from: 0, to: artifacts.count, by: step) {
+                    artifacts[i] = 0.92
+                }
+            }
+            return SleepDeepMetrics.NightCycleInput(stages: stages, artifactFractions: artifacts, epochMinutes: 0.5)
+        }
+
+        // 1. Ground truth: 75-minute cycles (5 cycles, must NOT be pulled toward 90 min!)
+        let night75 = makeSyntheticNight(cycleMinutes: 75.0, cycleCount: 5, remMinutes: 12.0, microDipInREM: true)
+        let summary75 = SleepDeepMetrics.computePersonalCycleLength(nights: [night75])
+        XCTAssertTrue(summary75.isPersonalized)
+        XCTAssertEqual(summary75.measuredCyclesCount, 5)
+        XCTAssertEqual(summary75.cycleLengthMinutes, 75.0, accuracy: 5.0, "75-min ground truth must measure ~75 min ±5 min")
+        XCTAssertGreaterThan(summary75.averageConfidence, 0.70)
+
+        // 2. Ground truth: 115-minute cycles (4 cycles, no deep sleep in cycles 3 & 4)
+        let night115 = makeSyntheticNight(cycleMinutes: 115.0, cycleCount: 4, remMinutes: 16.0)
+        let summary115 = SleepDeepMetrics.computePersonalCycleLength(nights: [night115])
+        XCTAssertTrue(summary115.isPersonalized)
+        XCTAssertEqual(summary115.measuredCyclesCount, 4)
+        XCTAssertEqual(summary115.cycleLengthMinutes, 115.0, accuracy: 5.0, "115-min ground truth must measure ~115 min ±5 min")
+
+        // 3. Night with 15-min wake phase in the middle of Cycle 2 (net sleep stays ~90 min, gross ~105 min)
+        let nightWake = makeSyntheticNight(cycleMinutes: 90.0, cycleCount: 4, remMinutes: 14.0, wakeGapInCycle2Minutes: 15.0)
+        let cyclesWake = SleepDeepMetrics.detectCycles(in: nightWake)
+        XCTAssertEqual(cyclesWake.count, 4)
+        XCTAssertEqual(cyclesWake[1].netDurationMinutes, 90.0, accuracy: 5.0, "15-min wake phase must be excluded from net cycle length")
+        XCTAssertEqual(cyclesWake[1].grossDurationMinutes, 105.0, accuracy: 5.0, "Gross duration must retain the 15-min wake phase")
+        XCTAssertEqual(cyclesWake[1].awakeMinutesInside, 15.0, accuracy: 0.5)
+
+        // 4. Night with 10 % severe signal dropout / noise (zero crash, measurably lower confidence!)
+        let cleanNight = makeSyntheticNight(cycleMinutes: 88.0, cycleCount: 4, remMinutes: 14.0, artifactRatio: 0.0)
+        let noisyNight = makeSyntheticNight(cycleMinutes: 88.0, cycleCount: 4, remMinutes: 14.0, artifactRatio: 0.10)
+        let cleanCycles = SleepDeepMetrics.detectCycles(in: cleanNight)
+        let noisyCycles = SleepDeepMetrics.detectCycles(in: noisyNight)
+        XCTAssertEqual(noisyCycles.count, 4)
+        let cleanConf = cleanCycles.reduce(0.0) { $0 + $1.confidence } / Double(cleanCycles.count)
+        let noisyConf = noisyCycles.reduce(0.0) { $0 + $1.confidence } / Double(noisyCycles.count)
+        XCTAssertLessThan(noisyConf, cleanConf - 0.04, "10% signal dropout must measurably reduce cycle confidence score")
+    }
 }

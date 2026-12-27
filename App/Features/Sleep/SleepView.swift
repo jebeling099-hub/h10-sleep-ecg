@@ -130,14 +130,19 @@ struct SleepView: View {
 
     private var personalCycleCard: some View {
         let completed = sessions.filter { $0.endDate != nil && $0.result != nil }
-        let stageLists: [[SleepStage]] = completed
+        let cycleInputs: [SleepDeepMetrics.NightCycleInput] = completed
             .prefix(20)
-            .compactMap { $0.result?.stages }
+            .compactMap { rec in
+                guard let stages = rec.result?.stages, !stages.isEmpty else { return nil }
+                let epochs = rec.epochs
+                let artifacts = (epochs.count == stages.count) ? epochs.map(\.artifactFraction) : nil
+                return SleepDeepMetrics.NightCycleInput(stages: stages, artifactFractions: artifacts, epochMinutes: 0.5)
+            }
 
         let now = Date()
         let plannedBedtime = now.addingTimeInterval(plannedBedtimeOffsetMin * 60.0)
         let cycle = SleepDeepMetrics.computePersonalCycleLength(
-            nightsStages: stageLists,
+            nights: cycleInputs,
             bedtime: plannedBedtime
         )
 
@@ -194,8 +199,8 @@ struct SleepView: View {
                     icon: "clock.arrow.2.circlepath",
                     color: .indigo,
                     subtitle: cycle.isPersonalized
-                        ? "Aus \(cycle.measuredCyclesCount) gemessenen Zyklen"
-                        : "Richtwert (persönlich ab 3 Zyklen)"
+                        ? "Aus \(cycle.measuredCyclesCount) Zyklen · Konfidenz: \(cycle.confidenceLabel)\(cycle.spreadMinutes.map { " (±\(Int(($0 * 0.5).rounded())) m)" } ?? "")"
+                        : "Richtwert ~90 Min. (persönlich ab 3 sauberen Zyklen)"
                 )
                 AppBadgePill(
                     text: "\(Int(cycle.cycleLengthMinutes.rounded())) Min.",
