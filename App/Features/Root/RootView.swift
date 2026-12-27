@@ -87,18 +87,10 @@ struct RootView: View {
             // - True 120 Hz ProMotion deceleration with ZERO SwiftUI re-render at the crossing point.
             // - `isDirectionalLockEnabled = true` + Auto Layout frameLayoutGuide ensures every inner
             //   vertical ScrollView (ActivityView, SleepView, Trends, Live, KI-Coach) scrolls freely.
+            // - Stacked above `AppBottomTabBar` (instead of `.ignoresSafeArea`) so the bottom of every
+            //   page is always 100% visible and never overlapped by the tab bar.
             HorizontalTabPager(selectedTab: $router.selectedTab, modelContainer: engine.modelContainer)
-                .ignoresSafeArea(edges: .bottom)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    AppBottomTabBar(
-                        activeTab: router.selectedTab,
-                        onSelect: { tab in
-                            guard router.selectedTab != tab else { return }
-                            router.selectedTab = tab
-                        }
-                    )
-                }
-                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .sheet(item: activeSheetBinding) { sheet in
                     switch sheet {
                     case .settings:
@@ -107,7 +99,16 @@ struct RootView: View {
                         SensorPowerSheet()
                     }
                 }
+
+            AppBottomTabBar(
+                activeTab: router.selectedTab,
+                onSelect: { tab in
+                    guard router.selectedTab != tab else { return }
+                    router.selectedTab = tab
+                }
+            )
         }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .sheet(isPresented: .constant(!hasAcceptedDisclaimer)) {
             DisclaimerSheet {
                 hasAcceptedDisclaimer = true
