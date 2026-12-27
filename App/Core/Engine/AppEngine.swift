@@ -353,9 +353,11 @@ final class AppEngine {
     @ObservationIgnored private var nextDistanceAnnouncementMeters: Double = 0
     @ObservationIgnored private var lastDFAThresholdAnnouncedAt: Date = .distantPast
     @ObservationIgnored private var activityHRSamples: [ActivityHRSample] = []
+    @ObservationIgnored private var activityRawRR: [RawSleepRR] = []
     @ObservationIgnored private var lastActivitySampleDate: Date = .distantPast
     @ObservationIgnored private var lastActivityPersistDate: Date = .distantPast
     @ObservationIgnored private let maxActivityHRSamples: Int = 7200
+    @ObservationIgnored private let maxActivityRawRR: Int = 120_000
     @ObservationIgnored private var preActivityECGEnabled: Bool? = nil
 
     // Strap-detach auto-disconnect watchdog (MainActor-only)
@@ -1318,6 +1320,7 @@ final class AppEngine {
             : .infinity
         lastDFAThresholdAnnouncedAt = .distantPast
         activityHRSamples = []
+        activityRawRR = []
         lastActivitySampleDate = .distantPast
         lastActivityPersistDate = now
         lastActivityTickDate = now
@@ -1438,6 +1441,7 @@ final class AppEngine {
         activity.zone4Seconds = z4
         activity.zone5Seconds = z5
         activity.hrSamples = activityHRSamples
+        activity.rawRR = activityRawRR
         activity.routePoints = activeActivityRoutePoints
         activity.laps = activeActivityLaps
 
@@ -1492,6 +1496,7 @@ final class AppEngine {
         activeNegativeSplitFeedback = nil
         activeNegativeSplitDeltaSec = nil
         activityHRSamples = []
+        activityRawRR = []
 
         bleManager.setAutoReconnectAllowed(false)
         if let previous = preActivityECGEnabled {
@@ -1673,6 +1678,144 @@ final class AppEngine {
             AppSyncManager.shared.syncIfConfigured(context: modelContainer.mainContext, silent: true)
         }
         return updated
+    }
+
+    /// Computes short-term RMSSD (ms) from raw activity RR intervals, allowing down to 245 ms
+    /// (~245 bpm) for maximal efforts and filtering ectopic/artifact beats via a local median gate.
+    nonisolated static func computeActivityRMSSD60(rrMs: [Double]) -> Double? {
+        let n = rrMs.count
+        guard n >= 12 else { return nil }
+        var valid = Array(repeating: true, count: n)
+        var scratch: [Double] = []
+        scratch.reserveCapacity(12)
+        for i in 0..<n {
+            let v = rrMs[i]
+            if !v.isFinite || v < 245.0 || v > 2000.0 {
+                valid[i] = false
+            }
+        }
+        for i in 0..<n where valid[i] {
+            scratch.removeAll(keepingCapacity: true)
+            let lo = max(0, i - 5)
+            let hi = min(n - 1, i + 5)
+            for j in lo...hi where j != i && valid[j] {
+                scratch.append(rrMs[j])
+            }
+            guard scratch.count >= 3 else { continue }
+            scratch.sort()
+            let med = scratch[scratch.count / 2]
+            if abs(rrMs[i] - med) > max(60.0, 0.22 * med) {
+                valid[i] = false
+            }
+        }
+        var sumSq = 0.0
+        var pairCount = 0
+        for i in 1..<n where valid[i - 1] && valid[i] {
+            let diff = rrMs[i] - rrMs[i - 1]
+            sumSq += diff * diff
+            pairCount += 1
+        }
+        guard pairCount >= 10 else { return nil }
+        let rmssd = (sumSq / Double(pairCount)).squareRoot()
+        guard rmssd.isFinite, rmssd > 0, rmssd <= 180.0 else { return nil }
+        return rmssd
+    }
+
+    /// Recalculates HR zones, TRIMP, and — when raw RR intervals were saved — both DFA-α1 (120 s window)
+    /// and HRV/RMSSD (60 s window) curves plus their session averages off the MainActor.
+    func recalculateActivityMetrics(for record: ActivitySessionRecord) async -> (updated: Bool, hasRawRR: Bool, message: String) {
+        let zonesUpdated = recalculateActivityZonesAndTRIMP(for: record)
+        let rawRR = record.rawRR
+        let samples = record.hrSamples
+
+        guard !rawRR.isEmpty, !samples.isEmpty else {
+            if zonesUpdated {
+                AppSyncManager.shared.syncIfConfigured(context: modelContainer.mainContext, silent: true)
+                return (true, false, "HR-Zonen & TRIMP neu berechnet. Für DFA-α1 & HRV fehlen rohe RR-Intervalle (ältere Aktivität).")
+            }
+            return (false, false, "Keine rohen RR-Intervalle gespeichert (ältere Aktivität) – DFA-α1 & HRV können erst ab neuen Läufen neu berechnet werden.")
+        }
+
+        let sortedRR = rawRR.sorted(by: { $0.t < $1.t })
+        let computed = await Task.detached(priority: .userInitiated) { () -> (samples: [ActivityHRSample], avgDFA: Double?, avgRMSSD: Double?, dfaCount: Int, rmssdCount: Int) in
+            var updatedSamples = samples
+            var dfaSum = 0.0
+            var dfaCount = 0
+            var rmssdSum = 0.0
+            var rmssdCount = 0
+
+            var leftDFA = 0
+            var leftRMSSD = 0
+            var right = 0
+            let totalRR = sortedRR.count
+
+            var dfaBuf: [Double] = []
+            var rmssdBuf: [Double] = []
+
+            for i in 0..<updatedSamples.count {
+                let targetT = updatedSamples[i].t
+                while right < totalRR && sortedRR[right].t <= targetT {
+                    right += 1
+                }
+                let cutDFA = targetT - 120.0
+                while leftDFA < right && sortedRR[leftDFA].t < cutDFA {
+                    leftDFA += 1
+                }
+                let cutRMSSD = targetT - 60.0
+                while leftRMSSD < right && sortedRR[leftRMSSD].t < cutRMSSD {
+                    leftRMSSD += 1
+                }
+
+                // Recompute DFA-α1 from the 120 s window using latest spline-interpolated algorithm
+                let dfaLen = right - leftDFA
+                if dfaLen >= 100 {
+                    dfaBuf.removeAll(keepingCapacity: true)
+                    for j in leftDFA..<right { dfaBuf.append(sortedRR[j].ms) }
+                    if let res = WorkoutAnalytics.computeDFAResult(rrMs: dfaBuf) {
+                        updatedSamples[i].dfaAlpha1 = res.alpha1
+                        dfaSum += res.alpha1
+                        dfaCount += 1
+                    } else {
+                        updatedSamples[i].dfaAlpha1 = nil
+                    }
+                } else {
+                    updatedSamples[i].dfaAlpha1 = nil
+                }
+
+                // Recompute RMSSD (60 s) directly from raw RR intervals
+                let rmssdLen = right - leftRMSSD
+                if rmssdLen >= 12 {
+                    rmssdBuf.removeAll(keepingCapacity: true)
+                    for j in leftRMSSD..<right { rmssdBuf.append(sortedRR[j].ms) }
+                    if let r = AppEngine.computeActivityRMSSD60(rrMs: rmssdBuf) {
+                        updatedSamples[i].rmssd = r
+                        rmssdSum += r
+                        rmssdCount += 1
+                    }
+                }
+            }
+
+            return (
+                samples: updatedSamples,
+                avgDFA: dfaCount > 0 ? (dfaSum / Double(dfaCount)) : nil,
+                avgRMSSD: rmssdCount > 0 ? (rmssdSum / Double(rmssdCount)) : nil,
+                dfaCount: dfaCount,
+                rmssdCount: rmssdCount
+            )
+        }.value
+
+        guard !record.isDeleted, record.modelContext != nil else {
+            return (false, true, "Aktivität wurde gelöscht.")
+        }
+
+        record.hrSamples = computed.samples
+        record.avgDFAAlpha1 = computed.avgDFA
+        record.avgRMSSD = computed.avgRMSSD
+        try? modelContainer.mainContext.save()
+        AppSyncManager.shared.syncIfConfigured(context: modelContainer.mainContext, silent: true)
+
+        let msg = "Neu berechnet: \(computed.dfaCount) DFA-α1- & \(computed.rmssdCount) HRV-Punkte + Zonen/TRIMP aktualisiert."
+        return (true, true, msg)
     }
 
     func refreshMeasuredRestingHR() {
@@ -1909,7 +2052,14 @@ final class AppEngine {
                 }
             }
 
-            if let rmssd = hrv?.rmssd60, rmssd.isFinite, rmssd > 0, !activeActivityIsAutoPaused {
+            let anchorT = rrHistory.last?.t ?? now.timeIntervalSince1970
+            let cutoff60 = anchorT - 60.0
+            let fallbackRMSSD = hrv?.rmssd60 ?? {
+                let window60 = rrHistory.filter { $0.t >= cutoff60 }.map(\.ms)
+                return Self.computeActivityRMSSD60(rrMs: window60)
+            }()
+
+            if let rmssd = fallbackRMSSD, rmssd.isFinite, rmssd > 0, !activeActivityIsAutoPaused {
                 activityRMSSDSum += rmssd
                 activityRMSSDCount += 1
             }
@@ -1933,7 +2083,7 @@ final class AppEngine {
                         ActivityHRSample(
                             t: now.timeIntervalSince1970,
                             hr: hr,
-                            rmssd: hrv?.rmssd60,
+                            rmssd: fallbackRMSSD,
                             dfaAlpha1: activeActivityCurrentDFAAlpha1,
                             cadenceSPM: isFootActivity ? cadenceSPM : nil,
                             verticalOscillationCm: isFootActivity ? verticalOscillationCm : nil,
@@ -2004,6 +2154,7 @@ final class AppEngine {
                 zone5Sec: activity.zone5Seconds
             )
             activity.hrSamples = activityHRSamples
+            activity.rawRR = activityRawRR
             activity.routePoints = activeActivityRoutePoints
             activity.laps = activeActivityLaps
             try? modelContainer.mainContext.save()
@@ -2159,6 +2310,12 @@ final class AppEngine {
             let rrCutoff = (rrHistory.last?.t ?? nowTimestamp) - 300.0
             if let firstValid = rrHistory.firstIndex(where: { $0.t >= rrCutoff }), firstValid > 0 {
                 rrHistory.removeFirst(firstValid)
+            }
+            if activeActivity != nil && activityRawRR.count < maxActivityRawRR {
+                let remaining = maxActivityRawRR - activityRawRR.count
+                activityRawRR.append(contentsOf: snapshot.newRR.prefix(remaining).map {
+                    RawSleepRR(t: $0.t, ms: $0.ms, source: .stream)
+                })
             }
         }
 

@@ -186,6 +186,8 @@ final class ActivitySessionRecord {
     @Attribute(.externalStorage) var routeData: Data?
     /// JSON-encoded `[ActivityLap]`.
     @Attribute(.externalStorage) var lapsData: Data?
+    /// LZFSE-compressed `[RawSleepRR]` (`SleepRRCodec`) for full DFA-α1 & HRV recalculation.
+    @Attribute(.externalStorage) var rawRRData: Data?
     /// Persisted Gemini AI analysis text & timestamp.
     var savedAIAnalysis: String?
     var savedAIAnalysisDate: Date?
@@ -226,6 +228,7 @@ final class ActivitySessionRecord {
         self.stravaUploadID = nil
         self.routeData = nil
         self.lapsData = nil
+        self.rawRRData = nil
         self.savedAIAnalysis = nil
         self.savedAIAnalysisDate = nil
     }
@@ -247,6 +250,11 @@ final class ActivitySessionRecord {
     var laps: [ActivityLap] {
         get { lapsData.flatMap { try? jsonDecoder.decode([ActivityLap].self, from: $0) } ?? [] }
         set { lapsData = try? jsonEncoder.encode(newValue) }
+    }
+
+    var rawRR: [RawSleepRR] {
+        get { rawRRData.map { SleepRRCodec.decode($0) } ?? [] }
+        set { rawRRData = SleepRRCodec.encode(newValue) }
     }
 
     func seconds(in zone: HeartRateZone) -> Double {

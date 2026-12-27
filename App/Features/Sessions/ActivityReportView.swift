@@ -38,6 +38,9 @@ struct ActivityReportView: View {
     @State private var rpeHapticTrigger: Int = 0
     @State private var shoeHapticTrigger: Int = 0
     @State private var isDeleting = false
+    @State private var isRecalculating = false
+    @State private var recalculateMessage: String?
+    @State private var recalculateIsInfo = false
     @State private var cachedTitle: String = "Aktivität"
 
     private static let svesAmber = Color(UIColor { traits in
@@ -968,6 +971,50 @@ struct ActivityReportView: View {
                     }
                     .frame(height: 130)
                     .clipped()
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Button {
+                        guard !isRecalculating else { return }
+                        isRecalculating = true
+                        recalculateMessage = nil
+                        Task {
+                            let res = await engine.recalculateActivityMetrics(for: record)
+                            decodedSamples = record.hrSamples
+                            recalculateMessage = res.message
+                            recalculateIsInfo = !res.hasRawRR
+                            isRecalculating = false
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isRecalculating {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            Text(isRecalculating ? "Berechne neu…" : "Werte neu berechnen")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isRecalculating)
+
+                    Spacer()
+
+                    Text(record.rawRRData != nil ? "RR-Daten gespeichert" : "Nur Zonen/TRIMP")
+                        .font(.caption2)
+                        .foregroundStyle(record.rawRRData != nil ? Color.green : Color.secondary)
+                }
+
+                if let msg = recalculateMessage {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(recalculateIsInfo ? Color.secondary : Color.green)
                 }
             }
         }
