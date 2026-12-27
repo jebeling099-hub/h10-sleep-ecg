@@ -57,6 +57,7 @@ struct TrendsHubView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    AppInlinePageHeader(title: "Trends")
                     Picker("Bereich", selection: $selectedSegment) {
                         ForEach(TrendsSegment.allCases) { seg in
                             Text(seg.rawValue).tag(seg)
@@ -77,12 +78,7 @@ struct TrendsHubView: View {
                 .padding(16)
             }
             .background(AppThemeManager.shared.screenBackground)
-            .navigationTitle("Trends")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                AppToolbarUtilities()
-            }
-            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
             .sensoryFeedback(.selection, trigger: selectedSegment)
             .task(id: analyticsCacheKey) {
                 cachedLoadSummary = computeTrainingLoad()

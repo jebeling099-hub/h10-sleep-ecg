@@ -43,6 +43,7 @@ struct ActivityView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                AppInlinePageHeader(title: "Aktivität")
                 if engine.hrrCooldownRemainingSec > 0 || engine.hrrCooldownCompleted {
                     hrrCooldownCard
                 }
@@ -54,12 +55,7 @@ struct ActivityView: View {
             .padding()
         }
         .background(AppThemeManager.shared.screenBackground)
-        .navigationTitle("Aktivität")
-        .navigationBarTitleDisplayMode(.large)
-        .toolbar {
-            AppToolbarUtilities()
-        }
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(item: $openedActivity) { record in
             ActivityReportView(record: record)
         }

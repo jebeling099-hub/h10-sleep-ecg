@@ -31,6 +31,7 @@ struct LiveView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    AppInlinePageHeader(title: "Live & EKG")
                     headerCard
                     bannersSection
                     ecgSection
@@ -40,12 +41,7 @@ struct LiveView: View {
                 .ipadReadableContainer()
                 .padding(16)
             }
-            .navigationTitle("Live & EKG")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                AppToolbarUtilities()
-            }
-            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
             .background(AppTheme.screenBackground)
             .sheet(isPresented: $showECGQuickCheck) {
                 ECGQuickCheckSheet()

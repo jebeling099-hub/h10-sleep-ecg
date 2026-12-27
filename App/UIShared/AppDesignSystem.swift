@@ -504,3 +504,98 @@ struct AppToolbarUtilities: ToolbarContent {
         }
     }
 }
+
+/// Inline page header placed inside a tab's `ScrollView` so the H10 status pill,
+/// Settings gear, and large title all scroll cleanly away when scrolling down
+/// (instead of staying pinned at the top edge).
+struct AppInlinePageHeader: View {
+    let title: String
+    var onNewChat: (() -> Void)? = nil
+    var newChatDisabled: Bool = false
+
+    private let engine = AppEngine.shared
+    private let router = AppRouter.shared
+    private let themeManager = AppThemeManager.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    if engine.connection == .connected {
+                        router.showPowerSheet = true
+                    } else if !engine.connection.isActiveOrBusy {
+                        engine.connect()
+                    }
+                } label: {
+                    let isBusyConnecting = engine.connection == .scanning || engine.connection == .connecting || engine.connection == .reconnecting
+                    HStack(spacing: AppSpacing.xs + 2) {
+                        Circle()
+                            .fill(engine.connection.color)
+                            .frame(width: 8, height: 8)
+                            .symbolEffect(.pulse, isActive: isBusyConnecting)
+
+                        if let hr = engine.heartRate, engine.connection == .connected {
+                            Text("\(hr) bpm")
+                                .font(.footnote.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.primary)
+                                .contentTransition(.numericText())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        } else {
+                            Text(engine.connection == .connected ? "H10" : "Verbinden")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(engine.connection == .connected ? .primary : .secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+
+                        if let pct = engine.preciseBatteryPercent ?? engine.batteryLevel.map(Double.init),
+                           engine.connection == .connected {
+                            HStack(spacing: 2) {
+                                Image(systemName: UIStyle.batteryIconName(for: Int(pct.rounded())))
+                                    .font(.caption2)
+                                Text("\(Int(pct.rounded()))%")
+                                    .font(.footnote.weight(.medium).monospacedDigit())
+                            }
+                            .foregroundStyle(pct < 25 ? .red : .secondary)
+                            .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, AppSpacing.md)
+                    .padding(.vertical, 6)
+                    .frame(minHeight: 36)
+                    .background(themeManager.tileBackground, in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Polar H10 Status")
+
+                Spacer()
+
+                if let onNewChat {
+                    Button(action: onNewChat) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.body.weight(.medium))
+                            .frame(minWidth: 36, minHeight: 36)
+                    }
+                    .disabled(newChatDisabled)
+                    .accessibilityLabel("Neuer Chat")
+                }
+
+                Button {
+                    router.showSettings = true
+                } label: {
+                    Image(systemName: "gearshape.fill")
+                        .font(.body.weight(.medium))
+                        .frame(minWidth: 36, minHeight: 36)
+                }
+                .accessibilityLabel("Einstellungen")
+            }
+
+            Text(title)
+                .font(.largeTitle.bold())
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.bottom, 2)
+    }
+}

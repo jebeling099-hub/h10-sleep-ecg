@@ -131,6 +131,7 @@ struct RootView: View {
 }
 
 private struct AppBottomTabBar: View {
+    @Environment(\.colorScheme) private var colorScheme
     let activeTab: AppTab
     let onSelect: (AppTab) -> Void
     private let engine = AppEngine.shared
@@ -144,10 +145,11 @@ private struct AppBottomTabBar: View {
     }
 
     var body: some View {
+        let isDark = (colorScheme == .dark || AppThemeManager.shared.theme == .clinicalOLED)
         HStack(spacing: 2) {
             ForEach(AppTab.allCases) { tab in
                 let isSelected = (activeTab == tab)
-                let itemColor = isSelected ? tab.accentColor : tab.accentColor.opacity(0.68)
+                let itemColor = isSelected ? tab.accentColor : tab.accentColor.opacity(isDark ? 0.72 : 0.65)
                 Button {
                     onSelect(tab)
                 } label: {
@@ -161,7 +163,7 @@ private struct AppBottomTabBar: View {
                                 Circle()
                                     .fill(dot)
                                     .frame(width: 7, height: 7)
-                                    .overlay(Circle().stroke(Color.black.opacity(0.25), lineWidth: 0.6))
+                                    .overlay(Circle().stroke(Color.black.opacity(0.3), lineWidth: 0.6))
                                     .offset(x: 4, y: -2)
                             } else if tab == .sleep, engine.smartAlarmConfig.isEnabled {
                                 Circle()
@@ -182,7 +184,7 @@ private struct AppBottomTabBar: View {
                     .background(
                         Capsule(style: .continuous)
                             .fill(tab.accentColor)
-                            .opacity(isSelected ? 0.16 : 0.0)
+                            .opacity(isSelected ? (isDark ? 0.22 : 0.16) : 0.0)
                     )
                     .contentShape(Capsule())
                 }
@@ -194,23 +196,26 @@ private struct AppBottomTabBar: View {
         .animation(.easeOut(duration: 0.16), value: activeTab)
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
-        .background(
-            Capsule(style: .continuous)
-                .fill(.ultraThinMaterial)
-                .opacity(0.88)
-        )
+        .background {
+            ZStack {
+                Capsule(style: .continuous)
+                    .fill(.regularMaterial)
+                Capsule(style: .continuous)
+                    .fill(isDark ? Color.black.opacity(0.45) : Color.black.opacity(0.06))
+            }
+        }
         .overlay(
             Capsule(style: .continuous)
                 .stroke(
                     LinearGradient(
-                        colors: [Color.white.opacity(0.32), Color.white.opacity(0.08)],
+                        colors: [Color.white.opacity(isDark ? 0.22 : 0.45), Color.white.opacity(0.05)],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
                     lineWidth: 0.6
                 )
         )
-        .shadow(color: Color.black.opacity(0.22), radius: 14, x: 0, y: 6)
+        .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.18), radius: 14, x: 0, y: 6)
         .padding(.horizontal, 16)
         .padding(.bottom, 6)
     }

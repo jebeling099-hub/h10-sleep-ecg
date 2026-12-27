@@ -97,23 +97,7 @@ struct AICoachHubView: View {
                 }
             }
             .background(AppTheme.screenBackground)
-            .navigationTitle("KI-Coach")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                AppToolbarUtilities()
-                if hasAPIKey {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            resetConversation(startAnalysis: false)
-                        } label: {
-                            Image(systemName: "square.and.pencil")
-                        }
-                        .disabled(isLoading)
-                        .accessibilityLabel("Neuer Chat")
-                    }
-                }
-            }
-            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
             .onAppear {
                 hasAPIKey = KeychainHelper.hasGeminiAPIKey
                 usedModelID = GeminiModelStore.selectedModelID
@@ -176,6 +160,11 @@ struct AICoachHubView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 16) {
+                        AppInlinePageHeader(
+                            title: "KI-Coach",
+                            onNewChat: hasAPIKey ? { resetConversation(startAnalysis: false) } : nil,
+                            newChatDisabled: isLoading
+                        )
                         heroContextCard
 
                         if visibleMessages.isEmpty && !isLoading {

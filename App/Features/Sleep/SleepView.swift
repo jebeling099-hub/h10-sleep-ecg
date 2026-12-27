@@ -62,6 +62,7 @@ struct SleepView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                AppInlinePageHeader(title: "Schlaf")
                 ReadinessCardView()
                 nightControlCard
                 personalCycleCard
@@ -71,12 +72,7 @@ struct SleepView: View {
             .padding()
         }
         .background(AppThemeManager.shared.screenBackground)
-        .navigationTitle("Schlaf")
-        .navigationBarTitleDisplayMode(.large)
-        .toolbar {
-            AppToolbarUtilities()
-        }
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(item: $openedSession) { record in
             SleepReportView(record: record)
         }
