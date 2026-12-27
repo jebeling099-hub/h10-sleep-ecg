@@ -121,10 +121,23 @@ enum AIContextBuilder {
             let loadInputs = activities.filter { $0.endDate != nil }.map {
                 TrainingLoadAnalyzer.ActivityLoadInput(date: $0.startDate, trimp: $0.trimpScore ?? 0)
             }
-            let loadSummary = TrainingLoadAnalyzer.analyze(activities: loadInputs)
+            let nightInputs = sleepSessions.filter { $0.endDate != nil && $0.result != nil }.map {
+                TrainingLoadAnalyzer.NightRecoveryInput(
+                    date: $0.endDate ?? $0.startDate,
+                    sleepScore: $0.score,
+                    totalSleepMinutes: $0.totalSleepMinutes,
+                    rmssd: $0.result?.avgRMSSD,
+                    restingHR: $0.result?.restingHR
+                )
+            }
+            let loadSummary = TrainingLoadAnalyzer.analyze(activities: loadInputs, nights: nightInputs)
+            let recPart = loadSummary.recentRecoveryScore.map {
+                String(format: " | Schlaf-gew. ACWR %.2f (%@, Erholung %.0f/100)", loadSummary.currentRecoveryAdjustedACWR, loadSummary.recoveryLoadStatus.displayName, $0)
+            } ?? ""
+            let calPart = loadSummary.isCalibrating ? " [Kalibrierung Tag \(loadSummary.trackedDays)/28]" : ""
             lines.append(String(
-                format: "Trainingsbelastung: Fitness (CTL) %.0f | Ermüdung (ATL) %.0f | Form (TSB) %+.0f | ACWR %.2f (%@)",
-                loadSummary.currentCTL, loadSummary.currentATL, loadSummary.currentTSB, loadSummary.currentACWR, loadSummary.status.displayName
+                format: "Trainingsbelastung: Fitness (CTL 42T) %.0f | Ermüdung (ATL 7T) %.0f | Form (TSB) %+.0f | ACWR %.2f (%@)%@%@",
+                loadSummary.currentCTL, loadSummary.currentATL, loadSummary.currentTSB, loadSummary.currentACWR, loadSummary.status.displayName, recPart, calPart
             ))
 
             let latestActs = recentActs.prefix(5).map { a -> String in

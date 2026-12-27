@@ -157,24 +157,41 @@ struct TrendsHubView: View {
     }
 
     private func acwrTrafficLightCard(_ load: TrainingLoadSummary) -> some View {
-        let acwr = max(0.0, load.currentACWR)
+        let hasRecovery = load.recentRecoveryScore != nil
+        let acwr = max(0.0, hasRecovery ? load.currentRecoveryAdjustedACWR : load.currentACWR)
+        let upper = load.dynamicUpperSweetSpot
+        let upperStr = String(format: "%.2f", upper).replacingOccurrences(of: ".", with: ",")
+
         let (zoneTitle, zoneColor, advice): (String, Color, String) = {
             if load.currentCTL < 5.0 && load.currentATL < 5.0 {
-                return ("Noch wenig Daten", .secondary, "Zeichne einige Aktivitäten auf, damit deine akute (7 T) vs. chronische (28 T) Belastungsampel kalibriert ist.")
+                return ("Noch wenig Daten", .secondary, "Zeichne einige Aktivitäten auf, damit deine akute (7 T) vs. chronische (42 T) Belastungsampel kalibriert ist.")
             }
-            if acwr < 0.80 {
-                return ("Unterfordert / Erholung", .blue, "Akute Last liegt unter deiner 28-Tage-Basis – ideal für Tapering oder Regeneration, für Formaufbau wieder leicht steigern.")
-            } else if acwr <= 1.30 {
-                return ("Optimaler Aufbau (Sweet Spot)", .green, "Dein Verhältnis aus akuter (7 T) und chronischer (28 T) Last liegt perfekt im grünen Bereich (0,80–1,30).")
-            } else if acwr <= 1.50 {
-                return ("Erhöhte Belastung (Vorsicht)", .orange, "Die akute Last steigt spürbar über deine Basis (1,30–1,50) – achte auf ausreichend Schlaf und lockere Tage.")
-            } else {
-                return ("Überlastungs-Risiko", .red, "ACWR über 1,50 – deutlich erhöhtes Ermüdungs- und Verletzungsrisiko. Plane 1–2 ruhige Regenerationstage ein.")
+            if load.isCalibrating {
+                return (
+                    "Kalibrierung läuft (Tag \(load.trackedDays) / 28)",
+                    .blue,
+                    "Noch unter 28 Tage Trainingshistorie in der App – der Vorlauf-Durchschnitt verhindert künstliche Kaltstart-Spitzen über 2,0."
+                )
+            }
+            switch load.recoveryLoadStatus {
+            case .calibrating:
+                return ("Kalibrierung läuft", .blue, "Noch wenige Datenpunkte für eine stabile Baseline.")
+            case .ready:
+                return ("Voll erholt / Einsatzbereit", .blue, "Akute Last liegt unter deiner 42-Tage-Basis – ideal für Tapering, Regeneration oder den nächsten Qualitätsreiz.")
+            case .optimal:
+                return ("Optimaler Sweet Spot", .green, "Belastung und nächtliche Erholung passen perfekt zusammen (obere Grenze aktuell \(upperStr)).")
+            case .productiveBuild:
+                return ("Produktiver Aufbau", .teal, "Leicht erhöhte Last bei starker Schlaf- & HRV-Erholung – du verkraftest den Trainingsreiz aktuell gut.")
+            case .hiddenFatigue:
+                return ("Versteckte Ermüdung – Fokus Schlaf", .orange, "Die Trainingslast wirkt normal, aber Schlaf/HRV sind deutlich gedrückt. Etwas kürzer treten und früh schlafen.")
+            case .overloadRisk:
+                return ("Überlastungs-Risiko", .red, "Erhöhte schlaf-gewichtete Last bei begrenzter Regeneration. Plane 1–2 ruhige Tage ein.")
             }
         }()
 
         // Gauge position mapped across 0.0 ... 2.0
         let gaugeFrac = min(1.0, max(0.0, acwr / 2.0))
+        let badgeValueText = String(format: "ACWR %.2f", acwr).replacingOccurrences(of: ".", with: ",")
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -182,21 +199,23 @@ struct TrendsHubView: View {
                     title: "Trainingsbelastung (ACWR-Ampel)",
                     icon: "trafficlight.fill",
                     color: zoneColor,
-                    subtitle: "Akut (7 T) vs. Chronisch (28 T)"
+                    subtitle: hasRecovery ? "Akut (7 T) vs. Chronisch (42 T) · Schlaf-gewichtet" : "Akut (7 T) vs. Chronisch (42 T)"
                 )
-                AppBadgePill(text: String(format: "ACWR %.2f", acwr).replacingOccurrences(of: ".", with: ","), color: zoneColor)
+                AppBadgePill(text: badgeValueText, color: zoneColor)
             }
 
-            // 4-zone traffic light bar (0.0...0.80 blue, 0.80...1.30 green, 1.30...1.50 orange, 1.50...2.0 red)
+            // 4-zone traffic light bar (0.0...0.80 blue, 0.80...dynamicUpper green, dynamicUpper...1.50 orange, 1.50...2.0 red)
             VStack(spacing: 5) {
                 GeometryReader { geo in
                     let w = max(1, geo.size.width)
                     let xPos = min(max(8, CGFloat(gaugeFrac) * w), max(8, w - 8))
+                    let greenFrac = max(0.10, (upper - 0.80) / 2.0)
+                    let orangeFrac = max(0.04, (1.50 - upper) / 2.0)
                     ZStack(alignment: .leading) {
                         HStack(spacing: 2) {
                             RoundedRectangle(cornerRadius: 4).fill(Color.blue.opacity(0.35)).frame(width: w * 0.40)
-                            RoundedRectangle(cornerRadius: 4).fill(Color.green.opacity(0.45)).frame(width: w * 0.25)
-                            RoundedRectangle(cornerRadius: 4).fill(Color.orange.opacity(0.45)).frame(width: w * 0.10)
+                            RoundedRectangle(cornerRadius: 4).fill(Color.green.opacity(0.45)).frame(width: w * CGFloat(greenFrac))
+                            RoundedRectangle(cornerRadius: 4).fill(Color.orange.opacity(0.45)).frame(width: w * CGFloat(orangeFrac))
                             RoundedRectangle(cornerRadius: 4).fill(Color.red.opacity(0.45))
                         }
                         .frame(height: 12)
@@ -213,10 +232,10 @@ struct TrendsHubView: View {
                 HStack {
                     Text("< 0,80")
                     Spacer()
-                    Text("0,80–1,30 Optimal")
+                    Text("0,80–\(upperStr) Optimal")
                         .foregroundStyle(.green)
                     Spacer()
-                    Text("1,30–1,50")
+                    Text("\(upperStr)–1,50")
                         .foregroundStyle(.orange)
                     Spacer()
                     Text("> 1,50")
@@ -228,23 +247,33 @@ struct TrendsHubView: View {
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 AppMetricTile(
-                    title: "Akut (7 T ATL)",
-                    value: String(format: "%.0f", load.currentATL),
+                    title: hasRecovery ? "ATL (gew.)" : "Akut (7 T ATL)",
+                    value: String(format: "%.0f", hasRecovery ? load.currentRecoveryAdjustedATL : load.currentATL),
                     icon: "flame.fill",
-                    color: .orange
+                    color: .orange,
+                    subtitle: hasRecovery ? String(format: "klassisch %.0f", load.currentATL) : nil
                 )
                 AppMetricTile(
-                    title: "Chronisch (28 T)",
+                    title: "Chronisch (42 T)",
                     value: String(format: "%.0f", load.currentCTL),
                     icon: "chart.line.uptrend.xyaxis",
                     color: .teal
                 )
                 AppMetricTile(
-                    title: "Form (TSB)",
-                    value: String(format: "%+.0f", load.currentTSB),
-                    icon: "bolt.heart.fill",
-                    color: load.currentTSB >= -10 ? .green : .orange
+                    title: hasRecovery ? "Erholung (7 N)" : "Form (TSB)",
+                    value: load.recentRecoveryScore.map { String(format: "%.0f/100", $0) } ?? String(format: "%+.0f", load.currentTSB),
+                    icon: hasRecovery ? "moon.stars.fill" : "bolt.heart.fill",
+                    color: hasRecovery
+                        ? ((load.recentRecoveryScore ?? 0) >= 70 ? .green : ((load.recentRecoveryScore ?? 0) >= 55 ? .orange : .red))
+                        : (load.currentTSB >= -10 ? .green : .orange),
+                    subtitle: hasRecovery ? String(format: "Form %+.0f", load.currentTSB) : nil
                 )
+            }
+
+            if hasRecovery {
+                Text(String(format: "Klassischer ACWR: %.2f · Schlaf-gewichteter ACWR: %.2f (aus %d Nächten)", load.currentACWR, load.currentRecoveryAdjustedACWR, load.recentRecoveryNights).replacingOccurrences(of: ".", with: ","))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
 
             HStack(alignment: .top, spacing: 8) {
@@ -825,7 +854,16 @@ struct TrendsHubView: View {
         let inputs = completedActivities.map {
             TrainingLoadAnalyzer.ActivityLoadInput(date: $0.startDate, trimp: $0.trimpScore ?? 0)
         }
-        return TrainingLoadAnalyzer.analyze(activities: inputs, days: 42)
+        let nightInputs = completedSleeps.map {
+            TrainingLoadAnalyzer.NightRecoveryInput(
+                date: $0.endDate ?? $0.startDate,
+                sleepScore: $0.score,
+                totalSleepMinutes: $0.totalSleepMinutes,
+                rmssd: $0.result?.avgRMSSD,
+                restingHR: $0.result?.restingHR
+            )
+        }
+        return TrainingLoadAnalyzer.analyze(activities: inputs, nights: nightInputs, days: 42)
     }
 
     private func computeThresholdAndVO2() -> ThresholdAndVO2Summary {
@@ -915,6 +953,7 @@ struct TrendsHubView: View {
 
     private func loadStatusColor(_ status: TrainingLoadStatus) -> Color {
         switch status {
+        case .calibrating: return .blue
         case .recovery: return .blue
         case .optimal: return .green
         case .highLoad: return .orange

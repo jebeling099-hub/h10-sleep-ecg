@@ -131,9 +131,10 @@ public enum SleepHammockAnalyzer {
     }
 }
 
-// MARK: - 2. Training Load Balance (CTL 42d / ATL 7d / TSB Form / ACWR)
+// MARK: - 2. Training Load Balance (CTL 42d / ATL 7d / TSB Form / ACWR + Sleep-Weighted Recovery)
 
 public enum TrainingLoadStatus: String, Sendable, Equatable {
+    case calibrating
     case recovery
     case optimal
     case highLoad
@@ -141,10 +142,32 @@ public enum TrainingLoadStatus: String, Sendable, Equatable {
 
     public var displayName: String {
         switch self {
+        case .calibrating: return "Kalibrierung läuft"
         case .recovery: return "Erholung / Unterfordert"
         case .optimal: return "Optimaler Aufbau"
         case .highLoad: return "Hohe Belastung"
         case .overloadRisk: return "Überlastungsrisiko"
+        }
+    }
+}
+
+/// 2D status combining training load (ACWR / modified Banister) with recent sleep & HRV recovery.
+public enum RecoveryAdjustedLoadStatus: String, Sendable, Equatable {
+    case calibrating
+    case ready
+    case optimal
+    case productiveBuild
+    case hiddenFatigue
+    case overloadRisk
+
+    public var displayName: String {
+        switch self {
+        case .calibrating: return "Kalibrierung"
+        case .ready: return "Voll erholt"
+        case .optimal: return "Optimaler Sweet Spot"
+        case .productiveBuild: return "Produktiver Aufbau"
+        case .hiddenFatigue: return "Versteckte Ermüdung"
+        case .overloadRisk: return "Überlastungs-Risiko"
         }
     }
 }
@@ -157,6 +180,9 @@ public struct DailyTrainingLoadPoint: Sendable, Equatable, Identifiable {
     public let atl: Double
     public let tsb: Double
     public let acwr: Double
+    public let recoveryAdjustedATL: Double
+    public let recoveryAdjustedACWR: Double
+    public let recoveryScore: Double?
 }
 
 public struct TrainingLoadSummary: Sendable, Equatable {
@@ -168,6 +194,18 @@ public struct TrainingLoadSummary: Sendable, Equatable {
     public let status: TrainingLoadStatus
     public let trimp7Days: Double
     public let trimp28Days: Double
+
+    // Cold-start transparency
+    public let trackedDays: Int
+    public let isCalibrating: Bool
+
+    // Sleep & HRV-weighted model
+    public let currentRecoveryAdjustedATL: Double
+    public let currentRecoveryAdjustedACWR: Double
+    public let recentRecoveryScore: Double?
+    public let recentRecoveryNights: Int
+    public let dynamicUpperSweetSpot: Double
+    public let recoveryLoadStatus: RecoveryAdjustedLoadStatus
 }
 
 public enum TrainingLoadAnalyzer {
@@ -180,9 +218,33 @@ public enum TrainingLoadAnalyzer {
         }
     }
 
-    /// Computes daily Banister/Coggan CTL (42d Fitness), ATL (7d Fatigue), TSB (Form), and ACWR.
+    public struct NightRecoveryInput: Sendable {
+        public let date: Date
+        public let sleepScore: Int?
+        public let totalSleepMinutes: Double?
+        public let rmssd: Double?
+        public let restingHR: Double?
+
+        public init(
+            date: Date,
+            sleepScore: Int? = nil,
+            totalSleepMinutes: Double? = nil,
+            rmssd: Double? = nil,
+            restingHR: Double? = nil
+        ) {
+            self.date = date
+            self.sleepScore = sleepScore
+            self.totalSleepMinutes = totalSleepMinutes
+            self.rmssd = rmssd
+            self.restingHR = restingHR
+        }
+    }
+
+    /// Computes daily Banister/Coggan CTL (42d Fitness), ATL (7d Fatigue), TSB (Form),
+    /// cold-start-protected ACWR, and a sleep/HRV-weighted recovery-adjusted ACWR.
     public static func analyze(
         activities: [ActivityLoadInput],
+        nights: [NightRecoveryInput] = [],
         days: Int = 42,
         now: Date = Date(),
         calendar: Calendar = .current
@@ -193,13 +255,93 @@ public enum TrainingLoadAnalyzer {
         let totalSpan = clampedDays + warmupDays
 
         var trimpByDay: [Date: Double] = [:]
+        var firstActivityDay: Date?
+        var totalObservedTRIMP = 0.0
         for act in activities {
             let day = calendar.startOfDay(for: act.date)
             trimpByDay[day, default: 0] += act.trimp
+            if act.trimp > 0 {
+                totalObservedTRIMP += act.trimp
+                if let earliest = firstActivityDay {
+                    if day < earliest { firstActivityDay = day }
+                } else {
+                    firstActivityDay = day
+                }
+            }
         }
 
-        var ctl = 0.0
-        var atl = 0.0
+        // How many calendar days have elapsed since the very first recorded activity?
+        let trackedDays: Int = {
+            guard let first = firstActivityDay else { return 0 }
+            let diff = calendar.dateComponents([.day], from: first, to: today).day ?? 0
+            return max(1, diff + 1)
+        }()
+        let isCalibrating = trackedDays < 28
+
+        // Pre-history baseline seed to prevent artificial `ACWR > 2.0` during the first ~6 weeks
+        // when the user already trained before starting to track with this app.
+        let preHistoryDailySeed: Double = {
+            guard let _ = firstActivityDay, trackedDays > 0, trackedDays < 42 else { return 0.0 }
+            return totalObservedTRIMP / Double(max(7, trackedDays))
+        }()
+
+        // Build personal median baselines for nightly RMSSD & resting HR
+        let validRMSSDs = nights.compactMap { n -> Double? in
+            guard let v = n.rmssd, v.isFinite, v > 5 else { return nil }
+            return v
+        }.sorted()
+        let medianRMSSD: Double? = validRMSSDs.isEmpty ? nil : validRMSSDs[validRMSSDs.count / 2]
+
+        let validRHRs = nights.compactMap { n -> Double? in
+            guard let v = n.restingHR, v.isFinite, v > 30, v < 120 else { return nil }
+            return v
+        }.sorted()
+        let medianRHR: Double? = validRHRs.isEmpty ? nil : validRHRs[validRHRs.count / 2]
+
+        // Map each calendar day to a 0...100 recovery score (attributed to the wake-up / following day)
+        var recoveryByDay: [Date: Double] = [:]
+        for night in nights {
+            let wakeDay = calendar.startOfDay(for: night.date)
+            var weightedSum = 0.0
+            var weightTotal = 0.0
+
+            if let sc = night.sleepScore {
+                let norm = max(0.0, min(100.0, Double(sc)))
+                weightedSum += norm * 0.40
+                weightTotal += 0.40
+            }
+            if let mins = night.totalSleepMinutes, mins.isFinite, mins > 60 {
+                // 450 min (7.5 h) = 80, 360 min (6 h) = 55, 510 min (8.5 h) = 95
+                let norm = max(15.0, min(100.0, 80.0 + (mins - 450.0) * 0.28))
+                weightedSum += norm * 0.20
+                weightTotal += 0.20
+            }
+            if let r = night.rmssd, r.isFinite, r > 5, let base = medianRMSSD, base > 5 {
+                let rel = (r - base) / base
+                let norm = max(10.0, min(100.0, 75.0 + rel * 85.0))
+                weightedSum += norm * 0.25
+                weightTotal += 0.25
+            }
+            if let hr = night.restingHR, hr.isFinite, hr > 30, let base = medianRHR, base > 30 {
+                let diff = hr - base // higher RHR = worse recovery
+                let norm = max(10.0, min(100.0, 75.0 - diff * 5.0))
+                weightedSum += norm * 0.15
+                weightTotal += 0.15
+            }
+
+            if weightTotal > 0.0 {
+                let score = weightedSum / weightTotal
+                if let existing = recoveryByDay[wakeDay] {
+                    recoveryByDay[wakeDay] = (existing + score) * 0.5
+                } else {
+                    recoveryByDay[wakeDay] = score
+                }
+            }
+        }
+
+        var ctl = preHistoryDailySeed
+        var atl = preHistoryDailySeed
+        var adjATL = preHistoryDailySeed
         var allPoints: [DailyTrainingLoadPoint] = []
         allPoints.reserveCapacity(totalSpan)
 
@@ -207,19 +349,41 @@ public enum TrainingLoadAnalyzer {
             guard let rawDay = calendar.date(byAdding: .day, value: -offset, to: today) else { continue }
             // Normalize via startOfDay so DST transitions never cause trimpByDay lookup misses
             let day = calendar.startOfDay(for: rawDay)
-            let load = trimpByDay[day] ?? 0.0
+            let isBeforeFirstActivity = firstActivityDay.map { day < $0 } ?? false
+            let load = isBeforeFirstActivity ? preHistoryDailySeed : (trimpByDay[day] ?? 0.0)
+
             ctl = ctl + (load - ctl) / 42.0
             atl = atl + (load - atl) / 7.0
+
+            // Sleep/HRV-weighted fatigue decay:
+            // Good recovery (score > 75) clears fatigue slightly faster (factor up to 1.25×).
+            // Poor recovery (score < 75) slows fatigue clearance (factor down to 0.70×).
+            let dayRecScore = recoveryByDay[day]
+            let recFactor: Double = {
+                guard let s = dayRecScore else { return 1.0 }
+                return max(0.70, min(1.25, 1.0 + (s - 75.0) * 0.008))
+            }()
+
+            let effectiveDecay = max(0.08, min(0.30, recFactor / 7.0))
+            // Keep load intake intact; modulate how quickly existing fatigue decays
+            let loadImpact = load / 7.0
+            adjATL = max(0.0, adjATL * (1.0 - effectiveDecay) + loadImpact)
+
             let tsb = ctl - atl
             let acwr = atl / max(8.0, ctl)
+            let adjACWR = adjATL / max(8.0, ctl)
+
             allPoints.append(DailyTrainingLoadPoint(
                 id: totalSpan - 1 - offset,
                 date: day,
-                dailyTRIMP: load,
+                dailyTRIMP: isBeforeFirstActivity ? 0.0 : load,
                 ctl: ctl,
                 atl: atl,
                 tsb: tsb,
-                acwr: acwr
+                acwr: acwr,
+                recoveryAdjustedATL: adjATL,
+                recoveryAdjustedACWR: adjACWR,
+                recoveryScore: dayRecScore
             ))
         }
 
@@ -229,13 +393,26 @@ public enum TrainingLoadAnalyzer {
         let curATL = last?.atl ?? 0
         let curTSB = last?.tsb ?? 0
         let curACWR = last?.acwr ?? 0
+        let curAdjATL = last?.recoveryAdjustedATL ?? 0
+        let curAdjACWR = last?.recoveryAdjustedACWR ?? 0
 
         let trimp7 = allPoints.suffix(7).reduce(0.0) { $0 + $1.dailyTRIMP }
         let trimp28 = allPoints.suffix(28).reduce(0.0) { $0 + $1.dailyTRIMP }
 
+        let recentRecScores = allPoints.suffix(7).compactMap(\.recoveryScore)
+        let recentRecoveryScore: Double? = recentRecScores.isEmpty
+            ? nil
+            : (recentRecScores.reduce(0.0, +) / Double(recentRecScores.count))
+
+        // Dynamic upper sweet spot shifts with recent sleep & HRV recovery (1.15 ... 1.40)
+        let dynamicUpper: Double = {
+            guard let rec = recentRecoveryScore else { return 1.30 }
+            return max(1.15, min(1.40, 1.30 + (rec - 75.0) * 0.004))
+        }()
+
         let status: TrainingLoadStatus
-        if curATL < 5.0 && curCTL < 5.0 {
-            status = .recovery
+        if (curATL < 5.0 && curCTL < 5.0) || isCalibrating {
+            status = .calibrating
         } else if curACWR > 1.50 {
             status = .overloadRisk
         } else if curACWR > 1.30 {
@@ -246,6 +423,34 @@ public enum TrainingLoadAnalyzer {
             status = .recovery
         }
 
+        let recoveryLoadStatus: RecoveryAdjustedLoadStatus
+        if (curATL < 5.0 && curCTL < 5.0) || isCalibrating {
+            recoveryLoadStatus = .calibrating
+        } else if let rec = recentRecoveryScore {
+            let effectiveACWR = curAdjACWR
+            if effectiveACWR > 1.50 || (effectiveACWR > dynamicUpper && rec < 60.0) {
+                recoveryLoadStatus = .overloadRisk
+            } else if effectiveACWR >= 0.80 && rec < 58.0 {
+                recoveryLoadStatus = .hiddenFatigue
+            } else if effectiveACWR > dynamicUpper && rec >= 72.0 {
+                recoveryLoadStatus = .productiveBuild
+            } else if effectiveACWR >= 0.80 {
+                recoveryLoadStatus = .optimal
+            } else {
+                recoveryLoadStatus = .ready
+            }
+        } else {
+            if curACWR > 1.50 {
+                recoveryLoadStatus = .overloadRisk
+            } else if curACWR > 1.30 {
+                recoveryLoadStatus = .productiveBuild
+            } else if curACWR >= 0.80 {
+                recoveryLoadStatus = .optimal
+            } else {
+                recoveryLoadStatus = .ready
+            }
+        }
+
         return TrainingLoadSummary(
             timeline: visible,
             currentCTL: curCTL,
@@ -254,7 +459,15 @@ public enum TrainingLoadAnalyzer {
             currentACWR: curACWR,
             status: status,
             trimp7Days: trimp7,
-            trimp28Days: trimp28
+            trimp28Days: trimp28,
+            trackedDays: trackedDays,
+            isCalibrating: isCalibrating,
+            currentRecoveryAdjustedATL: curAdjATL,
+            currentRecoveryAdjustedACWR: curAdjACWR,
+            recentRecoveryScore: recentRecoveryScore,
+            recentRecoveryNights: recentRecScores.count,
+            dynamicUpperSweetSpot: dynamicUpper,
+            recoveryLoadStatus: recoveryLoadStatus
         )
     }
 }

@@ -1660,6 +1660,39 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertGreaterThan(load.currentATL, 20.0)
         XCTAssertGreaterThan(load.trimp7Days, 150.0)
 
+        // 1b. Cold-start consistent training (24 days) must NOT spike above 2.0
+        let shortInputs: [TrainingLoadAnalyzer.ActivityLoadInput] = (0..<24).compactMap { offset in
+            cal.date(byAdding: .day, value: -offset, to: today).map { .init(date: $0, trimp: 60.0) }
+        }
+        let shortLoad = TrainingLoadAnalyzer.analyze(activities: shortInputs, days: 42, now: today, calendar: cal)
+        XCTAssertTrue(shortLoad.isCalibrating)
+        XCTAssertEqual(shortLoad.status, .calibrating)
+        XCTAssertLessThan(shortLoad.currentACWR, 1.35, "Cold-start seed should prevent artificial >2.0 ACWR spikes")
+        XCTAssertGreaterThan(shortLoad.currentACWR, 0.80)
+
+        // 1c. Sleep/HRV-weighted fatigue: poor sleep raises adjusted ACWR and triggers hidden fatigue
+        let steadyInputs: [TrainingLoadAnalyzer.ActivityLoadInput] = (0..<40).compactMap { offset in
+            cal.date(byAdding: .day, value: -offset, to: today).map { .init(date: $0, trimp: 60.0) }
+        }
+        let goodNights: [TrainingLoadAnalyzer.NightRecoveryInput] = (0..<30).compactMap { offset in
+            cal.date(byAdding: .day, value: -offset, to: today).map {
+                .init(date: $0, sleepScore: 88, totalSleepMinutes: 480, rmssd: 72, restingHR: 50)
+            }
+        }
+        let poorRecentNights: [TrainingLoadAnalyzer.NightRecoveryInput] = (0..<30).compactMap { offset in
+            guard let d = cal.date(byAdding: .day, value: -offset, to: today) else { return nil }
+            if offset < 7 {
+                return .init(date: d, sleepScore: 42, totalSleepMinutes: 310, rmssd: 32, restingHR: 62)
+            }
+            return .init(date: d, sleepScore: 85, totalSleepMinutes: 470, rmssd: 68, restingHR: 51)
+        }
+        let wellRecovered = TrainingLoadAnalyzer.analyze(activities: steadyInputs, nights: goodNights, days: 42, now: today, calendar: cal)
+        let fatigued = TrainingLoadAnalyzer.analyze(activities: steadyInputs, nights: poorRecentNights, days: 42, now: today, calendar: cal)
+        XCTAssertGreaterThan(fatigued.currentRecoveryAdjustedACWR, wellRecovered.currentRecoveryAdjustedACWR)
+        XCTAssertGreaterThan(wellRecovered.dynamicUpperSweetSpot, fatigued.dynamicUpperSweetSpot)
+        XCTAssertFalse(fatigued.isCalibrating)
+        XCTAssertEqual(fatigued.recoveryLoadStatus, .hiddenFatigue)
+
         // 2. Automatic LT1 from DFA-alpha1 & VO2max trend
         let samples1 = (0..<12).map { i in
             ActivityHRSample(t: Double(i * 15), hr: 148 + (i % 3), rmssd: 22, dfaAlpha1: 0.74 + Double(i % 2) * 0.02)
