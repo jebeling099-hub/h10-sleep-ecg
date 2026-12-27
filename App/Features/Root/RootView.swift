@@ -82,23 +82,53 @@ struct RootView: View {
                 .padding(.bottom, AppSpacing.xs)
             }
 
-            // Native UIScrollView-backed paging with all 5 tabs isolated inside an Equatable strip:
-            // changing the active tab highlight at the crossing point NEVER re-renders the 5 heavy tabs.
-            ScrollView(.horizontal, showsIndicators: false) {
-                TabPagesStrip()
-                    .equatable()
+            // GeometryReader gives each tab page an exact bounded viewport (width & height)
+            // so inner vertical ScrollViews (e.g. ActivityView, SleepView) never lock or clip.
+            GeometryReader { geo in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        NavigationStack {
+                            SleepView()
+                        }
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .id(AppTab.sleep)
+
+                        NavigationStack {
+                            ActivityView()
+                        }
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .id(AppTab.activity)
+
+                        TrendsHubView()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                            .id(AppTab.trends)
+
+                        LiveView()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                            .id(AppTab.live)
+
+                        AICoachHubView()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                            .id(AppTab.aiCoach)
+                    }
                     .scrollTargetLayout()
+                }
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: $scrollPositionTab)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             }
-            .scrollTargetBehavior(.paging)
-            .scrollPosition(id: $scrollPositionTab)
-            .scrollBounceBehavior(.basedOnSize)
             .ignoresSafeArea(edges: .bottom)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 AppBottomTabBar(
                     activeTab: scrollPositionTab ?? router.selectedTab,
                     onSelect: { tab in
                         guard (scrollPositionTab ?? router.selectedTab) != tab else { return }
-                        withAnimation(.easeOut(duration: 0.26)) {
+                        withAnimation(.easeOut(duration: 0.24)) {
                             scrollPositionTab = tab
                         }
                     }
@@ -149,40 +179,6 @@ struct RootView: View {
             get: { hasAcceptedDisclaimer ? router.activeSheet : nil },
             set: { router.activeSheet = $0 }
         )
-    }
-}
-
-/// Isolated Equatable container so bottom-bar/router state changes during a swipe
-/// never invalidate or re-measure the 5 heavy NavigationStack tab subtrees.
-private struct TabPagesStrip: View, Equatable {
-    static func == (lhs: TabPagesStrip, rhs: TabPagesStrip) -> Bool { true }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            NavigationStack {
-                SleepView()
-            }
-            .containerRelativeFrame(.horizontal)
-            .id(AppTab.sleep)
-
-            NavigationStack {
-                ActivityView()
-            }
-            .containerRelativeFrame(.horizontal)
-            .id(AppTab.activity)
-
-            TrendsHubView()
-                .containerRelativeFrame(.horizontal)
-                .id(AppTab.trends)
-
-            LiveView()
-                .containerRelativeFrame(.horizontal)
-                .id(AppTab.live)
-
-            AICoachHubView()
-                .containerRelativeFrame(.horizontal)
-                .id(AppTab.aiCoach)
-        }
     }
 }
 
