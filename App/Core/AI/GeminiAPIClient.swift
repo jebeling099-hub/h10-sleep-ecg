@@ -200,6 +200,7 @@ enum GeminiAPIClient {
                 let parts: [Part]?
             }
             let content: Content?
+            let finishReason: String?
         }
         struct APIErrorBody: Decodable {
             let message: String?
@@ -350,7 +351,10 @@ enum GeminiAPIClient {
                     }
                     lastError = err
                     switch err {
-                    case let .httpError(code, _) where code == 503 || code == 429 || code == 404:
+                    case let .httpError(code, _) where code == 429:
+                        // Global rate limit: abort immediately instead of cycling through all fallback models
+                        throw err
+                    case let .httpError(code, _) where code == 503 || code == 404:
                         if code == 503 && attempt + 1 < maxAttempts {
                             try await Task.sleep(nanoseconds: 1_800_000_000)
                             continue attemptLoop
@@ -475,8 +479,9 @@ enum GeminiAPIClient {
             throw GeminiAPIError.httpError(statusCode: statusCode, message: String(msg.prefix(200)))
         }
 
-        let text = decoded?.candidates?
-            .first?
+        let firstCandidate = decoded?.candidates?.first
+        let finishReason = firstCandidate?.finishReason?.uppercased()
+        let text = firstCandidate?
             .content?
             .parts?
             .compactMap(\.text)
@@ -484,6 +489,12 @@ enum GeminiAPIClient {
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard let reply = text, !reply.isEmpty else {
+            if let reason = finishReason, !reason.isEmpty, reason != "STOP" {
+                throw GeminiAPIError.httpError(
+                    statusCode: statusCode,
+                    message: "Antwort abgebrochen (\(reason))."
+                )
+            }
             throw GeminiAPIError.emptyResponse
         }
         return reply

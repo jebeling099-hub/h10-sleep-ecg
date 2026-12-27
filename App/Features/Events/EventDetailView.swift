@@ -59,12 +59,15 @@ struct EventDetailView: View {
         } message: {
             Text("Dieses Ereignis und der zugehörige EKG-Ausschnitt werden dauerhaft entfernt.")
         }
-        .onAppear {
+        .task(id: record.id) {
             guard !isDeleting, !record.isDeleted, record.modelContext != nil else { return }
             cachedTitle = record.type?.displayName ?? "Ereignis"
-            if decodedSnippet == nil {
-                decodedSnippet = record.snippet
-            }
+            guard decodedSnippet == nil, let rawData = record.snippetData else { return }
+            let decoded = await Task.detached(priority: .userInitiated) {
+                try? JSONDecoder().decode(ECGSnippet.self, from: rawData)
+            }.value
+            guard !Task.isCancelled, !isDeleting else { return }
+            decodedSnippet = decoded
         }
     }
 
@@ -78,7 +81,7 @@ struct EventDetailView: View {
                     .font(.title2)
                     .foregroundStyle(type?.color ?? .red)
                     .frame(width: 44, height: 44)
-                    .background((type?.color ?? .red).opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
+                    .background((type?.color ?? .red).opacity(0.15), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(type?.displayName ?? record.typeRaw)
@@ -152,7 +155,7 @@ struct EventDetailView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 100)
-                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 12))
+                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
             }
         }
         .appCard()
@@ -170,7 +173,7 @@ struct EventDetailView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
-            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
+            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
         }
     }
 

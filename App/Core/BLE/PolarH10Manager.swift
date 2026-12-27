@@ -37,12 +37,14 @@ final class PolarH10Manager: NSObject {
     private var isConnected: Bool = false
     private var userInitiatedDisconnect: Bool = false
     private var wantsConnection: Bool = false
+    private var pendingInitialConnect: Bool = false
     private var autoReconnectAllowed: Bool = false
     private var ecgStreamingEnabled: Bool = false
     private var accStreamingEnabled: Bool = false
 
     // Active streaming/scanning tasks (all read/write synchronized via `stateLock` + `streamGeneration`)
     private var scanTask: Task<Void, Never>?
+    private var connectWatchdogTask: Task<Void, Never>?
     private var pmdSetupTask: Task<Void, Never>?
     private var ecgTask: Task<Void, Never>?
     private var accTask: Task<Void, Never>?
@@ -114,6 +116,7 @@ final class PolarH10Manager: NSObject {
             // CoreBluetooth transitions `.unknown -> .poweredOn` milliseconds after cold launch,
             // `blePowerOn()` automatically resumes connecting to the remembered H10.
             self.setFlags(wantsConnection: true, userInitiatedDisconnect: false)
+            self.setPendingInitialConnect(true)
             self.api.automaticReconnection = self.getAutoReconnectAllowed()
             if let deviceId = rememberedDeviceId, !deviceId.isEmpty {
                 self.setCurrentDevice(id: deviceId, name: self.getCurrentDeviceName())
@@ -128,6 +131,7 @@ final class PolarH10Manager: NSObject {
                 self.callbacks.onConnectionStateChange(.connecting)
                 do {
                     try self.api.connectToDevice(deviceId)
+                    self.startConnectWatchdog(timeoutSeconds: 20.0)
                 } catch {
                     self.startScanningForH10()
                 }
@@ -141,6 +145,7 @@ final class PolarH10Manager: NSObject {
         bleQueue.async { [weak self] in
             guard let self = self else { return }
             self.setFlags(wantsConnection: false, userInitiatedDisconnect: true)
+            self.setPendingInitialConnect(false)
             self.api.automaticReconnection = false
             self.cancelAllTasks()
 
@@ -157,6 +162,7 @@ final class PolarH10Manager: NSObject {
         bleQueue.async { [weak self] in
             guard let self = self else { return }
             self.setFlags(wantsConnection: false, userInitiatedDisconnect: true)
+            self.setPendingInitialConnect(false)
             self.api.automaticReconnection = false
             self.cancelAllTasks()
 
@@ -308,10 +314,8 @@ final class PolarH10Manager: NSObject {
             return []
         }
 
-        // Stop recording if still ongoing
+        // Stop recording only if still ongoing
         if let status = try? await api.requestRecordingStatus(deviceId), status.ongoing {
-            try? await api.stopRecording(deviceId)
-        } else {
             try? await api.stopRecording(deviceId)
         }
 
@@ -327,13 +331,17 @@ final class PolarH10Manager: NSObject {
 
         guard !entries.isEmpty else { return [] }
 
-        let targetEntry: PolarExerciseEntry
+        let matchedEntry: PolarExerciseEntry?
         if let expected = expectedExerciseId,
-           let matched = entries.first(where: { $0.entryId == expected }) {
-            targetEntry = matched
+           let byID = entries.first(where: { $0.entryId == expected }) {
+            matchedEntry = byID
         } else {
-            targetEntry = entries[0]
+            // Only fall back to an entry whose timestamp is plausibly within ±30 min of session start
+            matchedEntry = entries.first(where: {
+                abs($0.date.timeIntervalSince(sessionStartDate)) <= 1800.0
+            })
         }
+        guard let targetEntry = matchedEntry else { return [] }
 
         do {
             let exerciseData = try await api.fetchExercise(deviceId, entry: targetEntry)
@@ -415,6 +423,7 @@ final class PolarH10Manager: NSObject {
                         self.callbacks.onDeviceIdentified(device.deviceId, device.name)
                         self.callbacks.onConnectionStateChange(.connecting)
                         try self.api.connectToDevice(device.deviceId)
+                        self.startConnectWatchdog(timeoutSeconds: 20.0)
                         initiatedConnect = true
                         break
                     }
@@ -653,16 +662,11 @@ final class PolarH10Manager: NSObject {
                         }
                     }
 
-                    // Auto-recover standalone ACC stream if it dropped unexpectedly during a 1 Hz sleep night
-                    if endedUnexpectedly && !self.getECGStreamingEnabled() && self.getACCStreamingEnabled() {
+                    // Auto-recover ACC stream in both 1 Hz and 130 Hz modes without disturbing an active ECG stream
+                    if endedUnexpectedly && (self.getACCStreamingEnabled() || self.getECGStreamingEnabled()) {
                         try? await Task.sleep(nanoseconds: 2_000_000_000)
                         if !Task.isCancelled && self.isPMDGenerationValid(generation) {
-                            self.bleQueue.async { [weak self] in
-                                guard let self = self, self.isPMDGenerationValid(generation) else { return }
-                                if !self.hasActivePMDSetupTask() {
-                                    self.startECGAndACCStreams(deviceId: deviceId)
-                                }
-                            }
+                            await self.startACCStreamSequentially(deviceId: deviceId, generation: generation)
                         }
                     }
                 }
@@ -671,6 +675,9 @@ final class PolarH10Manager: NSObject {
             } catch {
                 // Retry once if PMD was briefly busy
             }
+        }
+        if isPMDGenerationValid(generation) {
+            callbacks.onECGStatus("Bewegungssensor (ACC) konnte nicht gestartet werden.")
         }
     }
 
@@ -809,7 +816,7 @@ final class PolarH10Manager: NSObject {
         sessionStartDate: Date
     ) -> [RRInterval] {
         let baseTimestamp: Timestamp
-        if abs(entryDate.timeIntervalSince(sessionStartDate)) < 600.0 {
+        if entryDate.timeIntervalSince1970 > 1_600_000_000 {
             baseTimestamp = entryDate.timeIntervalSince1970
         } else {
             baseTimestamp = sessionStartDate.timeIntervalSince1970
@@ -867,11 +874,13 @@ final class PolarH10Manager: NSObject {
         stateLock.lock()
         streamGeneration &+= 1
         let oldScan = scanTask
+        let oldWatchdog = connectWatchdogTask
         let oldSetup = pmdSetupTask
         let oldECG = ecgTask
         let oldACC = accTask
         let oldHR = hrTask
         scanTask = nil
+        connectWatchdogTask = nil
         pmdSetupTask = nil
         ecgTask = nil
         accTask = nil
@@ -881,11 +890,40 @@ final class PolarH10Manager: NSObject {
         stateLock.unlock()
 
         oldScan?.cancel()
+        oldWatchdog?.cancel()
         oldSetup?.cancel()
         oldECG?.cancel()
         oldACC?.cancel()
         oldHR?.cancel()
         notifyActiveStreamsChanged()
+    }
+
+    private func startConnectWatchdog(timeoutSeconds: TimeInterval) {
+        setConnectWatchdogTask(nil)
+        let ns = UInt64(max(1.0, timeoutSeconds) * 1_000_000_000)
+        let task = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: ns)
+            guard !Task.isCancelled, let self = self else { return }
+            guard !self.getConnected(), self.getWantsConnection(), !self.getUserInitiatedDisconnect() else { return }
+            self.bleQueue.async { [weak self] in
+                guard let self = self, !self.getConnected() else { return }
+                if let deviceId = self.getCurrentDeviceId() {
+                    try? self.api.disconnectFromDevice(deviceId)
+                }
+                self.setPendingInitialConnect(false)
+                self.callbacks.onECGStatus("Verbindungs-Zeitüberschreitung (20 s) – bitte erneut versuchen.")
+                self.callbacks.onConnectionStateChange(.idle)
+            }
+        }
+        setConnectWatchdogTask(task)
+    }
+
+    private func setConnectWatchdogTask(_ task: Task<Void, Never>?) {
+        stateLock.lock()
+        let old = connectWatchdogTask
+        connectWatchdogTask = task
+        stateLock.unlock()
+        old?.cancel()
     }
 
     private func setScanTask(_ task: Task<Void, Never>?) {
@@ -1061,6 +1099,20 @@ final class PolarH10Manager: NSObject {
         return userInitiatedDisconnect
     }
 
+    private func setPendingInitialConnect(_ value: Bool) {
+        stateLock.lock()
+        pendingInitialConnect = value
+        stateLock.unlock()
+    }
+
+    private func consumePendingInitialConnect() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        let pending = pendingInitialConnect && wantsConnection && !userInitiatedDisconnect
+        pendingInitialConnect = false
+        return pending
+    }
+
     private func setAutoReconnectAllowedFlag(_ allowed: Bool) {
         stateLock.lock()
         autoReconnectAllowed = allowed
@@ -1111,6 +1163,8 @@ extension PolarH10Manager: PolarBleApiObserver {
 
     func deviceConnected(_ identifier: PolarDeviceInfo) {
         setScanTask(nil)
+        setConnectWatchdogTask(nil)
+        setPendingInitialConnect(false)
         setCurrentDevice(id: identifier.deviceId, name: identifier.name)
         setConnected(true)
         resetClockOffsets()
@@ -1161,11 +1215,12 @@ extension PolarH10Manager: PolarBleApiPowerStateObserver {
             callbacks.onConnectionStateChange(.unauthorized)
             return
         }
-        if shouldReconnect() {
+        if shouldReconnect() || consumePendingInitialConnect() {
             if let deviceId = getCurrentDeviceId(), !deviceId.isEmpty {
-                callbacks.onConnectionStateChange(.reconnecting)
+                callbacks.onConnectionStateChange(shouldReconnect() ? .reconnecting : .connecting)
                 do {
                     try api.connectToDevice(deviceId)
+                    startConnectWatchdog(timeoutSeconds: 20.0)
                 } catch {
                     startScanningForH10()
                 }

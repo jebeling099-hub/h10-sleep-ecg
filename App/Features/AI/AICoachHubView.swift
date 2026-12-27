@@ -77,6 +77,7 @@ struct AICoachHubView: View {
 
     @State private var showDataPicker: Bool = false
     @State private var showMemorySheet: Bool = false
+    @FocusState private var isComposerFocused: Bool
 
     private var completedSleeps: [SleepSessionRecord] {
         sleepSessions.filter { $0.endDate != nil && $0.result != nil }
@@ -158,6 +159,12 @@ struct AICoachHubView: View {
             .sheet(isPresented: $showMemorySheet) {
                 AIMemoryManagerSheet()
             }
+            .onDisappear {
+                activeSendTask?.cancel()
+                activeSendTask = nil
+                activeRequestID = UUID()
+                isLoading = false
+            }
         }
     }
 
@@ -207,6 +214,7 @@ struct AICoachHubView: View {
                     .ipadReadableContainer(maxWidth: 780)
                     .padding()
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .onChange(of: messages.count) { _, _ in
                     withAnimation(.easeOut(duration: 0.25)) {
                         proxy.scrollTo("bottom-anchor", anchor: .bottom)
@@ -226,88 +234,144 @@ struct AICoachHubView: View {
 
     // MARK: - Hero Context Card
 
+    @ViewBuilder
     private var heroContextCard: some View {
         let info = targetDisplayInfo(for: selectedTarget)
 
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.indigo, Color.purple],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 46, height: 46)
-                    Image(systemName: info.icon)
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(info.title)
-                        .font(.headline)
-                    Text(info.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-
-                Spacer(minLength: 8)
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    AppBadgePill(text: "\(completedActivities.count) Aktivitäten", icon: "figure.run", color: .orange)
-                    AppBadgePill(text: "\(completedSleeps.count) Nächte", icon: "moon.zzz.fill", color: .indigo)
-                    AppBadgePill(text: "\(memoryStore.items.count) gemerkt", icon: "brain.head.profile", color: .teal)
-                    AppBadgePill(
-                        text: GeminiModelStore.displayName(for: usedModelID) + (usedFallback ? " (Fallback)" : ""),
-                        icon: "cpu",
-                        color: .secondary
+        if !messages.isEmpty {
+            HStack(spacing: 10) {
+                Image(systemName: info.icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        LinearGradient(colors: [Color.indigo, Color.purple], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                     )
-                }
-            }
 
-            if let png = activeContext?.imagePNGData, let uiImg = UIImage(data: png) {
-                Image(uiImage: uiImg)
-                    .resizable()
-                    .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
-                    )
-            }
+                Text(info.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
 
-            HStack(spacing: 12) {
+                Spacer(minLength: 4)
+
                 Button {
                     showDataPicker = true
                 } label: {
-                    Label("Daten / Vergleich wählen", systemImage: "doc.text.magnifyingglass")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.indigo)
+                        .padding(7)
+                        .background(Color.indigo.opacity(0.12), in: Circle())
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.indigo)
+                .buttonStyle(.plain)
                 .disabled(isLoading)
+                .accessibilityLabel("Daten oder Vergleich wählen")
 
                 Button {
                     showMemorySheet = true
                 } label: {
-                    Label("Gedächtnis (\(memoryStore.items.count))", systemImage: "brain")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                    HStack(spacing: 3) {
+                        Image(systemName: "brain")
+                        Text("\(memoryStore.items.count)")
+                    }
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.teal)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(Color.teal.opacity(0.12), in: Capsule())
                 }
-                .buttonStyle(.bordered)
-                .tint(.teal)
+                .buttonStyle(.plain)
+                .accessibilityLabel("KI-Gedächtnis öffnen")
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous)
+                    .stroke(Color.primary.opacity(0.06), lineWidth: 1)
+            )
+        } else {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.indigo, Color.purple],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 46, height: 46)
+                        Image(systemName: info.icon)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(info.title)
+                            .font(.headline)
+                        Text(info.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+
+                    Spacer(minLength: 8)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        AppBadgePill(text: "\(completedActivities.count) Aktivitäten", icon: "figure.run", color: .orange)
+                        AppBadgePill(text: "\(completedSleeps.count) Nächte", icon: "moon.zzz.fill", color: .indigo)
+                        AppBadgePill(text: "\(memoryStore.items.count) gemerkt", icon: "brain.head.profile", color: .teal)
+                        AppBadgePill(
+                            text: GeminiModelStore.displayName(for: usedModelID) + (usedFallback ? " (Fallback)" : ""),
+                            icon: "cpu",
+                            color: .secondary
+                        )
+                    }
+                }
+
+                if let png = activeContext?.imagePNGData, let uiImg = UIImage(data: png) {
+                    Image(uiImage: uiImg)
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+                        )
+                }
+
+                HStack(spacing: 12) {
+                    Button {
+                        showDataPicker = true
+                    } label: {
+                        Label("Daten / Vergleich wählen", systemImage: "doc.text.magnifyingglass")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.indigo)
+                    .disabled(isLoading)
+
+                    Button {
+                        showMemorySheet = true
+                    } label: {
+                        Label("Gedächtnis (\(memoryStore.items.count))", systemImage: "brain")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.teal)
+                }
+            }
+            .appHeroCard(gradient: AppTheme.coachGradient, accent: .indigo)
         }
-        .appHeroCard(gradient: AppTheme.coachGradient, accent: .indigo)
     }
 
     // MARK: - Empty Start Card
@@ -321,7 +385,8 @@ struct AICoachHubView: View {
                 .foregroundStyle(.secondary)
 
             Button {
-                Task { await runInitialAnalysis() }
+                activeSendTask?.cancel()
+                activeSendTask = Task { await runInitialAnalysis() }
             } label: {
                 Label("Analyse jetzt starten", systemImage: "sparkles")
                     .font(.headline)
@@ -375,10 +440,10 @@ struct AICoachHubView: View {
 
                 markdownText(msg.text)
                     .font(.subheadline)
-                    .lineSpacing(3)
+                    .lineSpacing(4)
                     .textSelection(.enabled)
             }
-            .padding(14)
+            .padding(16)
             .background(
                 isUser
                     ? AnyShapeStyle(LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -484,6 +549,7 @@ struct AICoachHubView: View {
         HStack(alignment: .bottom, spacing: 12) {
             TextField("Frage stellen oder Info zum Merken teilen…", text: $inputText, axis: .vertical)
                 .lineLimit(1...4)
+                .focused($isComposerFocused)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -492,6 +558,7 @@ struct AICoachHubView: View {
             Button {
                 let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return }
+                isComposerFocused = false
                 inputText = ""
                 sendFollowUp(text)
             } label: {

@@ -38,10 +38,15 @@ final class AppSyncManager {
 
     private var needsFollowUpSync: Bool = false
 
-    private(set) var deletedSleepIDs: Set<UUID>
-    private(set) var deletedActivityIDs: Set<UUID>
-    private(set) var deletedEventIDs: Set<UUID>
-    private(set) var deletedShoeIDs: Set<UUID>
+    private var deletedSleepMap: [UUID: Date]
+    private var deletedActivityMap: [UUID: Date]
+    private var deletedEventMap: [UUID: Date]
+    private var deletedShoeMap: [UUID: Date]
+
+    var deletedSleepIDs: Set<UUID> { Set(deletedSleepMap.keys) }
+    var deletedActivityIDs: Set<UUID> { Set(deletedActivityMap.keys) }
+    var deletedEventIDs: Set<UUID> { Set(deletedEventMap.keys) }
+    var deletedShoeIDs: Set<UUID> { Set(deletedShoeMap.keys) }
 
     var autoSyncEnabled: Bool {
         didSet {
@@ -71,69 +76,111 @@ final class AppSyncManager {
         let ts = ud.double(forKey: Keys.lastSyncDate)
         self.lastSyncDate = ts > 0 ? Date(timeIntervalSince1970: ts) : nil
 
-        self.deletedSleepIDs = Self.loadUUIDSet(from: ud, key: Keys.deletedSleeps)
-        self.deletedActivityIDs = Self.loadUUIDSet(from: ud, key: Keys.deletedActivities)
-        self.deletedEventIDs = Self.loadUUIDSet(from: ud, key: Keys.deletedEvents)
-        self.deletedShoeIDs = Self.loadUUIDSet(from: ud, key: Keys.deletedShoes)
+        self.deletedSleepMap = Self.loadTombstoneMap(from: ud, key: Keys.deletedSleeps)
+        self.deletedActivityMap = Self.loadTombstoneMap(from: ud, key: Keys.deletedActivities)
+        self.deletedEventMap = Self.loadTombstoneMap(from: ud, key: Keys.deletedEvents)
+        self.deletedShoeMap = Self.loadTombstoneMap(from: ud, key: Keys.deletedShoes)
     }
 
     // MARK: - Tombstone Management
 
     func recordDeletedSleep(_ id: UUID, linkedEventIDs: [UUID] = [], context: ModelContext) {
-        deletedSleepIDs.insert(id)
-        for evID in linkedEventIDs { deletedEventIDs.insert(evID) }
+        let now = Date()
+        deletedSleepMap[id] = now
+        for evID in linkedEventIDs { deletedEventMap[evID] = now }
         persistTombstones()
         syncIfConfigured(context: context, silent: true)
     }
 
     func recordDeletedActivity(_ id: UUID, linkedEventIDs: [UUID] = [], context: ModelContext) {
-        deletedActivityIDs.insert(id)
-        for evID in linkedEventIDs { deletedEventIDs.insert(evID) }
+        let now = Date()
+        deletedActivityMap[id] = now
+        for evID in linkedEventIDs { deletedEventMap[evID] = now }
         persistTombstones()
         syncIfConfigured(context: context, silent: true)
     }
 
     func recordDeletedEvent(_ id: UUID, context: ModelContext) {
-        deletedEventIDs.insert(id)
+        deletedEventMap[id] = Date()
         persistTombstones()
         syncIfConfigured(context: context, silent: true)
     }
 
     func recordDeletedShoe(_ id: UUID, context: ModelContext) {
-        deletedShoeIDs.insert(id)
+        deletedShoeMap[id] = Date()
         persistTombstones()
         syncIfConfigured(context: context, silent: true)
     }
 
     func mergeTombstones(sleeps: [UUID], activities: [UUID], events: [UUID], shoes: [UUID]) {
+        let now = Date()
         var changed = false
-        for id in sleeps where deletedSleepIDs.insert(id).inserted { changed = true }
-        for id in activities where deletedActivityIDs.insert(id).inserted { changed = true }
-        for id in events where deletedEventIDs.insert(id).inserted { changed = true }
-        for id in shoes where deletedShoeIDs.insert(id).inserted { changed = true }
+        for id in sleeps where deletedSleepMap[id] == nil {
+            deletedSleepMap[id] = now
+            changed = true
+        }
+        for id in activities where deletedActivityMap[id] == nil {
+            deletedActivityMap[id] = now
+            changed = true
+        }
+        for id in events where deletedEventMap[id] == nil {
+            deletedEventMap[id] = now
+            changed = true
+        }
+        for id in shoes where deletedShoeMap[id] == nil {
+            deletedShoeMap[id] = now
+            changed = true
+        }
         if changed {
             persistTombstones()
         }
     }
 
     private func persistTombstones() {
-        Self.saveUUIDSet(deletedSleepIDs, to: defaults, key: Keys.deletedSleeps, limit: maxTombstonesPerType)
-        Self.saveUUIDSet(deletedActivityIDs, to: defaults, key: Keys.deletedActivities, limit: maxTombstonesPerType)
-        Self.saveUUIDSet(deletedEventIDs, to: defaults, key: Keys.deletedEvents, limit: maxTombstonesPerType)
-        Self.saveUUIDSet(deletedShoeIDs, to: defaults, key: Keys.deletedShoes, limit: maxTombstonesPerType)
+        Self.saveTombstoneMap(&deletedSleepMap, to: defaults, key: Keys.deletedSleeps, limit: maxTombstonesPerType)
+        Self.saveTombstoneMap(&deletedActivityMap, to: defaults, key: Keys.deletedActivities, limit: maxTombstonesPerType)
+        Self.saveTombstoneMap(&deletedEventMap, to: defaults, key: Keys.deletedEvents, limit: maxTombstonesPerType)
+        Self.saveTombstoneMap(&deletedShoeMap, to: defaults, key: Keys.deletedShoes, limit: maxTombstonesPerType)
     }
 
-    private static func loadUUIDSet(from defaults: UserDefaults, key: String) -> Set<UUID> {
-        let strings = defaults.stringArray(forKey: key) ?? []
-        return Set(strings.compactMap { UUID(uuidString: $0) })
-    }
-
-    private static func saveUUIDSet(_ set: Set<UUID>, to defaults: UserDefaults, key: String, limit: Int) {
-        var strings = set.map(\.uuidString)
-        if strings.count > limit {
-            strings = Array(strings.suffix(limit))
+    private static func loadTombstoneMap(from defaults: UserDefaults, key: String) -> [UUID: Date] {
+        // New format: Dictionary [UUID string: TimeInterval]
+        if let dict = defaults.dictionary(forKey: key) as? [String: Double] {
+            var result: [UUID: Date] = [:]
+            result.reserveCapacity(dict.count)
+            for (k, ts) in dict {
+                if let id = UUID(uuidString: k) {
+                    result[id] = Date(timeIntervalSince1970: ts)
+                }
+            }
+            return result
         }
-        defaults.set(strings, forKey: key)
+        // Backwards-compatible fallback for legacy [String] arrays
+        if let strings = defaults.stringArray(forKey: key) {
+            let legacyDate = Date(timeIntervalSince1970: 0)
+            var result: [UUID: Date] = [:]
+            result.reserveCapacity(strings.count)
+            for s in strings {
+                if let id = UUID(uuidString: s) {
+                    result[id] = legacyDate
+                }
+            }
+            return result
+        }
+        return [:]
+    }
+
+    private static func saveTombstoneMap(_ map: inout [UUID: Date], to defaults: UserDefaults, key: String, limit: Int) {
+        if map.count > limit {
+            let newest = map.sorted { $0.value > $1.value }.prefix(limit)
+            map = Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
+        }
+        var raw: [String: Double] = [:]
+        raw.reserveCapacity(map.count)
+        for (id, date) in map {
+            raw[id.uuidString] = date.timeIntervalSince1970
+        }
+        defaults.set(raw, forKey: key)
     }
 
     // MARK: - Folder Configuration
@@ -222,38 +269,48 @@ final class AppSyncManager {
         }
 
         do {
-            // 1. Pull & merge peer device snapshots from the shared folder first (including tombstones)
-            let fm = FileManager.default
-            let contents = try fm.contentsOfDirectory(
-                at: folderURL,
-                includingPropertiesForKeys: [.contentModificationDateKey],
-                options: [.skipsHiddenFiles]
-            )
-
             let ownFileName = "\(filePrefix)\(thisDeviceID).json"
+            let prefix = filePrefix
+
+            // 1. Read peer device snapshots off the MainActor via NSFileCoordinator
+            let peerPayloads = try await Task.detached(priority: .utility) { () -> [Data] in
+                let fm = FileManager.default
+                let contents = try fm.contentsOfDirectory(
+                    at: folderURL,
+                    includingPropertiesForKeys: [.contentModificationDateKey],
+                    options: [.skipsHiddenFiles]
+                )
+                var loaded: [Data] = []
+                for fileURL in contents {
+                    let name = fileURL.lastPathComponent
+                    guard name.hasPrefix(prefix),
+                          name.hasSuffix(".json"),
+                          name != ownFileName else { continue }
+
+                    var readError: NSError?
+                    var fileData: Data?
+                    let coordinator = NSFileCoordinator()
+                    coordinator.coordinate(readingItemAt: fileURL, options: [], error: &readError) { coordURL in
+                        fileData = try? Data(contentsOf: coordURL)
+                    }
+                    if let err = readError {
+                        throw err
+                    }
+                    if let data = fileData {
+                        loaded.append(data)
+                    }
+                }
+                return loaded
+            }.value
+
             var importedSleeps = 0
             var importedActs = 0
             var importedEvents = 0
             var importedMemories = 0
             var deletedCount = 0
 
-            for fileURL in contents {
-                let name = fileURL.lastPathComponent
-                guard name.hasPrefix(filePrefix),
-                      name.hasSuffix(".json"),
-                      name != ownFileName else { continue }
-
-                var readError: NSError?
-                var fileData: Data?
-                let coordinator = NSFileCoordinator()
-                coordinator.coordinate(readingItemAt: fileURL, options: [], error: &readError) { coordURL in
-                    fileData = try? Data(contentsOf: coordURL)
-                }
-                if let err = readError {
-                    throw err
-                }
-                guard let data = fileData else { continue }
-
+            // SwiftData merge stays strictly on MainActor
+            for data in peerPayloads {
                 let report = try AppBackupManager.importBackup(from: data, context: context)
                 importedSleeps += report.importedSleeps
                 importedActs += report.importedActivities
@@ -262,23 +319,25 @@ final class AppSyncManager {
                 deletedCount += report.deletedCount
             }
 
-            // 2. Write this device's merged snapshot (including latest tombstones) back to the shared folder
+            // 2. Encode snapshot on MainActor, then write back off the MainActor via NSFileCoordinator
             let exportData = try AppBackupManager.exportBackupData(context: context)
             let ownFileURL = folderURL.appendingPathComponent(ownFileName)
 
-            var writeError: NSError?
-            var innerWriteError: Error?
-            let writeCoord = NSFileCoordinator()
-            writeCoord.coordinate(writingItemAt: ownFileURL, options: .forReplacing, error: &writeError) { coordURL in
-                do {
-                    try exportData.write(to: coordURL, options: .atomic)
-                } catch {
-                    innerWriteError = error
+            try await Task.detached(priority: .utility) {
+                var writeError: NSError?
+                var innerWriteError: Error?
+                let writeCoord = NSFileCoordinator()
+                writeCoord.coordinate(writingItemAt: ownFileURL, options: .forReplacing, error: &writeError) { coordURL in
+                    do {
+                        try exportData.write(to: coordURL, options: .atomic)
+                    } catch {
+                        innerWriteError = error
+                    }
                 }
-            }
-            if let err = writeError ?? innerWriteError {
-                throw err
-            }
+                if let err = writeError ?? innerWriteError {
+                    throw err
+                }
+            }.value
 
             let now = Date()
             lastSyncDate = now

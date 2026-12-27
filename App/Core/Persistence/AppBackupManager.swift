@@ -149,6 +149,8 @@ enum AppBackupError: LocalizedError {
 
 @MainActor
 enum AppBackupManager {
+    private static let lastSettingsImportDateKey = "h10.backup.lastSettingsImportDate"
+
     static func exportBackupData(context: ModelContext) throws -> Data {
         let engine = AppEngine.shared
         let sync = AppSyncManager.shared
@@ -240,7 +242,11 @@ enum AppBackupManager {
         return url
     }
 
-    static func importBackup(from data: Data, context: ModelContext) throws -> AppBackupRestoreReport {
+    static func importBackup(
+        from data: Data,
+        context: ModelContext,
+        overwriteSettings: Bool = false
+    ) throws -> AppBackupRestoreReport {
         let decoder = JSONDecoder()
         let isoFractional = ISO8601DateFormatter()
         isoFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -296,18 +302,39 @@ enum AppBackupManager {
             deletedCount += 1
         }
 
-        // Existing IDs for safe, duplicate-free merge (updated in-loop so duplicates inside the JSON cannot crash SwiftData)
-        var existingSleepIDs = Set(localSleeps.filter { !tombSleeps.contains($0.id) }.map(\.id))
-        var existingActIDs = Set(localActs.filter { !tombActs.contains($0.id) }.map(\.id))
-        var existingEventIDs = Set(localEvents.filter { !tombEvents.contains($0.id) }.map(\.id))
+        // Existing IDs & lookup maps for safe merge + gentle backfilling of missing fields
+        var existingSleepMap: [UUID: SleepSessionRecord] = [:]
+        for rec in localSleeps where !tombSleeps.contains(rec.id) {
+            existingSleepMap[rec.id] = rec
+        }
+        var existingActMap: [UUID: ActivitySessionRecord] = [:]
+        for rec in localActs where !tombActs.contains(rec.id) {
+            existingActMap[rec.id] = rec
+        }
+        var existingEventMap: [UUID: RhythmEventRecord] = [:]
+        for rec in localEvents where !tombEvents.contains(rec.id) {
+            existingEventMap[rec.id] = rec
+        }
         var existingLiveIDs = Set((try context.fetch(FetchDescriptor<LiveSessionRecord>())).map(\.id))
         let remainingShoes = localShoes.filter { !tombShoes.contains($0.id) }
         var existingShoeIDs = Set(remainingShoes.map(\.id))
         var hasDefaultShoe = remainingShoes.contains(where: \.isDefault)
 
         var impSleeps = 0
-        for s in payload.sleepSessions where !existingSleepIDs.contains(s.id) && !tombSleeps.contains(s.id) {
-            existingSleepIDs.insert(s.id)
+        for s in payload.sleepSessions where !tombSleeps.contains(s.id) {
+            if let existing = existingSleepMap[s.id] {
+                if (existing.contextTagsRaw?.isEmpty ?? true), let incomingTags = s.contextTagsRaw, !incomingTags.isEmpty {
+                    existing.contextTagsRaw = incomingTags
+                }
+                if existing.subjectiveRecovery == nil, let incomingSubj = s.subjectiveRecovery {
+                    existing.subjectiveRecovery = incomingSubj
+                }
+                if (existing.savedAIAnalysis?.isEmpty ?? true), let incomingAI = s.savedAIAnalysis, !incomingAI.isEmpty {
+                    existing.savedAIAnalysis = incomingAI
+                    existing.savedAIAnalysisDate = s.savedAIAnalysisDate
+                }
+                continue
+            }
             let rec = SleepSessionRecord(id: s.id, startDate: s.startDate)
             rec.endDate = s.endDate
             rec.score = s.score
@@ -327,13 +354,32 @@ enum AppBackupManager {
             rec.smartAlarmDetailText = s.smartAlarmDetailText
             rec.savedAIAnalysis = s.savedAIAnalysis
             rec.savedAIAnalysisDate = s.savedAIAnalysisDate
+            existingSleepMap[s.id] = rec
             context.insert(rec)
             impSleeps += 1
         }
 
         var impActs = 0
-        for a in payload.activities where !existingActIDs.contains(a.id) && !tombActs.contains(a.id) {
-            existingActIDs.insert(a.id)
+        for a in payload.activities where !tombActs.contains(a.id) {
+            if let existing = existingActMap[a.id] {
+                if existing.hrr1MinDrop == nil, let v = a.hrr1MinDrop {
+                    existing.hrr1MinDrop = v
+                }
+                if existing.hrr2MinDrop == nil, let v = a.hrr2MinDrop {
+                    existing.hrr2MinDrop = v
+                }
+                if (existing.stravaUploadID?.isEmpty ?? true), let v = a.stravaUploadID, !v.isEmpty {
+                    existing.stravaUploadID = v
+                }
+                if (existing.notes?.isEmpty ?? true), let v = a.notes, !v.isEmpty {
+                    existing.notes = v
+                }
+                if (existing.savedAIAnalysis?.isEmpty ?? true), let v = a.savedAIAnalysis, !v.isEmpty {
+                    existing.savedAIAnalysis = v
+                    existing.savedAIAnalysisDate = a.savedAIAnalysisDate
+                }
+                continue
+            }
             let type = ActivityType(rawValue: a.activityTypeRaw) ?? .other
             let rec = ActivitySessionRecord(id: a.id, activityType: type, startDate: a.startDate, highFrequencyECG: a.highFrequencyECG, gpsEnabled: a.gpsEnabled)
             rec.endDate = a.endDate
@@ -369,14 +415,21 @@ enum AppBackupManager {
             rec.lapsData = a.lapsData
             rec.savedAIAnalysis = a.savedAIAnalysis
             rec.savedAIAnalysisDate = a.savedAIAnalysisDate
+            existingActMap[a.id] = rec
             context.insert(rec)
             impActs += 1
         }
 
         var impEvents = 0
-        for e in payload.rhythmEvents where !existingEventIDs.contains(e.id) && !tombEvents.contains(e.id) {
+        for e in payload.rhythmEvents where !tombEvents.contains(e.id) {
+            if let existing = existingEventMap[e.id] {
+                if (existing.savedAIAnalysis?.isEmpty ?? true), let v = e.savedAIAnalysis, !v.isEmpty {
+                    existing.savedAIAnalysis = v
+                    existing.savedAIAnalysisDate = e.savedAIAnalysisDate
+                }
+                continue
+            }
             guard let parsedType = RhythmEventType(rawValue: e.typeRaw) else { continue }
-            existingEventIDs.insert(e.id)
             let synthetic = RhythmEvent(
                 id: e.id,
                 type: parsedType,
@@ -391,6 +444,7 @@ enum AppBackupManager {
             rec.snippetData = e.snippetData
             rec.savedAIAnalysis = e.savedAIAnalysis
             rec.savedAIAnalysisDate = e.savedAIAnalysisDate
+            existingEventMap[e.id] = rec
             context.insert(rec)
             impEvents += 1
         }
@@ -419,13 +473,20 @@ enum AppBackupManager {
             throw error
         }
 
-        // Apply profile & zone preferences only AFTER SwiftData commit succeeds
+        // Apply profile & zone preferences only AFTER SwiftData commit succeeds,
+        // and only when explicitly overwriting or when the payload is newer than the last settings import.
         let engine = AppEngine.shared
-        engine.userAge = payload.userAge
-        engine.useCustomMaxHR = payload.useCustomMaxHR
-        engine.customMaxHR = payload.customMaxHR
-        engine.useKarvonenZones = payload.useKarvonenZones
-        engine.manualRestingHR = payload.manualRestingHR
+        let defaults = UserDefaults.standard
+        let lastImportTs = defaults.double(forKey: lastSettingsImportDateKey)
+        let lastImportDate = lastImportTs > 0 ? Date(timeIntervalSince1970: lastImportTs) : .distantPast
+        if overwriteSettings || payload.exportedAt > lastImportDate {
+            engine.userAge = payload.userAge
+            engine.useCustomMaxHR = payload.useCustomMaxHR
+            engine.customMaxHR = payload.customMaxHR
+            engine.useKarvonenZones = payload.useKarvonenZones
+            engine.manualRestingHR = payload.manualRestingHR
+            defaults.set(payload.exportedAt.timeIntervalSince1970, forKey: lastSettingsImportDateKey)
+        }
         engine.refreshAfterBackupRestore()
 
         let impMemories = AIMemoryStore.shared.mergeRestored(payload.aiMemory)

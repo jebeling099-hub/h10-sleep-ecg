@@ -104,7 +104,11 @@ enum AppFormatters {
 
     static func value(_ number: Double?, decimals: Int = 0, unit: String = "") -> String {
         guard let number, number.isFinite else { return "–" }
-        let formatted = String(format: "%.\(decimals)f", number)
+        let formatted = number.formatted(
+            .number
+                .precision(.fractionLength(decimals))
+                .locale(germanLocale)
+        )
         return unit.isEmpty ? formatted : "\(formatted) \(unit)"
     }
 

@@ -2,6 +2,7 @@ import SwiftUI
 import H10Analysis
 
 struct LiveView: View {
+    @Environment(\.scenePhase) private var scenePhase
     private let engine = AppEngine.shared
     @State private var gain: ECGGain = .standard10
 
@@ -29,7 +30,7 @@ struct LiveView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 18) {
+                VStack(spacing: 16) {
                     headerCard
                     bannersSection
                     ecgSection
@@ -37,7 +38,7 @@ struct LiveView: View {
                     todayCountsCard
                 }
                 .ipadReadableContainer()
-                .padding()
+                .padding(16)
             }
             .navigationTitle("Live & EKG")
             .navigationBarTitleDisplayMode(.large)
@@ -48,30 +49,30 @@ struct LiveView: View {
             .sheet(isPresented: $showECGQuickCheck) {
                 ECGQuickCheckSheet()
             }
+            .sensoryFeedback(.impact(flexibility: .soft), trigger: isPaused)
         }
     }
 
     // MARK: - Header
 
     private var headerCard: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 10) {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(engine.connection.color)
-                        .frame(width: 10, height: 10)
+                        .frame(width: 8, height: 8)
                     Text(engine.connection.displayName)
                         .font(.subheadline.weight(.semibold))
+                    if let name = engine.deviceName {
+                        Text("· \(name)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
 
-                Spacer()
-
-                if let name = engine.deviceName {
-                    Text(name)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                Spacer(minLength: 8)
 
                 if engine.preciseBatteryPercent != nil || engine.batteryLevel != nil || engine.sensorCurrentDrawMA > 0 {
                     Button {
@@ -86,33 +87,39 @@ struct LiveView: View {
             Divider()
 
             HStack(alignment: .center, spacing: 16) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "heart.fill")
                         .font(.title2)
                         .foregroundStyle(engine.heartRate != nil ? .red : .secondary)
+                        .symbolEffect(.pulse, isActive: engine.heartRate != nil)
                     Text(engine.heartRate.map { "\($0)" } ?? "–")
-                        .font(.system(size: 52, weight: .bold, design: .rounded))
+                        .font(.system(size: 56, weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .animation(.snappy(duration: 0.25), value: engine.heartRate)
                     Text("bpm")
-                        .font(.headline)
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
 
-                Spacer()
+                Spacer(minLength: 8)
 
                 VStack(alignment: .trailing, spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: engine.signalQuality.iconName)
+                            .font(.caption)
                             .foregroundStyle(engine.signalQuality.color)
                         Text(engine.signalQuality.displayName)
-                            .font(.subheadline.weight(.medium))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
                     }
 
                     HStack(spacing: 6) {
                         Image(systemName: "lungs.fill")
+                            .font(.caption)
                             .foregroundStyle(.teal)
                         Text(AppFormatters.value(engine.respirationRate, decimals: 0, unit: "/min"))
-                            .font(.subheadline.monospacedDigit())
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -142,8 +149,19 @@ struct LiveView: View {
         }()
         let iconLevel = Int((pct ?? 0).rounded())
         let drawMA = engine.sensorCurrentDrawMA
+        let accessibilityParts: [String] = {
+            var parts: [String] = []
+            if let pct {
+                parts.append("Akku \(Int(pct.rounded())) Prozent")
+            }
+            if drawMA > 0 {
+                parts.append(String(format: "Verbrauch %.1f Milliampere", drawMA).replacingOccurrences(of: ".", with: ","))
+            }
+            parts.append("Tippen für Sensor-Energie")
+            return parts
+        }()
 
-        return HStack(spacing: 6) {
+        return HStack(spacing: 8) {
             if let pct {
                 let text = String(format: "%.1f %%", pct).replacingOccurrences(of: ".", with: ",")
                 Label(text, systemImage: UIStyle.batteryIconName(for: iconLevel))
@@ -151,17 +169,19 @@ struct LiveView: View {
             }
             if drawMA > 0 {
                 let drawText = String(format: "%.1f mA", drawMA).replacingOccurrences(of: ".", with: ",")
-                HStack(spacing: 2) {
+                HStack(spacing: 4) {
                     Image(systemName: "bolt.fill")
                     Text(drawText)
                 }
                 .foregroundStyle(drawMA >= 1.0 ? .orange : .green)
             }
         }
-        .font(.caption2.weight(.semibold).monospacedDigit())
+        .font(.caption.weight(.semibold).monospacedDigit())
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(AppTheme.tileBackground, in: Capsule())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityParts.joined(separator: ", "))
     }
 
     // MARK: - Banners
@@ -188,7 +208,7 @@ struct LiveView: View {
                         Spacer()
                     }
                     .padding(12)
-                    .background(condition.color.gradient, in: RoundedRectangle(cornerRadius: 12))
+                    .background(condition.color.gradient, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
                 }
             }
         }
@@ -198,7 +218,7 @@ struct LiveView: View {
                 Image(systemName: latest.type.iconName)
                     .font(.title3)
                     .foregroundStyle(latest.type.color)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("Letztes Ereignis: \(latest.type.displayName)")
                             .font(.subheadline.weight(.semibold))
@@ -214,11 +234,7 @@ struct LiveView: View {
                 }
             }
             .padding(12)
-            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(latest.type.color.opacity(0.35), lineWidth: 1)
-            )
+            .background(latest.type.color.opacity(0.12), in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
         }
     }
 
@@ -239,51 +255,56 @@ struct LiveView: View {
     }
 
     private var ecgSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(!engine.isECGStreamEnabled ? "EKG (Stromsparmodus)" : (isPaused ? "EKG (Pausiert)" : "Live-EKG"))
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(!engine.isECGStreamEnabled ? "EKG (Stromspar)" : (isPaused ? "EKG (Pausiert)" : "Live-EKG"))
                         .font(.headline)
                     if engine.isECGStreamEnabled {
                         Text("Pinch-to-Zoom · Doppeltipp = 1×")
-                            .font(.caption2)
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
 
-                HStack(spacing: 10) {
+                Spacer(minLength: 4)
+
+                Toggle(isOn: ecgStreamEnabledBinding) {
+                    Label("130 Hz", systemImage: engine.isECGStreamEnabled ? "waveform.path.ecg" : "leaf.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .toggleStyle(.button)
+                .tint(engine.isECGStreamEnabled ? .red : .green)
+                .controlSize(.small)
+                .accessibilityLabel("130 Hz EKG")
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    showECGQuickCheck = true
+                } label: {
+                    Label("30-s-Check", systemImage: "timer")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .disabled(engine.connection != .connected)
+
+                if engine.isECGStreamEnabled {
                     Button {
-                        showECGQuickCheck = true
+                        togglePause()
                     } label: {
-                        Label("30-s-Check", systemImage: "timer")
+                        Label(isPaused ? "Fortsetzen" : "Pause", systemImage: isPaused ? "play.fill" : "pause.fill")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 4)
                     }
                     .buttonStyle(.bordered)
-                    .tint(.red)
-                    .disabled(engine.connection != .connected)
-
-                    if engine.isECGStreamEnabled {
-                        Button {
-                            togglePause()
-                        } label: {
-                            Label(isPaused ? "Fortsetzen" : "Pause", systemImage: isPaused ? "play.fill" : "pause.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 4)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(isPaused ? .orange : .secondary)
-                    }
+                    .tint(isPaused ? .orange : .secondary)
                 }
             }
-
-            Toggle(isOn: ecgStreamEnabledBinding) {
-                Label("130 Hz EKG", systemImage: engine.isECGStreamEnabled ? "waveform.path.ecg" : "leaf.fill")
-                    .font(.subheadline.weight(.medium))
-            }
-            .tint(.red)
 
             if !engine.isECGStreamEnabled {
                 VStack(spacing: 12) {
@@ -298,7 +319,7 @@ struct LiveView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                        .padding(.horizontal)
+                        .padding(.horizontal, 16)
 
                     Button {
                         engine.isECGStreamEnabled = true
@@ -311,10 +332,10 @@ struct LiveView: View {
                     .controlSize(.small)
                 }
                 .frame(maxWidth: .infinity, minHeight: 190)
-                .padding()
-                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 12))
+                .padding(16)
+                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
             } else {
-                HStack {
+                HStack(spacing: 8) {
                     Text("Verstärkung")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -352,7 +373,10 @@ struct LiveView: View {
                             let zoom = effectiveLiveZoom
                             let windowSeconds = max(1.5, Double(width / (pointsPerMM * zoom)) / ECGPaperCanvas.mmPerSecond)
 
-                            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
+                            TimelineView(.animation(
+                                minimumInterval: 1.0 / 30.0,
+                                paused: engine.connection != .connected || isPaused || scenePhase != .active
+                            )) { _ in
                                 let samples = engine.ecgWindow(seconds: windowSeconds)
                                 if samples.isEmpty {
                                     ZStack {
@@ -374,15 +398,16 @@ struct LiveView: View {
                                                 .font(.subheadline.weight(.medium))
                                                 .foregroundStyle(.secondary)
                                                 .multilineTextAlignment(.center)
-                                                .padding(.horizontal)
+                                                .padding(.horizontal, 16)
                                         }
                                     }
                                 } else {
                                     let endTime = samples.last?.t ?? Date().timeIntervalSince1970
                                     let startTime = endTime - windowSeconds
+                                    let visibleBeats = engine.recentBeats.filter { $0.t >= startTime && $0.t <= endTime }
                                     ECGPaperCanvas(
                                         samples: samples,
-                                        beats: engine.recentBeats,
+                                        beats: visibleBeats,
                                         startTime: startTime,
                                         durationSeconds: windowSeconds,
                                         gain: gain,
@@ -427,21 +452,21 @@ struct LiveView: View {
                         .padding(8)
                         .allowsHitTesting(false)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .clipShape(RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous)
+                            .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
                     )
                 }
 
-                HStack(spacing: 14) {
+                HStack(spacing: 12) {
                     markerLegend(label: "V", title: "VES", color: .orange, textColor: .white)
                     markerLegend(label: "S", title: "SVES", color: .yellow, textColor: .black)
                     markerLegend(label: "A", title: "Artefakt", color: .gray, textColor: .white)
                     Spacer()
                     if isPaused {
-                        Text("Analyse läuft im Hintergrund weiter")
-                            .font(.caption2)
+                        Text("Analyse läuft weiter")
+                            .font(.caption)
                             .foregroundStyle(.orange)
                     }
                 }
@@ -526,7 +551,7 @@ struct LiveView: View {
                 .font(.system(size: 10, weight: .bold, design: .rounded))
                 .foregroundStyle(textColor)
                 .frame(width: 16, height: 16)
-                .background(color, in: RoundedRectangle(cornerRadius: 4))
+                .background(color, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             Text(title)
                 .foregroundStyle(.secondary)
         }
@@ -552,22 +577,22 @@ struct LiveView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 125), spacing: 10)], spacing: 10) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 125), spacing: 8)], spacing: 8) {
                     ForEach(nonZeroTypes, id: \.self) { type in
-                        HStack(spacing: 6) {
+                        HStack(spacing: 8) {
                             Image(systemName: type.iconName)
                                 .foregroundStyle(type.color)
                                 .font(.caption)
                             Text(type.displayName)
                                 .font(.caption)
                                 .lineLimit(1)
-                            Spacer(minLength: 2)
+                            Spacer(minLength: 4)
                             Text("\(engine.todayCounts[type] ?? 0)")
                                 .font(.subheadline.bold().monospacedDigit())
                         }
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
                     }
                 }
             }
@@ -582,9 +607,9 @@ struct LiveView: View {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
-                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
             }
             .buttonStyle(.plain)
         }

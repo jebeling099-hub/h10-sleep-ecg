@@ -35,27 +35,27 @@ struct AIAnalysisContext: Identifiable, Sendable {
 
 /// Builds structured, compact German data summaries for Gemini analysis across all app scopes.
 enum AIContextBuilder {
-    private static let dateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "de_DE")
-        f.dateStyle = .medium
-        f.timeStyle = .short
-        return f
-    }()
+    private static let deLocale = Locale(identifier: "de_DE")
 
-    private static let timeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "de_DE")
-        f.dateFormat = "HH:mm"
-        return f
-    }()
+    private static let dateTimeStyle = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: deLocale)
+    private static let timeStyle = Date.FormatStyle(locale: deLocale)
+        .hour(.twoDigits(amPM: .omitted))
+        .minute(.twoDigits)
+    private static let shortDateStyle = Date.FormatStyle(locale: deLocale)
+        .day(.twoDigits)
+        .month(.twoDigits)
 
-    private static let shortDateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "de_DE")
-        f.dateFormat = "dd.MM."
-        return f
-    }()
+    private static func fmtDateTime(_ date: Date) -> String {
+        date.formatted(dateTimeStyle)
+    }
+
+    private static func fmtTime(_ date: Date) -> String {
+        date.formatted(timeStyle)
+    }
+
+    private static func fmtShortDate(_ date: Date) -> String {
+        date.formatted(shortDateStyle)
+    }
 
     // MARK: - 0. Holistic Fitness, Sleep & Memory Context
 
@@ -89,7 +89,7 @@ enum AIContextBuilder {
 
             let latest3 = recentSleep.prefix(3).compactMap { s -> String? in
                 guard let r = s.result else { return nil }
-                let d = shortDateFormatter.string(from: s.startDate)
+                let d = fmtShortDate(s.startDate)
                 let rhr = r.restingHR.map { "\(Int($0.rounded()))bpm" } ?? "–"
                 let rmssd = r.avgRMSSD.map { "\(Int($0.rounded()))ms" } ?? "–"
                 let tags = s.contextTags.isEmpty ? "" : " [\(s.contextTags.map(\.displayName).joined(separator: ","))]"
@@ -128,7 +128,7 @@ enum AIContextBuilder {
             ))
 
             let latestActs = recentActs.prefix(5).map { a -> String in
-                let d = shortDateFormatter.string(from: a.startDate)
+                let d = fmtShortDate(a.startDate)
                 let kmStr = a.distanceMeters >= 50 ? String(format: "%.1fkm, ", a.distanceMeters / 1000.0) : ""
                 let hrStr = a.avgHR.map { "Ø\(Int($0.rounded()))bpm" } ?? "–"
                 let tStr = a.trimpScore.map { "TRIMP \(Int($0.rounded()))" } ?? ""
@@ -194,12 +194,12 @@ enum AIContextBuilder {
             lines.append("")
         }
         lines.append("=== SCHLAFBERICHT ===")
-        lines.append("Datum: \(dateFormatter.string(from: record.startDate))")
+        lines.append("Datum: \(fmtDateTime(record.startDate))")
         lines.append("Benutzeralter: \(userAge) Jahre")
         lines.append("Schlaf-Score: \(result.score) / 100")
         lines.append("Gesamtschlaf: \(fmtDuration(result.totalSleepMinutes)) | Effizienz: \(Int((result.sleepEfficiency * 100).rounded())) %")
         if let onset = result.sleepOnset, let wake = result.wakeTime {
-            lines.append("Eingeschlafen: \(timeFormatter.string(from: Date(timeIntervalSince1970: onset))) | Aufgewacht: \(timeFormatter.string(from: Date(timeIntervalSince1970: wake)))")
+            lines.append("Eingeschlafen: \(fmtTime(Date(timeIntervalSince1970: onset))) | Aufgewacht: \(fmtTime(Date(timeIntervalSince1970: wake)))")
         }
 
         let totalSleep = max(1.0, result.totalSleepMinutes)
@@ -215,7 +215,7 @@ enum AIContextBuilder {
         lines.append("Teilpunkte: \(compStr)")
         lines.append("Ruhepuls (10. Perzentil): \(fmtOpt(result.restingHR, 0, "bpm")) | Ø RMSSD (Median): \(fmtOpt(result.avgRMSSD, 0, "ms")) | Ø Atmung: \(fmtOpt(result.avgRespirationRate, 1, "/min"))")
         if let hammock = SleepHammockAnalyzer.analyze(result: result, epochs: epochs) {
-            let minClock = timeFormatter.string(from: Date(timeIntervalSince1970: hammock.minHRTimestamp))
+            let minClock = fmtTime(Date(timeIntervalSince1970: hammock.minHRTimestamp))
             lines.append(String(
                 format: "Hängematten-Tiefpunkt: %@ Uhr (nach %.1f Std. / %.0f %% der Nacht, Minimum %.0f bpm, Abfall -%.1f bpm -> %@)",
                 minClock, hammock.hoursAfterOnset, hammock.percentOfNight * 100, hammock.minSmoothedHR, hammock.initialDropBPM, hammock.classification.displayName
@@ -250,8 +250,8 @@ enum AIContextBuilder {
                let maxHRPt = validHREpochs.max(by: { $0.1 < $1.1 }) {
                 lines.append(String(
                     format: "Extremwerte HF: Tiefstwert %.0f bpm um %@ Uhr | Höchstwert %.0f bpm um %@ Uhr",
-                    minHRPt.1, timeFormatter.string(from: minHRPt.0),
-                    maxHRPt.1, timeFormatter.string(from: maxHRPt.0)
+                    minHRPt.1, fmtTime(minHRPt.0),
+                    maxHRPt.1, fmtTime(maxHRPt.0)
                 ))
             }
             let validRMSSDEpochs = epochs.compactMap { ep -> (Date, Double)? in
@@ -262,8 +262,8 @@ enum AIContextBuilder {
                let maxRPt = validRMSSDEpochs.max(by: { $0.1 < $1.1 }) {
                 lines.append(String(
                     format: "Extremwerte RMSSD: Minimum %.0f ms um %@ Uhr | Maximum %.0f ms um %@ Uhr",
-                    minRPt.1, timeFormatter.string(from: minRPt.0),
-                    maxRPt.1, timeFormatter.string(from: maxRPt.0)
+                    minRPt.1, fmtTime(minRPt.0),
+                    maxRPt.1, fmtTime(maxRPt.0)
                 ))
             }
 
@@ -286,7 +286,7 @@ enum AIContextBuilder {
                 let artAvg = slice.reduce(0.0) { $0 + $1.artifactFraction } / Double(max(1, slice.count))
                 let hasBackup = slice.contains { $0.source == .backupRR }
 
-                let tStr = timeFormatter.string(from: Date(timeIntervalSince1970: epochs[idx].start))
+                let tStr = fmtTime(Date(timeIntervalSince1970: epochs[idx].start))
                 let hrStr: String
                 if hrs.isEmpty {
                     hrStr = "–"
@@ -361,7 +361,7 @@ enum AIContextBuilder {
         }
         lines.append("=== HERZRHYTHMUS-EREIGNIS (Polar H10, 1-Kanal-EKG) ===")
         lines.append("Typ: \(record.type?.displayName ?? record.typeRaw)")
-        lines.append("Zeitpunkt: \(dateFormatter.string(from: record.start))")
+        lines.append("Zeitpunkt: \(fmtDateTime(record.start))")
         lines.append("Dauer: \(String(format: "%.1f s", max(0, record.end.timeIntervalSince(record.start))))")
         lines.append("Sitzungsart: \(record.sessionKind.displayName)")
         lines.append("Benutzeralter: \(userAge) Jahre")
@@ -424,7 +424,7 @@ enum AIContextBuilder {
         }
         lines.append("=== AKTIVITÄTSBERICHT ===")
         lines.append("Aktivität: \(record.activityType.displayName)")
-        lines.append("Datum: \(dateFormatter.string(from: record.startDate))")
+        lines.append("Datum: \(fmtDateTime(record.startDate))")
         lines.append("Dauer: \(AppFormatters.timer(seconds: record.durationSeconds))")
         lines.append("Messmodus: \(record.highFrequencyECG ? "130 Hz EKG" : "1 Hz Stromsparmodus")")
         lines.append("Benutzeralter: \(userAge) Jahre | Max-HF (\(maxHRSourceLabel)): \(Int(maxHR.rounded())) bpm")
@@ -470,8 +470,8 @@ enum AIContextBuilder {
             if !splits.isEmpty {
                 lines.append("Kilometer-Splits (km | Pace | GAP | Ø HF | +m):")
                 for sp in splits.prefix(30) {
-                    let pTotal = sp.paceSecondsPerKm.isFinite ? max(0, Int(sp.paceSecondsPerKm.rounded())) : 0
-                    let gTotal = sp.gapSecondsPerKm.isFinite ? max(0, Int(sp.gapSecondsPerKm.rounded())) : 0
+                    let pTotal = sp.paceSecondsPerKm.isFinite ? Int(min(36_000.0, max(0.0, sp.paceSecondsPerKm)).rounded()) : 0
+                    let gTotal = sp.gapSecondsPerKm.isFinite ? Int(min(36_000.0, max(0.0, sp.gapSecondsPerKm)).rounded()) : 0
                     let pm = pTotal / 60
                     let ps = pTotal % 60
                     let gm = gTotal / 60
@@ -498,8 +498,8 @@ enum AIContextBuilder {
 
             if let peak = sortedSamples.max(by: { $0.hr < $1.hr }),
                let low = sortedSamples.min(by: { $0.hr < $1.hr }) {
-                let pTime = timeFormatter.string(from: Date(timeIntervalSince1970: peak.t))
-                let lTime = timeFormatter.string(from: Date(timeIntervalSince1970: low.t))
+                let pTime = fmtTime(Date(timeIntervalSince1970: peak.t))
+                let lTime = fmtTime(Date(timeIntervalSince1970: low.t))
                 lines.append("HF-Extremwerte: Min \(low.hr) bpm (\(lTime) Uhr) | Max \(peak.hr) bpm (\(pTime) Uhr)")
             }
             let dfaSamples = sortedSamples.compactMap { s -> (Timestamp, Double)? in
@@ -509,7 +509,7 @@ enum AIContextBuilder {
             if let minDFA = dfaSamples.min(by: { $0.1 < $1.1 }) {
                 lines.append(String(
                     format: "Niedrigster DFA-α1: %.2f um %@ Uhr",
-                    minDFA.1, timeFormatter.string(from: Date(timeIntervalSince1970: minDFA.0))
+                    minDFA.1, fmtTime(Date(timeIntervalSince1970: minDFA.0))
                 ))
             }
 
@@ -526,7 +526,7 @@ enum AIContextBuilder {
                 let slice = sortedSamples[idx..<end]
                 let mid = slice[slice.index(slice.startIndex, offsetBy: slice.count / 2)]
                 let relMin = max(0.0, (mid.t - record.startDate.timeIntervalSince1970) / 60.0)
-                let clockStr = timeFormatter.string(from: Date(timeIntervalSince1970: mid.t))
+                let clockStr = fmtTime(Date(timeIntervalSince1970: mid.t))
 
                 let avgHR = Double(slice.reduce(0) { $0 + $1.hr }) / Double(max(1, slice.count))
                 let rmssds = slice.compactMap(\.rmssd).filter { $0.isFinite && $0 > 0 && $0 <= 180.0 }
@@ -600,7 +600,7 @@ enum AIContextBuilder {
         lines.append("Einzelne Nächte (Datum | Score | Dauer | Eff. | Tief% | REM% | RHR | RMSSD | Atmung | Check-in | Tags):")
         for s in completed {
             guard let r = s.result else { continue }
-            let dStr = shortDateFormatter.string(from: s.startDate)
+            let dStr = fmtShortDate(s.startDate)
             let tot = max(1.0, r.totalSleepMinutes)
             let deepPct = Int(((r.deepMinutes / tot) * 100.0).rounded())
             let remPct = Int(((r.remMinutes / tot) * 100.0).rounded())
@@ -663,7 +663,7 @@ enum AIContextBuilder {
 
         return AIAnalysisContext(
             title: "KI-Aktivitätsvergleich",
-            subtitle: "\(first.activityType.displayName) (\(shortDateFormatter.string(from: first.startDate))) vs. \(second.activityType.displayName) (\(shortDateFormatter.string(from: second.startDate)))",
+            subtitle: "\(first.activityType.displayName) (\(fmtShortDate(first.startDate))) vs. \(second.activityType.displayName) (\(fmtShortDate(second.startDate)))",
             dataSummary: blocks.joined(separator: "\n\n"),
             initialPrompt: "Vergleiche Aktivität A und Aktivität B direkt miteinander: 1) Effizienz (Pace/Tempo vs. Puls, Cardiac Drift, DFA-α1, Laufdynamik), 2) Zonenverteilung & TRIMP-Belastung, 3) Mögliche Ursachen für Unterschiede (inkl. Schlaf- und Trainingskontext), 4) Fazit & konkrete Empfehlung.",
             quickQuestions: [
@@ -698,7 +698,7 @@ enum AIContextBuilder {
 
         return AIAnalysisContext(
             title: "KI-Schlafvergleich",
-            subtitle: "\(shortDateFormatter.string(from: first.startDate)) vs. \(shortDateFormatter.string(from: second.startDate))",
+            subtitle: "\(fmtShortDate(first.startDate)) vs. \(fmtShortDate(second.startDate))",
             dataSummary: blocks.joined(separator: "\n\n"),
             initialPrompt: "Vergleiche Nacht A und Nacht B direkt miteinander: 1) Unterschiede bei Score, Dauer, Tief-/REM-Schlaf und Hängematten-Erholungszeitpunkt, 2) Vegetative Erholung (Ruhepuls, RMSSD, Atmung), 3) Einfluss von Training/Tags, 4) Was hat die bessere Nacht ausgemacht?",
             quickQuestions: [

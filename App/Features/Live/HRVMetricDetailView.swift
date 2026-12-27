@@ -248,13 +248,13 @@ struct HRVMetricDetailView: View {
                     for (idx, item) in tickValues.enumerated() {
                         let norm = min(1.0, max(0.0, (item.value - minScale) / span))
                         let rawX = norm * totalWidth
-                        let clampedX = min(totalWidth - 14, max(14, rawX))
+                        let clampedX = min(totalWidth - 16, max(16, rawX))
                         if idx == 0 || idx == tickValues.count - 1 {
-                            if let last = out.last, abs(clampedX - last.0) < 26 {
+                            if let last = out.last, abs(clampedX - last.0) < 36 {
                                 out.removeLast()
                             }
                             out.append((clampedX, item.label))
-                        } else if let last = out.last, abs(clampedX - last.0) >= 28 {
+                        } else if let last = out.last, abs(clampedX - last.0) >= 36 {
                             out.append((clampedX, item.label))
                         }
                     }
@@ -266,11 +266,14 @@ struct HRVMetricDetailView: View {
                         Text(tick.label)
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(width: 34)
                             .position(x: tick.x, y: 8)
                     }
                 }
             }
-            .frame(height: 16)
+            .frame(height: 18)
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(bands) { band in

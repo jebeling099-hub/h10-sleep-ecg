@@ -250,19 +250,35 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
             pollReq.timeoutInterval = 15
             pollReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-            if let (pollData, pollResp) = try? await URLSession.shared.data(for: pollReq),
-               let httpStatus = (pollResp as? HTTPURLResponse)?.statusCode,
-               (200...299).contains(httpStatus),
-               let pollDecoded = try? JSONDecoder().decode(UploadResp.self, from: pollData) {
-                if let err = pollDecoded.error, !err.isEmpty {
-                    throw StravaError.uploadFailed(err)
-                }
-                if let actId = pollDecoded.activity_id {
-                    return String(actId)
-                }
+            let pollData: Data
+            let pollResp: URLResponse
+            do {
+                (pollData, pollResp) = try await URLSession.shared.data(for: pollReq)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                continue
+            }
+
+            let httpStatus = (pollResp as? HTTPURLResponse)?.statusCode ?? -1
+            if httpStatus == 401 || httpStatus == 403 {
+                throw StravaError.uploadFailed("Strava-Autorisierung abgelaufen (HTTP \(httpStatus)). Bitte erneut verbinden.")
+            }
+            if httpStatus == 429 {
+                throw StravaError.uploadFailed("Strava-Rate-Limit erreicht (HTTP 429). Bitte später erneut versuchen.")
+            }
+            guard (200...299).contains(httpStatus),
+                  let pollDecoded = try? JSONDecoder().decode(UploadResp.self, from: pollData) else {
+                continue
+            }
+            if let err = pollDecoded.error, !err.isEmpty {
+                throw StravaError.uploadFailed(err)
+            }
+            if let actId = pollDecoded.activity_id {
+                return String(actId)
             }
         }
-        return pollID
+        throw StravaError.uploadFailed("Upload wird von Strava noch verarbeitet (ID: \(pollID)). Bitte kurz warten und in Strava prüfen.")
     }
 
     // MARK: - Token Management

@@ -110,6 +110,8 @@ final class SmartAlarmAudioEngine {
     private var engine: AVAudioEngine?
     private var sourceNode: AVAudioSourceNode?
     private var previewTask: Task<Void, Never>?
+    private var recoveryTask: Task<Void, Never>?
+    private var recoveryTimestamps: [Date] = []
     private var notificationObservers: [NSObjectProtocol] = []
     private var activeAlarmParams: (sound: SmartAlarmSound, fadeInSeconds: Double, maxGain: Double)?
 
@@ -164,6 +166,9 @@ final class SmartAlarmAudioEngine {
     func stop() {
         previewTask?.cancel()
         previewTask = nil
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        recoveryTimestamps.removeAll()
         activeAlarmParams = nil
         removeAudioObservers()
         teardownEngine(deactivateSession: true)
@@ -240,16 +245,29 @@ final class SmartAlarmAudioEngine {
     }
 
     private func recoverAlarmAudioAfterInterruption() {
-        guard let params = activeAlarmParams else { return }
-        let savedIndex = synthState?.sampleIndex ?? 0
-        teardownEngine(deactivateSession: false)
-        _ = startSynth(
-            sound: params.sound,
-            fadeInSeconds: params.fadeInSeconds,
-            maxGain: params.maxGain,
-            isPreview: false,
-            resumeSampleIndex: savedIndex
-        )
+        guard activeAlarmParams != nil else { return }
+        let now = Date()
+        recoveryTimestamps.removeAll { now.timeIntervalSince($0) > 10.0 }
+        guard recoveryTimestamps.count < 3 else { return }
+        recoveryTimestamps.append(now)
+
+        let attempt = recoveryTimestamps.count
+        let backoffNs = UInt64(250_000_000 * (1 << (attempt - 1))) // 0.25 s, 0.5 s, 1.0 s
+
+        recoveryTask?.cancel()
+        recoveryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: backoffNs)
+            guard !Task.isCancelled, let self = self, let params = self.activeAlarmParams else { return }
+            let savedIndex = self.synthState?.sampleIndex ?? 0
+            self.teardownEngine(deactivateSession: false)
+            _ = self.startSynth(
+                sound: params.sound,
+                fadeInSeconds: params.fadeInSeconds,
+                maxGain: params.maxGain,
+                isPreview: false,
+                resumeSampleIndex: savedIndex
+            )
+        }
     }
 
     @discardableResult

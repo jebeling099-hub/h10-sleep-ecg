@@ -21,6 +21,9 @@ struct AIAnalysisSheet: View {
     @State private var errorMessage: String?
     @State private var copiedToast: Bool = false
     @State private var didStartInitial: Bool = false
+    @State private var activeTask: Task<Void, Never>?
+    @State private var activeRequestID: UUID = UUID()
+    @FocusState private var isComposerFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -78,6 +81,12 @@ struct AIAnalysisSheet: View {
                         await runInitialAnalysis()
                     }
                 }
+            }
+            .onDisappear {
+                activeTask?.cancel()
+                activeTask = nil
+                activeRequestID = UUID()
+                isLoading = false
             }
         }
     }
@@ -140,7 +149,8 @@ struct AIAnalysisSheet: View {
                                 AIChatMessage(role: .model, text: saved, timestamp: context.savedAnalysisDate ?? Date())
                             ]
                         } else {
-                            Task { await runInitialAnalysis() }
+                            activeTask?.cancel()
+                            activeTask = Task { await runInitialAnalysis() }
                         }
                     }
                 } label: {
@@ -214,6 +224,7 @@ struct AIAnalysisSheet: View {
                 }
                 .padding()
             }
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: messages.count) { _, _ in
                 withAnimation(.easeOut(duration: 0.25)) {
                     proxy.scrollTo("bottom-anchor", anchor: .bottom)
@@ -291,12 +302,13 @@ struct AIAnalysisSheet: View {
                 }
                 markdownText(msg.text)
                     .font(.subheadline)
+                    .lineSpacing(4)
                     .textSelection(.enabled)
             }
-            .padding(12)
+            .padding(16)
             .background(
                 isUser ? Color.indigo : AppTheme.cardBackground,
-                in: RoundedRectangle(cornerRadius: 14)
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
             )
             .foregroundStyle(isUser ? .white : .primary)
             if !isUser { Spacer(minLength: 12) }
@@ -344,21 +356,23 @@ struct AIAnalysisSheet: View {
     // MARK: - Bottom Chat Input Bar
 
     private var inputBar: some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .bottom, spacing: 12) {
             TextField("Rückfrage zu diesen Daten stellen…", text: $inputText, axis: .vertical)
                 .lineLimit(1...4)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 18))
+                .focused($isComposerFocused)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
 
             Button {
                 let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return }
+                isComposerFocused = false
                 inputText = ""
                 sendFollowUp(text)
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 32))
+                    .font(.system(size: 36))
                     .foregroundStyle(
                         inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading
                             ? Color.secondary.opacity(0.4)
@@ -367,8 +381,8 @@ struct AIAnalysisSheet: View {
             }
             .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading)
         }
-        .padding(.horizontal)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .background(Color(.systemBackground))
     }
 
@@ -383,7 +397,8 @@ struct AIAnalysisSheet: View {
     }
 
     private func restartAnalysis() {
-        Task { await runInitialAnalysis() }
+        activeTask?.cancel()
+        activeTask = Task { await runInitialAnalysis() }
     }
 
     private func sendFollowUp(_ text: String) {
@@ -394,19 +409,23 @@ struct AIAnalysisSheet: View {
             messages.removeLast()
         }
         messages.append(AIChatMessage(role: .user, text: text))
-        Task { await fetchReply(saveAsPrimary: false) }
+        activeTask?.cancel()
+        activeTask = Task { await fetchReply(saveAsPrimary: false) }
     }
 
     private func retryLastTurn() {
         guard !isLoading else { return }
+        activeTask?.cancel()
         if messages.isEmpty {
-            Task { await runInitialAnalysis() }
+            activeTask = Task { await runInitialAnalysis() }
         } else {
-            Task { await fetchReply(saveAsPrimary: messages.count == 1) }
+            activeTask = Task { await fetchReply(saveAsPrimary: messages.count == 1) }
         }
     }
 
     private func fetchReply(saveAsPrimary: Bool) async {
+        let requestID = UUID()
+        activeRequestID = requestID
         isLoading = true
         errorMessage = nil
         do {
@@ -416,6 +435,7 @@ struct AIAnalysisSheet: View {
                 modelID: selectedModelID,
                 imagePNGData: context.imagePNGData
             )
+            guard !Task.isCancelled, activeRequestID == requestID else { return }
             selectedModelID = reply.usedModelID
             usedFallbackModel = reply.usedFallback
             let parsed = AIMemoryParser.parse(reply: reply.text)
@@ -427,9 +447,14 @@ struct AIAnalysisSheet: View {
             if saveAsPrimary {
                 onSaveAnalysis?(displayText)
             }
+        } catch is CancellationError {
+            return
         } catch {
+            guard activeRequestID == requestID else { return }
             errorMessage = error.localizedDescription
         }
-        isLoading = false
+        if activeRequestID == requestID {
+            isLoading = false
+        }
     }
 }

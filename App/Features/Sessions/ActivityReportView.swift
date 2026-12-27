@@ -18,6 +18,7 @@ struct ActivityReportView: View {
     @State private var splits: [KilometerSplit] = []
     @State private var bestEfforts: [BestEffort] = []
     @State private var rhythmPins: [(id: UUID, label: String, color: Color, coord: CLLocationCoordinate2D)] = []
+    @State private var cachedMapSegments: [ColoredRouteSegment] = []
     @State private var mapColorMode: RouteColorMode = .hrZone
     @State private var scrubbedDate: Date?
     @State private var rpeRating: Int?
@@ -25,13 +26,25 @@ struct ActivityReportView: View {
     @State private var gpxExportURL: URL?
     @State private var csvExportURL: URL?
     @State private var indoorKmInput: String = ""
+    @State private var indoorKmFeedback: String?
+    @State private var indoorKmIsError: Bool = false
+    @FocusState private var isIndoorKmFocused: Bool
     @State private var isUploadingStrava: Bool = false
     @State private var stravaStatusMessage: String?
     @State private var stravaStatusIsError: Bool = false
     @State private var didLoad = false
     @State private var showDeleteConfirmation = false
+    @State private var saveErrorMessage: String?
+    @State private var rpeHapticTrigger: Int = 0
+    @State private var shoeHapticTrigger: Int = 0
     @State private var isDeleting = false
     @State private var cachedTitle: String = "Aktivität"
+
+    private static let svesAmber = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.98, green: 0.78, blue: 0.20, alpha: 1.0)
+            : UIColor(red: 0.72, green: 0.45, blue: 0.0, alpha: 1.0)
+    })
 
     private struct HRPoint: Identifiable {
         let id: Int
@@ -113,9 +126,20 @@ struct ActivityReportView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                if let csvURL = csvExportURL {
-                    ShareLink(item: csvURL) {
-                        Label("Daten exportieren", systemImage: "square.and.arrow.up")
+                if gpxExportURL != nil || csvExportURL != nil {
+                    Menu {
+                        if let gpxURL = gpxExportURL {
+                            ShareLink(item: gpxURL) {
+                                Label("GPX-Strecke exportieren", systemImage: "map")
+                            }
+                        }
+                        if let csvURL = csvExportURL {
+                            ShareLink(item: csvURL) {
+                                Label("CSV-Daten exportieren", systemImage: "tablecells")
+                            }
+                        }
+                    } label: {
+                        Label("Exportieren", systemImage: "square.and.arrow.up")
                     }
                 }
             }
@@ -134,22 +158,38 @@ struct ActivityReportView: View {
                 let aid: UUID? = record.id
                 let deletedActID = record.id
                 var linkedIDs: [UUID] = []
-                isDeleting = true
-                if engine.hrrTargetActivityID == aid {
-                    engine.cancelHRRCooldown()
-                }
                 let evDesc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == aid })
                 if let linked = try? modelContext.fetch(evDesc) {
                     linkedIDs = linked.map(\.id)
                     for ev in linked { modelContext.delete(ev) }
                 }
                 modelContext.delete(record)
-                try? modelContext.save()
-                AppSyncManager.shared.recordDeletedActivity(deletedActID, linkedEventIDs: linkedIDs, context: modelContext)
-                dismiss()
+                do {
+                    try modelContext.save()
+                    isDeleting = true
+                    if engine.hrrTargetActivityID == aid {
+                        engine.cancelHRRCooldown()
+                    }
+                    AppSyncManager.shared.recordDeletedActivity(deletedActID, linkedEventIDs: linkedIDs, context: modelContext)
+                    dismiss()
+                } catch {
+                    modelContext.rollback()
+                    saveErrorMessage = "Die Aktivität konnte nicht gelöscht werden: \(error.localizedDescription)"
+                }
             }
         } message: {
             Text("Dieser Aktivitätsbericht wird dauerhaft gelöscht.")
+        }
+        .alert("Speicherfehler", isPresented: Binding(
+            get: { saveErrorMessage != nil },
+            set: { if !$0 { saveErrorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { saveErrorMessage = nil }
+        } message: {
+            Text(saveErrorMessage ?? "")
+        }
+        .onChange(of: mapColorMode) { _, _ in
+            recomputeMapSegments()
         }
         .onAppear {
             guard !isDeleting, !record.isDeleted, record.modelContext != nil else { return }
@@ -165,6 +205,7 @@ struct ActivityReportView: View {
                 indoorKmInput = record.distanceMeters > 0
                     ? String(format: "%.1f", record.distanceMeters / 1000.0).replacingOccurrences(of: ".", with: ",")
                     : ""
+                recomputeMapSegments()
                 loadRhythmPins()
                 prepareGPXExportFile()
                 prepareCSVExportFile()
@@ -186,39 +227,85 @@ struct ActivityReportView: View {
     // MARK: - Header & AI CTA
 
     private var headerCard: some View {
-        HStack(spacing: 14) {
-            Image(systemName: record.activityType.iconName)
-                .font(.title)
-                .foregroundStyle(.orange)
-                .frame(width: 52, height: 52)
-                .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+        let km = record.distanceMeters / 1000.0
+        let moveSec = record.movingSeconds > 0 ? record.movingSeconds : record.durationSeconds
+        let avgPaceSec: Double? = km >= 0.05 ? (moveSec / km) : nil
+        let avgSpeedKmh = moveSec > 0 ? (km / (moveSec / 3600.0)) : 0
+        let isCycling = record.activityType == .cycling || record.activityType == .indoorCycling
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(record.activityType.displayName)
-                        .font(.title3.bold())
-                    Text(record.highFrequencyECG ? "130 Hz EKG" : "1 Hz")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(record.highFrequencyECG ? .red : .green)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background((record.highFrequencyECG ? Color.red : Color.green).opacity(0.14), in: Capsule())
-                }
-                Text(AppFormatters.shortDateTime(record.startDate))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 10) {
-                    Text("Dauer: \(AppFormatters.timer(seconds: record.durationSeconds))")
-                    if record.gpsEnabled && record.movingSeconds > 0 && abs(record.durationSeconds - record.movingSeconds) >= 5 {
-                        Text("Bewegung: \(AppFormatters.timer(seconds: record.movingSeconds))")
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                Image(systemName: record.activityType.iconName)
+                    .font(.title)
+                    .foregroundStyle(.orange)
+                    .frame(width: 52, height: 52)
+                    .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(record.activityType.displayName)
+                            .font(.title3.bold())
+                        Text(record.highFrequencyECG ? "130 Hz EKG" : "1 Hz")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(record.highFrequencyECG ? .red : .green)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background((record.highFrequencyECG ? Color.red : Color.green).opacity(0.14), in: Capsule())
                     }
+                    Text(AppFormatters.shortDateTime(record.startDate))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        Text("Dauer: \(AppFormatters.timer(seconds: record.durationSeconds))")
+                        if record.gpsEnabled && record.movingSeconds > 0 && abs(record.durationSeconds - record.movingSeconds) >= 5 {
+                            Text("Bewegung: \(AppFormatters.timer(seconds: record.movingSeconds))")
+                        }
+                    }
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
                 }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                Spacer()
             }
-            Spacer()
+
+            Divider()
+
+            HStack(spacing: 12) {
+                heroHighlightMetric(
+                    title: "Distanz",
+                    value: record.distanceMeters >= 50
+                        ? String(format: "%.2f km", km).replacingOccurrences(of: ".", with: ",")
+                        : "–",
+                    color: .orange
+                )
+                heroHighlightMetric(
+                    title: isCycling ? "Ø Speed" : "Ø Pace",
+                    value: record.distanceMeters >= 50
+                        ? (isCycling ? String(format: "%.1f km/h", avgSpeedKmh).replacingOccurrences(of: ".", with: ",") : formatPace(avgPaceSec))
+                        : "–",
+                    color: .blue
+                )
+                heroHighlightMetric(
+                    title: "Ø HF",
+                    value: record.avgHR.map { "\(Int($0.rounded())) bpm" } ?? "–",
+                    color: .red
+                )
+            }
         }
         .appHeroCard(gradient: AppTheme.activityGradient, accent: .orange)
+    }
+
+    private func heroHighlightMetric(title: String, value: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.headline.bold().monospacedDigit())
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Live 2-Minute HRR Cooldown Card
@@ -328,7 +415,8 @@ struct ActivityReportView: View {
                 maxHR: AppEngine.shared.estimatedMaxHR,
                 colorMode: mapColorMode,
                 rhythmPins: rhythmPins,
-                highlightedPoint: highlightedRoutePoint
+                highlightedPoint: highlightedRoutePoint,
+                precomputedSegments: cachedMapSegments
             )
 
             if let hl = highlightedRoutePoint {
@@ -346,52 +434,28 @@ struct ActivityReportView: View {
         .appCard()
     }
 
-    // MARK: - Strava & GPX Export Card
+    // MARK: - Strava Upload Card
 
     private var stravaAndGPXCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 14) {
-                Button {
-                    uploadToStrava()
-                } label: {
-                    HStack(spacing: 6) {
-                        if isUploadingStrava {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: record.stravaUploadID != nil ? "checkmark.circle.fill" : "arrow.up.circle.fill")
-                        }
-                        Text(record.stravaUploadID != nil ? "Auf Strava hochgeladen" : "Zu Strava hochladen")
-                            .font(.subheadline.weight(.semibold))
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                uploadToStrava()
+            } label: {
+                HStack(spacing: 8) {
+                    if isUploadingStrava {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: record.stravaUploadID != nil ? "checkmark.circle.fill" : "arrow.up.circle.fill")
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
+                    Text(record.stravaUploadID != nil ? "Auf Strava hochgeladen" : "Zu Strava hochladen")
+                        .font(.subheadline.weight(.semibold))
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(record.stravaUploadID != nil ? .green : .orange)
-                .disabled(isUploadingStrava || record.stravaUploadID != nil)
-
-                if let url = gpxExportURL {
-                    ShareLink(item: url) {
-                        Label("GPX", systemImage: "map")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 8)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.indigo)
-                }
-
-                if let csvURL = csvExportURL {
-                    ShareLink(item: csvURL) {
-                        Label("CSV", systemImage: "tablecells")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 8)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.teal)
-                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
             }
+            .buttonStyle(.borderedProminent)
+            .tint(record.stravaUploadID != nil ? .green : .orange)
+            .disabled(isUploadingStrava || record.stravaUploadID != nil)
 
             if let msg = stravaStatusMessage {
                 Text(msg)
@@ -402,10 +466,10 @@ struct ActivityReportView: View {
         .appCard()
     }
 
-    // MARK: - Indoor Distance Editor & CSV Export Card
+    // MARK: - Indoor Distance Editor Card
 
     private var indoorExportAndDistanceCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             if record.activityType == .indoorCycling || record.activityType == .cycling {
                 HStack {
                     Label("Indoor-Kilometer", systemImage: "figure.indoor.cycle")
@@ -413,6 +477,7 @@ struct ActivityReportView: View {
                     Spacer()
                     TextField("z. B. 24,5", text: $indoorKmInput)
                         .keyboardType(.decimalPad)
+                        .focused($isIndoorKmFocused)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 90)
                         .textFieldStyle(.roundedBorder)
@@ -420,30 +485,37 @@ struct ActivityReportView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Button("Speichern") {
+                        isIndoorKmFocused = false
                         let norm = indoorKmInput
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                             .replacingOccurrences(of: ",", with: ".")
                         if let km = Double(norm), km.isFinite, km >= 0 {
                             record.distanceMeters = km * 1000.0
-                            try? modelContext.save()
-                            prepareCSVExportFile()
+                            do {
+                                try modelContext.save()
+                                indoorKmIsError = false
+                                indoorKmFeedback = String(format: "%.1f km gespeichert.", km).replacingOccurrences(of: ".", with: ",")
+                                prepareCSVExportFile()
+                            } catch {
+                                modelContext.rollback()
+                                indoorKmIsError = true
+                                indoorKmFeedback = "Speichern fehlgeschlagen: \(error.localizedDescription)"
+                            }
+                        } else {
+                            indoorKmIsError = true
+                            indoorKmFeedback = "Bitte eine gültige Zahl ≥ 0 eingeben (z. B. 24,5)."
                         }
                     }
                     .buttonStyle(.bordered)
                     .tint(.orange)
                     .controlSize(.small)
                 }
-            }
 
-            if let csvURL = csvExportURL {
-                ShareLink(item: csvURL) {
-                    Label("Aktivitätsdaten exportieren (CSV: HF, HRV, DFA-α1)", systemImage: "square.and.arrow.up")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+                if let feedback = indoorKmFeedback {
+                    Text(feedback)
+                        .font(.caption)
+                        .foregroundStyle(indoorKmIsError ? .red : .green)
                 }
-                .buttonStyle(.bordered)
-                .tint(.teal)
             }
         }
         .appCard()
@@ -1054,35 +1126,66 @@ struct ActivityReportView: View {
     // MARK: - Splits, Best Efforts & Laps
 
     private var splitsCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let validPaces = splits.compactMap(\.paceSecondsPerKm).filter { $0.isFinite && $0 > 60 && $0 < 2400 }
+        let fastestPace = validPaces.min() ?? 300.0
+        let slowestPace = validPaces.max() ?? (fastestPace + 60.0)
+        let paceSpan = max(1.0, slowestPace - fastestPace)
+
+        return VStack(alignment: .leading, spacing: 8) {
             Text("Kilometer-Splits")
                 .font(.headline)
 
             HStack {
-                Text("km").frame(width: 30, alignment: .leading)
+                Text("km").frame(width: 28, alignment: .leading)
                 Text("Pace").frame(maxWidth: .infinity, alignment: .leading)
-                Text("GAP").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Ø HF").frame(width: 55, alignment: .trailing)
-                Text("+m").frame(width: 42, alignment: .trailing)
+                Text("GAP").frame(width: 68, alignment: .leading)
+                Text("Ø HF").frame(width: 48, alignment: .trailing)
+                Text("+m").frame(width: 38, alignment: .trailing)
             }
             .font(.caption2.weight(.semibold))
             .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
 
             Divider()
 
-            ForEach(splits) { sp in
-                HStack {
-                    Text("\(sp.kmIndex)").frame(width: 30, alignment: .leading)
-                    Text(formatPace(sp.paceSecondsPerKm)).frame(maxWidth: .infinity, alignment: .leading)
-                    Text(formatPace(sp.gapSecondsPerKm)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                    Text(sp.avgHR.map { "\(Int($0.rounded()))" } ?? "–").foregroundStyle(.red).frame(width: 55, alignment: .trailing)
-                    Text("+\(Int(sp.elevationGain.rounded()))").foregroundStyle(.teal).frame(width: 42, alignment: .trailing)
+            VStack(spacing: 2) {
+                ForEach(Array(splits.enumerated()), id: \.element.id) { idx, sp in
+                    let barFraction: CGFloat = {
+                        guard let pace = sp.paceSecondsPerKm, pace.isFinite, pace > 60 && pace < 2400 else { return 0 }
+                        if slowestPace - fastestPace < 2.0 { return 0.85 }
+                        let normalized = (slowestPace - pace) / paceSpan
+                        return max(0.20, min(1.0, CGFloat(normalized)))
+                    }()
+
+                    VStack(spacing: 4) {
+                        HStack {
+                            Text("\(sp.kmIndex)").frame(width: 28, alignment: .leading)
+                            Text(formatPace(sp.paceSecondsPerKm)).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(formatPace(sp.gapSecondsPerKm)).foregroundStyle(.secondary).frame(width: 68, alignment: .leading)
+                            Text(sp.avgHR.map { "\(Int($0.rounded()))" } ?? "–").foregroundStyle(.red).frame(width: 48, alignment: .trailing)
+                            Text("+\(Int(sp.elevationGain.rounded()))").foregroundStyle(.teal).frame(width: 38, alignment: .trailing)
+                        }
+                        .font(.caption.monospacedDigit())
+
+                        if barFraction > 0 {
+                            GeometryReader { geo in
+                                Capsule()
+                                    .fill(Color.orange.opacity(0.32))
+                                    .frame(width: geo.size.width * barFraction, height: 4)
+                            }
+                            .frame(height: 4)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 6)
+                    .background(
+                        idx % 2 == 1 ? AppTheme.tileBackground.opacity(0.55) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6)
+                    )
                 }
-                .font(.caption.monospacedDigit())
             }
         }
-        .padding()
-        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     private var bestEffortsCard: some View {
@@ -1105,12 +1208,11 @@ struct ActivityReportView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
-                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
+                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius))
                 }
             }
         }
-        .padding()
-        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     private var lapsCard: some View {
@@ -1129,10 +1231,10 @@ struct ActivityReportView: View {
                     }
                 }
                 .font(.caption.monospacedDigit())
+                .padding(.vertical, 4)
             }
         }
-        .padding()
-        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     // MARK: - Zones, RPE & Shoe, Rhythm
@@ -1174,10 +1276,33 @@ struct ActivityReportView: View {
         .appCard()
     }
 
+    private func rpeLabel(for value: Int) -> String {
+        switch value {
+        case 1: return "Sehr leicht"
+        case 2: return "Leicht"
+        case 3: return "Locker"
+        case 4: return "Etwas anstrengend"
+        case 5: return "Moderat"
+        case 6: return "Zügig"
+        case 7: return "Anstrengend"
+        case 8: return "Sehr anstrengend"
+        case 9: return "Hart"
+        default: return "Maximal"
+        }
+    }
+
     private var rpeAndShoeCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Belastungsgefühl (RPE) & Schuh")
-                .font(.headline)
+            HStack {
+                Text("Belastungsgefühl (RPE) & Schuh")
+                    .font(.headline)
+                Spacer()
+                if let val = rpeRating {
+                    Text("\(val) / 10 · \(rpeLabel(for: val))")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.orange)
+                }
+            }
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
                 ForEach(1...10, id: \.self) { val in
@@ -1185,6 +1310,7 @@ struct ActivityReportView: View {
                     Button {
                         rpeRating = sel ? nil : val
                         record.rpeRating = rpeRating
+                        rpeHapticTrigger += 1
                         try? modelContext.save()
                     } label: {
                         Text("\(val)")
@@ -1197,6 +1323,11 @@ struct ActivityReportView: View {
                     .buttonStyle(.plain)
                 }
             }
+            .sensoryFeedback(.selection, trigger: rpeHapticTrigger)
+
+            Text("1 Sehr leicht · 5 Moderat · 10 Maximal")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
 
             if !shoes.isEmpty || !selectedShoeName.isEmpty {
                 HStack {
@@ -1214,9 +1345,11 @@ struct ActivityReportView: View {
                     }
                     .pickerStyle(.menu)
                     .onChange(of: selectedShoeName) { _, newVal in
+                        shoeHapticTrigger += 1
                         record.shoeName = newVal.isEmpty ? nil : newVal
                         try? modelContext.save()
                     }
+                    .sensoryFeedback(.selection, trigger: shoeHapticTrigger)
                 }
             }
         }
@@ -1247,7 +1380,7 @@ struct ActivityReportView: View {
                         .foregroundStyle(.secondary)
                     Text("\(record.svesCount)")
                         .font(.headline.monospacedDigit())
-                        .foregroundStyle(.yellow)
+                        .foregroundStyle(Self.svesAmber)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
@@ -1259,6 +1392,15 @@ struct ActivityReportView: View {
     }
 
     // MARK: - Helpers
+
+    private func recomputeMapSegments() {
+        cachedMapSegments = RouteSegmentBuilder.build(
+            routePoints: decodedRoute,
+            maxHR: engine.estimatedMaxHR,
+            restingHR: engine.zoneRestingHR,
+            colorMode: mapColorMode
+        )
+    }
 
     private func formatPace(_ secPerKm: Double?) -> String {
         guard let s = secPerKm, s.isFinite, s > 60 && s < 2400 else { return "–" }

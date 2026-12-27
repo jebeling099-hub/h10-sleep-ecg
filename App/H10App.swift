@@ -12,10 +12,26 @@ final class H10AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationC
         UNUserNotificationCenter.current().delegate = self
         // Eagerly initialize AppEngine & PolarH10Manager on launch so CoreBluetooth background
         // state restoration receives its CBCentralManager immediately even without a foreground scene.
-        Task { @MainActor in
+        MainActor.assumeIsolated {
             _ = AppEngine.shared
         }
         return true
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let id = response.notification.request.identifier
+        Task { @MainActor in
+            if id.contains("alarm") || id.contains("wake") {
+                AppRouter.shared.selectedTab = .sleep
+            } else {
+                AppRouter.shared.selectedTab = .live
+            }
+        }
+        completionHandler()
     }
 
     nonisolated func userNotificationCenter(

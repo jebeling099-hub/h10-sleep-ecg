@@ -200,6 +200,12 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate, AVAudioPla
     private var lastZoneAlertTime: Date = .distantPast
     private var lastDFAAlertTime: Date = .distantPast
     private var lastOffRouteTime: Date = .distantPast
+    private enum DFABand {
+        case aerobic
+        case transition
+        case anaerobic
+    }
+    private var currentDFABand: DFABand = .aerobic
     private var activeUtterance: AVSpeechUtterance?
     private var isAudioSessionActive: Bool = false
 
@@ -238,7 +244,7 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate, AVAudioPla
         return options
     }
 
-    func speak(_ text: String, config: VoiceCoachConfig = .default) {
+    func speak(_ text: String, config: VoiceCoachConfig = .default, timeoutInterval: TimeInterval = 7.0) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
@@ -246,7 +252,12 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate, AVAudioPla
         if config.voiceEngine == .geminiTTS, let apiKey = KeychainHelper.loadGeminiAPIKey(), !apiKey.isEmpty {
             activeTTSTask = Task { [weak self] in
                 guard let self = self else { return }
-                let played = await self.speakWithGeminiTTS(text: trimmed, apiKey: apiKey, config: config)
+                let played = await self.speakWithGeminiTTS(
+                    text: trimmed,
+                    apiKey: apiKey,
+                    config: config,
+                    timeoutInterval: timeoutInterval
+                )
                 if !played && !Task.isCancelled {
                     self.speakLocally(trimmed, config: config)
                 }
@@ -307,7 +318,12 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate, AVAudioPla
         synthesizer.speak(utterance)
     }
 
-    private func speakWithGeminiTTS(text: String, apiKey: String, config: VoiceCoachConfig) async -> Bool {
+    private func speakWithGeminiTTS(
+        text: String,
+        apiKey: String,
+        config: VoiceCoachConfig,
+        timeoutInterval: TimeInterval = 7.0
+    ) async -> Bool {
         guard let url = URL(string: Self.ttsEndpoint) else { return false }
 
         let character = config.geminiCharacter
@@ -333,7 +349,7 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate, AVAudioPla
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 7.0
+        request.timeoutInterval = timeoutInterval
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body) else { return false }
@@ -508,25 +524,57 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate, AVAudioPla
         guard now.timeIntervalSince(lastZoneAlertTime) >= 45.0 else { return }
         if currentZone.rawValue > targetZone.rawValue {
             lastZoneAlertTime = now
-            speak("Puls in \(currentZone.shortName), bitte leicht Tempo drosseln.", config: config)
+            speak("Puls in \(currentZone.shortName), bitte leicht Tempo drosseln.", config: config, timeoutInterval: 2.5)
         } else if currentZone.rawValue < targetZone.rawValue && targetZone.rawValue >= 3 {
             lastZoneAlertTime = now
-            speak("Puls unter Zielzone, Tempo leicht erhöhen.", config: config)
+            speak("Puls unter Zielzone, Tempo leicht erhöhen.", config: config, timeoutInterval: 2.5)
         }
     }
 
     func announceDFAThresholdIfNeeded(dfa: Double, config: VoiceCoachConfig) {
-        guard config.announceDFAThreshold else { return }
+        guard config.announceDFAThreshold, dfa.isFinite else { return }
+        let hysteresis = 0.04
+        let nextBand: DFABand
+        switch currentDFABand {
+        case .aerobic:
+            if dfa < 0.50 {
+                nextBand = .anaerobic
+            } else if dfa < 0.75 {
+                nextBand = .transition
+            } else {
+                nextBand = .aerobic
+            }
+        case .transition:
+            if dfa < 0.50 {
+                nextBand = .anaerobic
+            } else if dfa > 0.75 + hysteresis {
+                nextBand = .aerobic
+            } else {
+                nextBand = .transition
+            }
+        case .anaerobic:
+            if dfa > 0.75 + hysteresis {
+                nextBand = .aerobic
+            } else if dfa > 0.50 + hysteresis {
+                nextBand = .transition
+            } else {
+                nextBand = .anaerobic
+            }
+        }
+
+        guard nextBand != currentDFABand else { return }
         let now = Date()
         guard now.timeIntervalSince(lastDFAAlertTime) >= 90.0 else { return }
-        if dfa < 0.50 {
+
+        currentDFABand = nextBand
+        if nextBand == .anaerobic {
             lastDFAAlertTime = now
             let dfaStr = String(format: "%.2f", dfa).replacingOccurrences(of: ".", with: ",")
-            speak("Hinweis: DFA Alpha 1 bei \(dfaStr), oberhalb der anaeroben Schwelle.", config: config)
-        } else if dfa < 0.75 {
+            speak("Hinweis: DFA Alpha 1 bei \(dfaStr), oberhalb der anaeroben Schwelle.", config: config, timeoutInterval: 2.5)
+        } else if nextBand == .transition {
             lastDFAAlertTime = now
             let dfaStr = String(format: "%.2f", dfa).replacingOccurrences(of: ".", with: ",")
-            speak("Hinweis: DFA Alpha 1 bei \(dfaStr), aerobe Schwelle erreicht.", config: config)
+            speak("Hinweis: DFA Alpha 1 bei \(dfaStr), aerobe Schwelle erreicht.", config: config, timeoutInterval: 2.5)
         }
     }
 
@@ -537,14 +585,14 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate, AVAudioPla
 
     func announceAutoPause(_ paused: Bool, config: VoiceCoachConfig) {
         guard config.announceAutoPause else { return }
-        speak(paused ? "Training pausiert." : "Training fortgesetzt.", config: config)
+        speak(paused ? "Training pausiert." : "Training fortgesetzt.", config: config, timeoutInterval: 2.5)
     }
 
     func announceOffRouteIfNeeded(config: VoiceCoachConfig) {
         let now = Date()
         guard now.timeIntervalSince(lastOffRouteTime) >= 35.0 else { return }
         lastOffRouteTime = now
-        speak("Hinweis: Du bist abseits der geladenen Route.", config: config)
+        speak("Hinweis: Du bist abseits der geladenen Route.", config: config, timeoutInterval: 2.5)
     }
 
     func stop() {
@@ -557,6 +605,7 @@ final class WorkoutVoiceCoach: NSObject, AVSpeechSynthesizerDelegate, AVAudioPla
         lastZoneAlertTime = .distantPast
         lastDFAAlertTime = .distantPast
         lastOffRouteTime = .distantPast
+        currentDFABand = .aerobic
         deactivateAudioSessionIfNeeded()
     }
 

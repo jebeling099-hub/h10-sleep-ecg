@@ -6,6 +6,7 @@ import H10Analysis
 /// renders a zoomable 30 s strip, and lets the user run multimodal Gemini ECG image analysis.
 struct ECGQuickCheckSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable private var engine = AppEngine.shared
 
     private enum Phase {
@@ -34,6 +35,8 @@ struct ECGQuickCheckSheet: View {
     @State private var gain: ECGGain = .standard10
     @State private var aiContext: AIAnalysisContext?
     @State private var temporarilyEnabledECG = false
+    @State private var hapticStartTrigger = 0
+    @State private var hapticCompleteTrigger = 0
 
     var body: some View {
         NavigationStack {
@@ -65,6 +68,19 @@ struct ECGQuickCheckSheet: View {
             }
             .sheet(item: $aiContext) { ctx in
                 AIAnalysisSheet(context: ctx)
+            }
+            .sensoryFeedback(.impact(weight: .medium), trigger: hapticStartTrigger)
+            .sensoryFeedback(.success, trigger: hapticCompleteTrigger)
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase != .active {
+                    switch phase {
+                    case .countdown, .recording:
+                        cleanup()
+                        phase = .ready
+                    case .ready, .completed:
+                        break
+                    }
+                }
             }
             .onDisappear {
                 cleanup()
@@ -136,6 +152,8 @@ struct ECGQuickCheckSheet: View {
                 .font(.system(size: 76, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.red)
+                .contentTransition(.numericText())
+                .animation(.spring(duration: 0.35), value: sec)
 
             Text("Aufzeichnung startet gleich automatisch.")
                 .font(.subheadline)
@@ -162,6 +180,8 @@ struct ECGQuickCheckSheet: View {
                         .rotationEffect(.degrees(-90))
                     Text("\(Int(ceil(remaining))) s")
                         .font(.headline.monospacedDigit())
+                        .contentTransition(.numericText())
+                        .animation(.spring(duration: 0.35), value: Int(ceil(remaining)))
                 }
                 .frame(width: 68, height: 68)
 
@@ -238,6 +258,8 @@ struct ECGQuickCheckSheet: View {
                 tile("VES / SVES", "\(summary.vesCount) / \(summary.svesCount)", (summary.vesCount + summary.svesCount) > 0 ? .orange : .secondary)
             }
 
+            let canRunAI = summary.beatCount >= 10 && !summary.snippet.samplesUV.isEmpty
+
             Button {
                 let png = ECGSnippetRenderer.renderPNG(snippet: summary.snippet, maxDurationSeconds: 12.0)
                 let dataText = """
@@ -265,7 +287,9 @@ struct ECGQuickCheckSheet: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Mit Gemini KI (inkl. EKG-Bild) auswerten")
                             .font(.subheadline.weight(.semibold))
-                        Text("Multimodale Prüfung des EKG-Streifens & Rückfragen")
+                        Text(canRunAI
+                             ? "Multimodale Prüfung des EKG-Streifens & Rückfragen"
+                             : "Mind. 10 saubere Schläge & EKG-Signal erforderlich")
                             .font(.caption2)
                             .opacity(0.85)
                     }
@@ -275,10 +299,11 @@ struct ECGQuickCheckSheet: View {
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity)
-                .background(Color.indigo, in: RoundedRectangle(cornerRadius: 14))
+                .background(canRunAI ? Color.indigo : Color.secondary.opacity(0.35), in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
                 .foregroundStyle(.white)
             }
             .buttonStyle(.plain)
+            .disabled(!canRunAI)
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -334,6 +359,7 @@ struct ECGQuickCheckSheet: View {
 
     private func startCheck() {
         cleanup()
+        hapticStartTrigger += 1
         if !engine.isECGStreamEnabled {
             temporarilyEnabledECG = true
             engine.isECGStreamEnabled = true
@@ -366,6 +392,7 @@ struct ECGQuickCheckSheet: View {
                 temporarilyEnabledECG = false
                 engine.isECGStreamEnabled = false
             }
+            hapticCompleteTrigger += 1
             phase = .completed(summary)
         }
     }

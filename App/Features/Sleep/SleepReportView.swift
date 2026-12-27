@@ -16,14 +16,41 @@ struct SleepReportView: View {
     @State private var selectedTags: Set<SleepContextTag> = []
     @State private var didLoad = false
     @State private var showDeleteConfirmation = false
+    @State private var saveErrorMessage: String?
     @State private var isDeleting = false
     @State private var cachedTitle: String = "Schlafbericht"
     @State private var selectedSleepDate: Date?
+    @State private var selectedCurveMetric: OvernightCurveMetric = .heartRate
+    @State private var animatedScore: Int = 0
+    @State private var checkInHapticTrigger: Int = 0
+    @State private var tagHapticTrigger: Int = 0
     @State private var isReanalyzing = false
+
+    private static let svesAmber = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.98, green: 0.78, blue: 0.20, alpha: 1.0)
+            : UIColor(red: 0.72, green: 0.45, blue: 0.0, alpha: 1.0)
+    })
+
+    private enum OvernightCurveMetric: String, CaseIterable, Identifiable {
+        case heartRate = "HF"
+        case hrv = "HRV"
+        case respiration = "Atmung"
+        case movement = "Bewegung"
+        var id: String { rawValue }
+    }
 
     private struct HypnoPoint: Identifiable {
         let id: Int
         let date: Date
+        let level: Int
+        let stage: SleepStage
+    }
+
+    private struct HypnoSegment: Identifiable {
+        let id: Int
+        let startDate: Date
+        let endDate: Date
         let level: Int
         let stage: SleepStage
     }
@@ -50,18 +77,24 @@ struct SleepReportView: View {
                         if let result = decodedResult {
                             let insights = buildInsights(for: result)
                             let hammock = SleepHammockAnalyzer.analyze(result: result, epochs: decodedEpochs)
+
+                            // Schicht 1: Überblick (Score & Kernkennzahlen)
                             scoreCard(result: result, insights: insights)
                             overviewStatsCard(result: result, insights: insights)
+
+                            // Schicht 2: Struktur & Verlauf (Phasen, Hypnogramm, Kurven)
+                            stagesCard(result: result, insights: insights)
+                            hypnogramCard(result: result)
+                            overnightCurvesCard
+
+                            // Schicht 3: Bewertung & Details
+                            nightInsightsCard(insights: insights)
                             if let hammock {
                                 hammockRecoveryCard(hammock)
                             }
-                            nightInsightsCard(insights: insights)
-                            morningCheckInCard
-                            stagesCard(result: result, insights: insights)
                             sleepPositionsCard
-                            hypnogramCard(result: result)
-                            overnightCurvesCard
                             rhythmSummaryCard(result: result)
+                            morningCheckInCard
                         } else if didLoad {
                             ContentUnavailableView(
                                 "Keine Auswertung",
@@ -124,20 +157,33 @@ struct SleepReportView: View {
                 let sid: UUID? = record.id
                 let deletedSleepID = record.id
                 var linkedIDs: [UUID] = []
-                isDeleting = true
                 let evDesc = FetchDescriptor<RhythmEventRecord>(predicate: #Predicate { $0.sessionID == sid })
                 if let linked = try? modelContext.fetch(evDesc) {
                     linkedIDs = linked.map(\.id)
                     for ev in linked { modelContext.delete(ev) }
                 }
                 modelContext.delete(record)
-                try? modelContext.save()
-                AppEngine.shared.refreshMeasuredRestingHR()
-                AppSyncManager.shared.recordDeletedSleep(deletedSleepID, linkedEventIDs: linkedIDs, context: modelContext)
-                dismiss()
+                do {
+                    try modelContext.save()
+                    isDeleting = true
+                    AppEngine.shared.refreshMeasuredRestingHR()
+                    AppSyncManager.shared.recordDeletedSleep(deletedSleepID, linkedEventIDs: linkedIDs, context: modelContext)
+                    dismiss()
+                } catch {
+                    modelContext.rollback()
+                    saveErrorMessage = "Die Nacht konnte nicht gelöscht werden: \(error.localizedDescription)"
+                }
             }
         } message: {
             Text("Dieser Schlafbericht wird dauerhaft gelöscht.")
+        }
+        .alert("Speicherfehler", isPresented: Binding(
+            get: { saveErrorMessage != nil },
+            set: { if !$0 { saveErrorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { saveErrorMessage = nil }
+        } message: {
+            Text(saveErrorMessage ?? "")
         }
         .onAppear {
             guard !isDeleting, !record.isDeleted, record.modelContext != nil else { return }
@@ -148,6 +194,13 @@ struct SleepReportView: View {
                 subjectiveRecovery = record.subjectiveRecovery
                 selectedTags = record.contextTags
                 didLoad = true
+            }
+            if let score = decodedResult?.score {
+                let clamped = max(0, min(100, score))
+                animatedScore = 0
+                withAnimation(.spring(duration: 0.8, bounce: 0.15)) {
+                    animatedScore = clamped
+                }
             }
         }
     }
@@ -178,6 +231,7 @@ struct SleepReportView: View {
 
     private func scoreCard(result: SleepAnalysisResult, insights: SleepNightInsights) -> some View {
         let score = max(0, min(100, result.score))
+        let displayScore = animatedScore
         let color = UIStyle.scoreColor(for: score)
 
         return VStack(spacing: 16) {
@@ -186,19 +240,25 @@ struct SleepReportView: View {
                     Circle()
                         .stroke(color.opacity(0.2), lineWidth: 14)
                     Circle()
-                        .trim(from: 0, to: CGFloat(score) / 100.0)
+                        .trim(from: 0, to: CGFloat(displayScore) / 100.0)
                         .stroke(color, style: StrokeStyle(lineWidth: 14, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                     VStack(spacing: 2) {
-                        Text("\(score)")
+                        Text("\(displayScore)")
                             .font(.system(size: 36, weight: .bold, design: .rounded))
                             .monospacedDigit()
+                            .contentTransition(.numericText())
                         Text("Schlaf-Score")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
                 }
                 .frame(width: 116, height: 116)
+                .onChange(of: score) { _, newVal in
+                    withAnimation(.spring(duration: 0.8, bounce: 0.15)) {
+                        animatedScore = newVal
+                    }
+                }
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text(AppFormatters.duration(minutes: Double(insights.displayTotalSleepMinutes)))
@@ -398,21 +458,11 @@ struct SleepReportView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
+        .appCard()
     }
 
     private func statTile(title: String, value: String, icon: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(title, systemImage: icon)
-                .font(.caption)
-                .foregroundStyle(color)
-            Text(value)
-                .font(.headline.monospacedDigit())
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+        AppMetricTile(title: title, value: value, icon: icon, color: color)
     }
 
     // MARK: - Morning Validation Check-In
@@ -424,7 +474,7 @@ struct SleepReportView: View {
                     .font(.headline)
                 Spacer()
                 if let rating = subjectiveRecovery {
-                    Text("\(rating) / 5")
+                    Text("\(rating) / 5 · \(recoveryLabel(for: rating))")
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.indigo)
                 }
@@ -434,33 +484,37 @@ struct SleepReportView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 ForEach(1...5, id: \.self) { value in
                     let isSelected = subjectiveRecovery == value
                     Button {
                         subjectiveRecovery = (isSelected ? nil : value)
                         record.subjectiveRecovery = subjectiveRecovery
+                        checkInHapticTrigger += 1
                         try? modelContext.save()
                         AppSyncManager.shared.syncIfConfigured(context: modelContext, silent: true)
                     } label: {
-                        VStack(spacing: 3) {
-                            Text("\(value)")
-                                .font(.headline.monospacedDigit())
-                            Text(recoveryLabel(for: value))
-                                .font(.caption2)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(
-                            isSelected ? Color.indigo : AppTheme.tileBackground,
-                            in: RoundedRectangle(cornerRadius: 10)
-                        )
-                        .foregroundStyle(isSelected ? .white : .primary)
+                        Text("\(value)")
+                            .font(.headline.monospacedDigit())
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(
+                                isSelected ? Color.indigo : AppTheme.tileBackground,
+                                in: RoundedRectangle(cornerRadius: AppTheme.tileRadius)
+                            )
+                            .foregroundStyle(isSelected ? .white : .primary)
                     }
                     .buttonStyle(.plain)
                 }
             }
+            .sensoryFeedback(.selection, trigger: checkInHapticTrigger)
+
+            Text(
+                subjectiveRecovery.map { "Ausgewählt: \($0) – \(recoveryLabel(for: $0))" }
+                    ?? "1 Erschöpft · 3 Okay · 5 Top"
+            )
+            .font(.caption)
+            .foregroundStyle(subjectiveRecovery != nil ? .indigo : .secondary)
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 12)], spacing: 12) {
                 ForEach(SleepContextTag.allCases) { tag in
@@ -472,6 +526,7 @@ struct SleepReportView: View {
                             selectedTags.insert(tag)
                         }
                         record.contextTags = selectedTags
+                        tagHapticTrigger += 1
                         try? modelContext.save()
                         AppSyncManager.shared.syncIfConfigured(context: modelContext, silent: true)
                     } label: {
@@ -494,6 +549,7 @@ struct SleepReportView: View {
                     .buttonStyle(.plain)
                 }
             }
+            .sensoryFeedback(.selection, trigger: tagHapticTrigger)
         }
         .appCard()
     }
@@ -573,7 +629,7 @@ struct SleepReportView: View {
         let posEpochs = decodedEpochs.filter { $0.sleepPosition != nil }
         if !posEpochs.isEmpty {
             let totalSec = max(1.0, posEpochs.reduce(0.0) { $0 + max(0.0, $1.duration) })
-            let rows: [(pos: SleepPosition, minutes: Double, pct: Double, avgHR: Double?)] = SleepPosition.allCases.compactMap { pos in
+            let rawRows: [(pos: SleepPosition, minutes: Double, pct: Double, avgHR: Double?)] = SleepPosition.allCases.compactMap { pos in
                 let matching = posEpochs.filter { $0.sleepPosition == pos }
                 guard !matching.isEmpty else { return nil }
                 let sec = matching.reduce(0.0) { $0 + max(0.0, $1.duration) }
@@ -581,6 +637,26 @@ struct SleepReportView: View {
                 let avgHR = hrs.isEmpty ? nil : (hrs.reduce(0.0, +) / Double(hrs.count))
                 return (pos: pos, minutes: sec / 60.0, pct: (sec / totalSec) * 100.0, avgHR: avgHR)
             }.sorted { $0.minutes > $1.minutes }
+
+            // Largest-remainder rounding so displayed integer percentages always sum to exactly 100 %
+            let roundedPcts: [Int] = {
+                let floors = rawRows.map { Int($0.pct.rounded(.down)) }
+                var remainder = max(0, 100 - floors.reduce(0, +))
+                var result = floors
+                let indicesByFrac = rawRows.indices.sorted {
+                    (rawRows[$0].pct - rawRows[$0].pct.rounded(.down)) > (rawRows[$1].pct - rawRows[$1].pct.rounded(.down))
+                }
+                for idx in indicesByFrac {
+                    guard remainder > 0 else { break }
+                    result[idx] += 1
+                    remainder -= 1
+                }
+                return result
+            }()
+
+            let rows: [(pos: SleepPosition, minutes: Double, pct: Double, roundedPct: Int, avgHR: Double?)] = rawRows.enumerated().map { idx, row in
+                (pos: row.pos, minutes: row.minutes, pct: row.pct, roundedPct: roundedPcts[idx], avgHR: row.avgHR)
+            }
 
             VStack(alignment: .leading, spacing: 12) {
                 AppSectionHeader(
@@ -610,7 +686,7 @@ struct SleepReportView: View {
                                 .fill(positionColor(row.pos))
                                 .frame(width: 9, height: 9)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text("\(row.pos.displayName) · \(Int(row.pct.rounded())) %")
+                                Text("\(row.pos.displayName) · \(row.roundedPct) %")
                                     .font(.caption.weight(.semibold))
                                 let hrPart = row.avgHR.map { " · Ø \(Int($0.rounded())) bpm" } ?? ""
                                 Text("\(AppFormatters.duration(minutes: row.minutes))\(hrPart)")
@@ -655,6 +731,27 @@ struct SleepReportView: View {
                 stage: stage
             )
         }
+        let segments: [HypnoSegment] = {
+            guard !points.isEmpty else { return [] }
+            var out: [HypnoSegment] = []
+            var segStart = points[0].date
+            var segStage = points[0].stage
+            var segLevel = points[0].level
+            var segID = 0
+            for idx in 1..<points.count {
+                let pt = points[idx]
+                if pt.stage != segStage {
+                    out.append(HypnoSegment(id: segID, startDate: segStart, endDate: pt.date, level: segLevel, stage: segStage))
+                    segID += 1
+                    segStart = pt.date
+                    segStage = pt.stage
+                    segLevel = pt.level
+                }
+            }
+            let lastEnd = Date(timeIntervalSince1970: decodedEpochs[count - 1].start + max(30, decodedEpochs[count - 1].duration))
+            out.append(HypnoSegment(id: segID, startDate: segStart, endDate: lastEnd, level: segLevel, stage: segStage))
+            return out
+        }()
         let selectedPt: HypnoPoint? = selectedSleepDate.flatMap { target in
             points.min(by: { abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target)) })
         }
@@ -674,12 +771,21 @@ struct SleepReportView: View {
                     .font(.headline)
                 Spacer()
                 if let pt = selectedPt {
-                    Text("\(AppFormatters.time(pt.date)) Uhr · \(pt.stage.displayName)")
+                    Button {
+                        selectedSleepDate = nil
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("\(AppFormatters.time(pt.date)) Uhr · \(pt.stage.displayName)")
+                            Image(systemName: "xmark.circle.fill")
+                        }
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(pt.stage.color.opacity(0.18), in: Capsule())
                         .foregroundStyle(pt.stage.color)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Auswahl zurücksetzen")
                 } else {
                     Text("Tippen & ziehen für Details")
                         .font(.caption2)
@@ -699,8 +805,17 @@ struct SleepReportView: View {
                             y: .value("Phase", pt.level)
                         )
                         .interpolationMethod(.stepEnd)
-                        .foregroundStyle(.indigo)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
+                        .foregroundStyle(Color.secondary.opacity(0.28))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
+                    }
+                    ForEach(segments) { seg in
+                        RuleMark(
+                            xStart: .value("Start", seg.startDate),
+                            xEnd: .value("Ende", seg.endDate),
+                            y: .value("Phase", seg.level)
+                        )
+                        .foregroundStyle(seg.stage.color)
+                        .lineStyle(StrokeStyle(lineWidth: 5, lineCap: .round))
                     }
                     if let alarmDate = alarmTriggerInRange {
                         RuleMark(x: .value("Wecker", alarmDate))
@@ -790,46 +905,68 @@ struct SleepReportView: View {
     // MARK: - Overnight Curves
 
     private var overnightCurvesCard: some View {
-        let hrPoints: [EpochMetricPoint] = decodedEpochs.enumerated().compactMap { idx, ep in
-            guard let v = ep.meanHR, v.isFinite else { return nil }
-            return EpochMetricPoint(id: idx, date: Date(timeIntervalSince1970: ep.start), value: v)
-        }
-        let rmssdPoints: [EpochMetricPoint] = decodedEpochs.enumerated().compactMap { idx, ep in
-            guard let v = ep.rmssd, v.isFinite, v > 0, v <= 180.0 else { return nil }
-            return EpochMetricPoint(id: idx, date: Date(timeIntervalSince1970: ep.start), value: v)
-        }
-        let respPoints: [EpochMetricPoint] = decodedEpochs.enumerated().compactMap { idx, ep in
-            guard let v = ep.respirationRate, v.isFinite else { return nil }
-            return EpochMetricPoint(id: idx, date: Date(timeIntervalSince1970: ep.start), value: v)
-        }
         let movementPoints: [EpochMetricPoint] = decodedEpochs.enumerated().compactMap { idx, ep in
             guard let v = ep.activity, v.isFinite, v >= 0 else { return nil }
             return EpochMetricPoint(id: idx, date: Date(timeIntervalSince1970: ep.start), value: v)
         }
-        let movementAvg: Double? = movementPoints.isEmpty ? nil : (movementPoints.reduce(0.0) { $0 + $1.value } / Double(movementPoints.count))
-        let movementMax: Double? = movementPoints.map(\.value).max()
-        let movementSpikes: Int = movementPoints.filter { $0.value > 25.0 }.count
+        let activeConfig: (title: String, unit: String, color: Color, points: [EpochMetricPoint]) = {
+            switch selectedCurveMetric {
+            case .heartRate:
+                let pts: [EpochMetricPoint] = decodedEpochs.enumerated().compactMap { idx, ep in
+                    guard let v = ep.meanHR, v.isFinite else { return nil }
+                    return EpochMetricPoint(id: idx, date: Date(timeIntervalSince1970: ep.start), value: v)
+                }
+                return ("Herzfrequenz (bpm)", "bpm", .red, pts)
+            case .hrv:
+                let pts: [EpochMetricPoint] = decodedEpochs.enumerated().compactMap { idx, ep in
+                    guard let v = ep.rmssd, v.isFinite, v > 0, v <= 180.0 else { return nil }
+                    return EpochMetricPoint(id: idx, date: Date(timeIntervalSince1970: ep.start), value: v)
+                }
+                return ("HRV / RMSSD (ms)", "ms", .green, pts)
+            case .respiration:
+                let pts: [EpochMetricPoint] = decodedEpochs.enumerated().compactMap { idx, ep in
+                    guard let v = ep.respirationRate, v.isFinite else { return nil }
+                    return EpochMetricPoint(id: idx, date: Date(timeIntervalSince1970: ep.start), value: v)
+                }
+                return ("Atemfrequenz (/min)", "/min", .teal, pts)
+            case .movement:
+                return ("Bewegung / Unruhe (mg)", "mg", .orange, movementPoints)
+            }
+        }()
 
-        return VStack(alignment: .leading, spacing: 18) {
+        return VStack(alignment: .leading, spacing: 12) {
             Text("Verlauf über die Nacht")
                 .font(.headline)
 
-            metricChart(title: "Herzfrequenz (bpm)", unit: "bpm", color: .red, points: hrPoints)
-            metricChart(title: "HRV / RMSSD (ms)", unit: "ms", color: .green, points: rmssdPoints)
-            metricChart(title: "Atemfrequenz (/min)", unit: "/min", color: .teal, points: respPoints)
-            VStack(alignment: .leading, spacing: 4) {
-                metricChart(title: "Bewegung / Unruhe (mg)", unit: "mg", color: .orange, points: movementPoints)
-                if movementPoints.count >= 2, let avg = movementAvg, let maxV = movementMax {
-                    Text(String(format: "Ø %.1f mg · Max %.0f mg · %d Bewegungs-Spitzen (> 25 mg)", avg, maxV, movementSpikes).replacingOccurrences(of: ".", with: ","))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+            Picker("Messwert", selection: $selectedCurveMetric) {
+                ForEach(OvernightCurveMetric.allCases) { metric in
+                    Text(metric.rawValue).tag(metric)
                 }
+            }
+            .pickerStyle(.segmented)
+
+            metricChart(
+                title: activeConfig.title,
+                unit: activeConfig.unit,
+                color: activeConfig.color,
+                points: activeConfig.points,
+                height: 220
+            )
+
+            if selectedCurveMetric == .movement,
+               movementPoints.count >= 2,
+               let maxV = movementPoints.map(\.value).max() {
+                let avg = movementPoints.reduce(0.0) { $0 + $1.value } / Double(movementPoints.count)
+                let spikes = movementPoints.filter { $0.value > 25.0 }.count
+                Text(String(format: "Ø %.1f mg · Max %.0f mg · %d Bewegungs-Spitzen (> 25 mg)", avg, maxV, spikes).replacingOccurrences(of: ".", with: ","))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
         }
         .appCard()
     }
 
-    private func metricChart(title: String, unit: String, color: Color, points: [EpochMetricPoint]) -> some View {
+    private func metricChart(title: String, unit: String, color: Color, points: [EpochMetricPoint], height: CGFloat = 220) -> some View {
         let vals = points.map(\.value).filter(\.isFinite)
         let rawMin = vals.min() ?? 0
         let rawMax = vals.max() ?? 100
@@ -858,12 +995,21 @@ struct SleepReportView: View {
                     let valStr = unit == "/min"
                         ? String(format: "%.1f", pt.value).replacingOccurrences(of: ".", with: ",")
                         : "\(Int(pt.value.rounded()))"
-                    Text("\(AppFormatters.time(pt.date)) Uhr · \(valStr) \(unit)")
+                    Button {
+                        selectedSleepDate = nil
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("\(AppFormatters.time(pt.date)) Uhr · \(valStr) \(unit)")
+                            Image(systemName: "xmark.circle.fill")
+                        }
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
                         .background(color.opacity(0.16), in: Capsule())
                         .foregroundStyle(color)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Auswahl zurücksetzen")
                 }
             }
 
@@ -871,8 +1017,8 @@ struct SleepReportView: View {
                 Text("Keine Verlaufsdaten verfügbar.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 70)
-                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
+                    .frame(maxWidth: .infinity, minHeight: 120)
+                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius))
             } else {
                 Chart {
                     ForEach(points) { pt in
@@ -881,7 +1027,7 @@ struct SleepReportView: View {
                             y: .value(unit, pt.value)
                         )
                         .foregroundStyle(color)
-                        .lineStyle(StrokeStyle(lineWidth: 1.8))
+                        .lineStyle(StrokeStyle(lineWidth: 2))
                     }
                     if let alarmDate = alarmTriggerInRange {
                         RuleMark(x: .value("Wecker", alarmDate))
@@ -894,7 +1040,7 @@ struct SleepReportView: View {
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                         PointMark(x: .value("Auswahl", sel.date), y: .value(unit, sel.value))
                             .foregroundStyle(color)
-                            .symbolSize(50)
+                            .symbolSize(55)
                     }
                 }
                 .chartYScale(domain: minDomain...maxDomain)
@@ -923,7 +1069,7 @@ struct SleepReportView: View {
                         }
                     }
                 }
-                .frame(height: 135)
+                .frame(height: height)
                 .clipped()
             }
         }
@@ -938,7 +1084,7 @@ struct SleepReportView: View {
 
             HStack(spacing: 12) {
                 rhythmCountPill(title: "VES", count: result.vesCount, color: .orange)
-                rhythmCountPill(title: "SVES", count: result.svesCount, color: .yellow)
+                rhythmCountPill(title: "SVES", count: result.svesCount, color: Self.svesAmber)
                 if record.afibSuspectedMinutes > 0 {
                     rhythmCountPill(
                         title: "AF-Verdacht",

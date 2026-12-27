@@ -77,7 +77,7 @@ final class AppThemeManager {
 
     var accentTint: Color {
         switch theme {
-        case .classic: return .red
+        case .classic: return .indigo
         case .clinicalOLED: return .cyan
         case .nordicCalm: return Color(red: 0.28, green: 0.58, blue: 0.48)
         }
@@ -195,6 +195,16 @@ final class AppRouter {
 }
 
 @MainActor
+enum AppSpacing {
+    static let xs: CGFloat = 4
+    static let sm: CGFloat = 8
+    static let md: CGFloat = 12
+    static let lg: CGFloat = 16
+    static let xl: CGFloat = 20
+    static let xxl: CGFloat = 24
+}
+
+@MainActor
 enum AppTheme {
     static var cardRadius: CGFloat { AppThemeManager.shared.cardRadius }
     static var tileRadius: CGFloat { AppThemeManager.shared.tileRadius }
@@ -262,11 +272,13 @@ enum AppTheme {
 // MARK: - Unified Card Modifiers
 
 struct AppCardModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
     private let themeManager = AppThemeManager.shared
     var accent: Color? = nil
-    var padding: CGFloat = 16
+    var padding: CGFloat = AppSpacing.lg
 
     func body(content: Content) -> some View {
+        let isDark = colorScheme == .dark || themeManager.theme == .clinicalOLED
         content
             .padding(padding)
             .background(
@@ -275,18 +287,24 @@ struct AppCardModifier: ViewModifier {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: themeManager.cardRadius, style: .continuous)
-                    .stroke(themeManager.cardStroke(accent: accent), lineWidth: themeManager.cardStrokeWidth)
+                    .stroke(
+                        isDark ? themeManager.cardStroke(accent: accent) : (accent.map { $0.opacity(0.22) } ?? Color.primary.opacity(0.05)),
+                        lineWidth: isDark ? themeManager.cardStrokeWidth : 0.6
+                    )
             )
+            .shadow(color: isDark ? .clear : Color.black.opacity(0.04), radius: 8, y: 2)
     }
 }
 
 struct AppHeroCardModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
     private let themeManager = AppThemeManager.shared
     let gradient: LinearGradient
     let accent: Color
-    var padding: CGFloat = 18
+    var padding: CGFloat = AppSpacing.xl
 
     func body(content: Content) -> some View {
+        let isDark = colorScheme == .dark || themeManager.theme == .clinicalOLED
         content
             .padding(padding)
             .background {
@@ -299,17 +317,21 @@ struct AppHeroCardModifier: ViewModifier {
             }
             .overlay(
                 RoundedRectangle(cornerRadius: themeManager.cardRadius, style: .continuous)
-                    .stroke(themeManager.cardStroke(accent: accent), lineWidth: themeManager.cardStrokeWidth)
+                    .stroke(
+                        isDark ? themeManager.cardStroke(accent: accent) : accent.opacity(0.22),
+                        lineWidth: isDark ? themeManager.cardStrokeWidth : 0.7
+                    )
             )
+            .shadow(color: isDark ? .clear : Color.black.opacity(0.05), radius: 10, y: 3)
     }
 }
 
 extension View {
-    func appCard(accent: Color? = nil, padding: CGFloat = 16) -> some View {
+    func appCard(accent: Color? = nil, padding: CGFloat = AppSpacing.lg) -> some View {
         modifier(AppCardModifier(accent: accent, padding: padding))
     }
 
-    func appHeroCard(gradient: LinearGradient, accent: Color, padding: CGFloat = 18) -> some View {
+    func appHeroCard(gradient: LinearGradient, accent: Color, padding: CGFloat = AppSpacing.xl) -> some View {
         modifier(AppHeroCardModifier(gradient: gradient, accent: accent, padding: padding))
     }
 
@@ -367,9 +389,9 @@ struct AppMetricTile: View {
 
             Text(value)
                 .font(.title3.weight(.bold).monospacedDigit())
-                .fontDesign(themeManager.theme == .clinicalOLED ? .monospaced : .rounded)
+                .fontDesign(.rounded)
                 .lineLimit(1)
-                .minimumScaleFactor(0.75)
+                .minimumScaleFactor(0.85)
 
             if let sub = subtitle, !sub.isEmpty {
                 Text(sub)
@@ -379,7 +401,7 @@ struct AppMetricTile: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(13)
+        .padding(AppSpacing.md)
         .background(
             themeManager.tileBackground,
             in: RoundedRectangle(cornerRadius: themeManager.tileRadius, style: .continuous)
@@ -405,8 +427,8 @@ struct AppBadgePill: View {
         }
         .font(.caption2.weight(.semibold))
         .foregroundStyle(color)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
+        .padding(.horizontal, AppSpacing.sm)
+        .padding(.vertical, AppSpacing.xs)
         .background(color.opacity(0.14), in: Capsule())
     }
 }
@@ -426,31 +448,45 @@ struct AppToolbarUtilities: ToolbarContent {
                     engine.connect()
                 }
             } label: {
-                HStack(spacing: 6) {
+                let isBusyConnecting = engine.connection == .scanning || engine.connection == .connecting || engine.connection == .reconnecting
+                HStack(spacing: AppSpacing.xs + 2) {
                     Circle()
                         .fill(engine.connection.color)
                         .frame(width: 8, height: 8)
+                        .symbolEffect(.pulse, isActive: isBusyConnecting)
 
                     if let hr = engine.heartRate, engine.connection == .connected {
                         Text("\(hr) bpm")
-                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .font(.footnote.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.primary)
+                            .contentTransition(.numericText())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     } else {
                         Text(engine.connection == .connected ? "H10" : "Verbinden")
-                            .font(.caption.weight(.semibold))
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(engine.connection == .connected ? .primary : .secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
 
                     if let pct = engine.preciseBatteryPercent ?? engine.batteryLevel.map(Double.init),
                        engine.connection == .connected {
-                        Text("· \(Int(pct.rounded()))%")
-                            .font(.caption2.weight(.medium).monospacedDigit())
-                            .foregroundStyle(pct < 25 ? .red : .secondary)
+                        HStack(spacing: 2) {
+                            Image(systemName: UIStyle.batteryIconName(for: Int(pct.rounded())))
+                                .font(.caption2)
+                            Text("\(Int(pct.rounded()))%")
+                                .font(.footnote.weight(.medium).monospacedDigit())
+                        }
+                        .foregroundStyle(pct < 25 ? .red : .secondary)
+                        .lineLimit(1)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
+                .padding(.horizontal, AppSpacing.md)
+                .padding(.vertical, 6)
+                .frame(minHeight: 36)
                 .background(themeManager.tileBackground, in: Capsule())
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Polar H10 Status")
@@ -462,6 +498,7 @@ struct AppToolbarUtilities: ToolbarContent {
             } label: {
                 Image(systemName: "gearshape.fill")
                     .font(.body.weight(.medium))
+                    .frame(minWidth: 36, minHeight: 36)
             }
             .accessibilityLabel("Einstellungen")
         }

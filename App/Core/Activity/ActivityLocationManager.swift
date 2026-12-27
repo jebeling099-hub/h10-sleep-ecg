@@ -42,6 +42,9 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
 
     // Barometer relative altitude fusion
     private var barometerBaseGPSAlt: Double?
+    private var barometerBaseSum: Double = 0.0
+    private var barometerBaseCount: Int = 0
+    private let maxBarometerBaseFixes: Int = 6
     private var latestBarometerRelAlt: Double?
 
     // Auto-pause state
@@ -101,6 +104,8 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
         lastAltRef = nil
         currentGradePct = 0.0
         barometerBaseGPSAlt = nil
+        barometerBaseSum = 0.0
+        barometerBaseCount = 0
         latestBarometerRelAlt = nil
         slowSince = nil
         isAutoPaused = false
@@ -192,8 +197,10 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
         let hasValidGPSAlt = loc.verticalAccuracy >= 0 && loc.verticalAccuracy <= 25.0
         let fusedAlt: Double
         if let baroRel = latestBarometerRelAlt {
-            if barometerBaseGPSAlt == nil && hasValidGPSAlt {
-                barometerBaseGPSAlt = loc.altitude - baroRel
+            if hasValidGPSAlt && barometerBaseCount < maxBarometerBaseFixes {
+                barometerBaseSum += (loc.altitude - baroRel)
+                barometerBaseCount += 1
+                barometerBaseGPSAlt = barometerBaseSum / Double(barometerBaseCount)
             }
             if let base = barometerBaseGPSAlt {
                 fusedAlt = base + baroRel
@@ -266,12 +273,15 @@ final class ActivityLocationManager: NSObject, CLLocationManagerDelegate {
                 lastAltRef = fusedAlt
             }
 
-            // Smoothed grade (%) using fused barometer/GPS altitudes on BOTH endpoints
+            // Smoothed grade (%) using fused barometer/GPS altitudes and summed segment distances
             if let oldest = recentSamples.first, recentSamples.count >= 3 {
-                let dist = loc.distance(from: oldest.location)
-                if dist >= 15.0 {
+                var segmentDist = 0.0
+                for i in 1..<recentSamples.count {
+                    segmentDist += recentSamples[i].location.distance(from: recentSamples[i - 1].location)
+                }
+                if segmentDist >= 15.0 {
                     let dH = fusedAlt - oldest.fusedAlt
-                    let rawGrade = (dH / dist) * 100.0
+                    let rawGrade = (dH / segmentDist) * 100.0
                     currentGradePct = min(30.0, max(-30.0, rawGrade))
                 }
             }

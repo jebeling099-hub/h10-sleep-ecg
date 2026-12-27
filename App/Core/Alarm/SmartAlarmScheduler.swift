@@ -12,6 +12,7 @@ final class SmartAlarmScheduler {
     private static let backupOffsetsSeconds: [TimeInterval] = [0, 60, 120]
 
     private var scheduleTask: Task<Void, Never>?
+    private var scheduleGeneration: UInt64 = 0
 
     func requestAuthorizationIfNeeded() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -19,16 +20,20 @@ final class SmartAlarmScheduler {
 
     func scheduleBackupAlarms(for targetDate: Date) {
         cancelBackupAlarms()
+        scheduleGeneration &+= 1
+        let generation = scheduleGeneration
 
         scheduleTask = Task { @MainActor in
             let center = UNUserNotificationCenter.current()
             let settings = await center.notificationSettings()
+            guard !Task.isCancelled, self.scheduleGeneration == generation else { return }
             if settings.authorizationStatus == .notDetermined {
                 _ = try? await center.requestAuthorization(options: [.alert, .sound])
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.scheduleGeneration == generation else { return }
 
             let updatedSettings = await center.notificationSettings()
+            guard !Task.isCancelled, self.scheduleGeneration == generation else { return }
             guard updatedSettings.authorizationStatus == .authorized
                     || updatedSettings.authorizationStatus == .provisional
                     || updatedSettings.authorizationStatus == .ephemeral else {
@@ -37,7 +42,7 @@ final class SmartAlarmScheduler {
 
             let now = Date()
             for (idx, offset) in Self.backupOffsetsSeconds.enumerated() {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.scheduleGeneration == generation else { return }
                 let fireDate = targetDate.addingTimeInterval(offset)
                 let interval = fireDate.timeIntervalSince(now)
                 guard interval > 2.0 else { continue }
@@ -56,6 +61,7 @@ final class SmartAlarmScheduler {
                     content: content,
                     trigger: trigger
                 )
+                guard !Task.isCancelled, self.scheduleGeneration == generation else { return }
                 try? await center.add(request)
             }
         }
@@ -79,6 +85,7 @@ final class SmartAlarmScheduler {
     }
 
     func cancelBackupAlarms() {
+        scheduleGeneration &+= 1
         scheduleTask?.cancel()
         scheduleTask = nil
         var ids = Self.backupOffsetsSeconds.indices.map { "\(Self.idPrefix)\($0)" }

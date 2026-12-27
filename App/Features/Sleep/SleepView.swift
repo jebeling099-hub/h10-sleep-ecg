@@ -5,6 +5,7 @@ import H10Analysis
 
 struct SleepView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
     @Query(sort: \SleepSessionRecord.startDate, order: .reverse) private var sessions: [SleepSessionRecord]
 
     @Bindable private var engine = AppEngine.shared
@@ -14,6 +15,10 @@ struct SleepView: View {
     @State private var showSmartLightSheet = false
     @State private var pendingFinishFromNightstand = false
     @State private var currentOutputVolume: Float = AVAudioSession.sharedInstance().outputVolume
+    @State private var volumeObservation: NSKeyValueObservation?
+    @State private var isAlarmOptionsExpanded = false
+    @State private var saveErrorMessage: String?
+    @State private var sleepToggleHapticTrigger = 0
 
     private static let alarmTimeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -91,8 +96,34 @@ struct SleepView: View {
         .sheet(isPresented: $showSmartLightSheet) {
             SmartLightSetupSheet()
         }
+        .alert("Speicherfehler", isPresented: Binding(
+            get: { saveErrorMessage != nil },
+            set: { if !$0 { saveErrorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { saveErrorMessage = nil }
+        } message: {
+            Text(saveErrorMessage ?? "")
+        }
         .onAppear {
-            currentOutputVolume = AVAudioSession.sharedInstance().outputVolume
+            let audioSession = AVAudioSession.sharedInstance()
+            currentOutputVolume = audioSession.outputVolume
+            if volumeObservation == nil {
+                volumeObservation = audioSession.observe(\.outputVolume, options: [.new]) { _, change in
+                    guard let newVolume = change.newValue else { return }
+                    Task { @MainActor in
+                        currentOutputVolume = newVolume
+                    }
+                }
+            }
+        }
+        .onDisappear {
+            volumeObservation?.invalidate()
+            volumeObservation = nil
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                currentOutputVolume = AVAudioSession.sharedInstance().outputVolume
+            }
         }
     }
 
@@ -118,16 +149,20 @@ struct SleepView: View {
             }
 
             if completedSessions.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "moon.stars")
-                        .font(.title2)
+                VStack(spacing: 10) {
+                    Image(systemName: "moon.stars.fill")
+                        .font(.largeTitle)
                         .foregroundStyle(.indigo)
-                    Text("Noch keine abgeschlossenen Nächte vorhanden.")
+                    Text("Bereit für deine erste Nacht")
+                        .font(.headline)
+                    Text("Noch keine abgeschlossenen Nächte vorhanden. Tipp: Befeuchte den Polar H10 vor dem Schlafengehen und lasse das iPhone am Ladekabel.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 22)
+                .padding(.vertical, 26)
+                .padding(.horizontal, 12)
                 .appCard()
             } else {
                 LazyVStack(spacing: 12) {
@@ -289,6 +324,7 @@ struct SleepView: View {
 
                 if !engine.isSmartAlarmRinging {
                     Button {
+                        sleepToggleHapticTrigger += 1
                         Task {
                             if let finishedID = await engine.stopNight() {
                                 openSession(withID: finishedID)
@@ -302,6 +338,7 @@ struct SleepView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
+                    .sensoryFeedback(.impact(weight: .medium), trigger: sleepToggleHapticTrigger)
                 }
             } else {
                 HStack {
@@ -333,9 +370,8 @@ struct SleepView: View {
 
                 smartAlarmSetupCard
 
-                hintsBox
-
                 Button {
+                    sleepToggleHapticTrigger += 1
                     engine.startNight()
                     if engine.activeSession != nil && engine.smartAlarmConfig.isEnabled && engine.smartAlarmConfig.autoOpenNightstand {
                         showNightstand = true
@@ -349,6 +385,9 @@ struct SleepView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.indigo)
                 .disabled(engine.activeActivity != nil)
+                .sensoryFeedback(.impact(weight: .medium), trigger: sleepToggleHapticTrigger)
+
+                hintsBox
             }
         }
         .appHeroCard(gradient: AppTheme.sleepGradient, accent: .indigo)
@@ -357,19 +396,26 @@ struct SleepView: View {
     // MARK: - Smart Alarm Setup Card
 
     private var smartAlarmSetupCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Toggle(isOn: $engine.smartAlarmConfig.isEnabled) {
                 Label("Sanfter Wecker (Smart Alarm)", systemImage: "sun.horizon.fill")
                     .font(.subheadline.weight(.semibold))
             }
             .tint(.orange)
+            .sensoryFeedback(.selection, trigger: engine.smartAlarmConfig.isEnabled)
 
             if engine.smartAlarmConfig.isEnabled {
-                Divider()
-
-                HStack {
-                    Text(engine.smartAlarmConfig.weekendScheduleEnabled ? "Mo – Fr (spätestens)" : "Späteste Weckzeit")
-                        .font(.subheadline)
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(engine.smartAlarmConfig.weekendScheduleEnabled ? "Mo – Fr · spätestens" : "Späteste Weckzeit")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        AppBadgePill(
+                            text: "Fenster \(engine.smartAlarmConfig.windowMinutes) Min.",
+                            icon: "alarm.fill",
+                            color: .orange
+                        )
+                    }
                     Spacer()
                     DatePicker(
                         "Weckzeit",
@@ -377,24 +423,7 @@ struct SleepView: View {
                         displayedComponents: .hourAndMinute
                     )
                     .labelsHidden()
-                }
-
-                Toggle("Abweichende Zeit am Wochenende (Sa/So)", isOn: $engine.smartAlarmConfig.weekendScheduleEnabled)
-                    .font(.caption)
-                    .tint(.orange)
-
-                if engine.smartAlarmConfig.weekendScheduleEnabled {
-                    HStack {
-                        Text("Sa – So (spätestens)")
-                            .font(.subheadline)
-                        Spacer()
-                        DatePicker(
-                            "Wochenend-Weckzeit",
-                            selection: weekendTargetDateBinding,
-                            displayedComponents: .hourAndMinute
-                        )
-                        .labelsHidden()
-                    }
+                    .scaleEffect(1.08, anchor: .trailing)
                 }
 
                 if currentOutputVolume < 0.30 {
@@ -402,194 +431,214 @@ struct SleepView: View {
                         Image(systemName: "speaker.slash.fill")
                             .foregroundStyle(.orange)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Medien-Lautstärke sehr niedrig (\(Int((currentOutputVolume * 100).rounded())) %)")
+                            Text("Medien-Lautstärke niedrig (\(Int((currentOutputVolume * 100).rounded())) %)")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.orange)
-                            Text("Stelle die Lautstärke am Gerät höher, damit du den sanften Fade-In-Klang morgens sicher hörst.")
+                            Text("Erhöhe die Geräte-Lautstärke für den sanften Fade-In-Klang.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button {
-                            currentOutputVolume = AVAudioSession.sharedInstance().outputVolume
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
                     }
                     .padding(8)
-                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: AppTheme.tileRadius))
                 }
 
-                HStack {
-                    Text("Weckfenster")
-                        .font(.subheadline)
-                    Spacer()
-                    Picker("Weckfenster", selection: $engine.smartAlarmConfig.windowMinutes) {
-                        Text("15 Min.").tag(15)
-                        Text("20 Min.").tag(20)
-                        Text("30 Min.").tag(30)
-                        Text("45 Min.").tag(45)
-                    }
-                    .pickerStyle(.menu)
-                }
+                DisclosureGroup("Wecker anpassen", isExpanded: $isAlarmOptionsExpanded) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Toggle("Abweichende Zeit am Wochenende (Sa/So)", isOn: $engine.smartAlarmConfig.weekendScheduleEnabled)
+                            .font(.caption)
+                            .tint(.orange)
 
-                HStack {
-                    Text("Weckklang")
-                        .font(.subheadline)
-                    Spacer()
-                    Picker("Klang", selection: $engine.smartAlarmConfig.sound) {
-                        ForEach(SmartAlarmSound.allCases) { sound in
-                            Label(sound.displayName, systemImage: sound.iconName).tag(sound)
-                        }
-                    }
-                    .pickerStyle(.menu)
-
-                    Button {
-                        engine.previewSmartAlarmSound(engine.smartAlarmConfig.sound)
-                    } label: {
-                        Image(systemName: "play.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(.orange)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Klang testen")
-                }
-
-                HStack {
-                    Text("Fade-In")
-                        .font(.subheadline)
-                    Spacer()
-                    Picker("Fade-In", selection: $engine.smartAlarmConfig.fadeInSeconds) {
-                        Text("60 s").tag(60)
-                        Text("120 s").tag(120)
-                        Text("180 s").tag(180)
-                        Text("300 s").tag(300)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 210)
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Max. Weck-Lautstärke")
-                            .font(.subheadline)
-                        Spacer()
-                        Text("\(Int((engine.smartAlarmConfig.maxAlarmVolume * 100).rounded())) %")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.orange)
-                    }
-                    Slider(value: $engine.smartAlarmConfig.maxAlarmVolume, in: 0.20...1.00, step: 0.05)
-                        .tint(.orange)
-                }
-
-                Toggle("Sonnenaufgang (Licht-Rampe vor/beim Ton)", isOn: $engine.smartAlarmConfig.sunriseEnabled)
-                    .font(.caption)
-                    .tint(.orange)
-
-                if engine.smartAlarmConfig.sunriseEnabled {
-                    HStack {
-                        Text("Licht-Sonnenaufgang")
-                            .font(.subheadline)
-                        Spacer()
-                        Picker("Licht-Dauer", selection: $engine.smartAlarmConfig.lightRampMinutes) {
-                            Text("1 Min.").tag(1)
-                            Text("3 Min.").tag(3)
-                            Text("5 Min.").tag(5)
-                            Text("10 Min.").tag(10)
-                            Text("15 Min.").tag(15)
-                        }
-                        .pickerStyle(.menu)
-                    }
-
-                    HStack {
-                        Text("Ton-Start bei Licht")
-                            .font(.subheadline)
-                        Spacer()
-                        Picker("Ton-Start", selection: $engine.smartAlarmConfig.soundDelayPercent) {
-                            Text("Sofort (0 %)").tag(0)
-                            Text("Ab 40 % Licht").tag(40)
-                            Text("Ab 60 % (Empf.)").tag(60)
-                            Text("Ab 80 % Licht").tag(80)
-                            Text("Erst bei 100 %").tag(100)
-                        }
-                        .pickerStyle(.menu)
-                    }
-                }
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Aufwach-Lampe")
-                            .font(.subheadline)
-                        let lampDesc: String = {
-                            if smartLight.config.provider == .philipsHue {
-                                if smartLight.hasHueAPIKey {
-                                    let name = smartLight.config.hueLightName.isEmpty ? "ID \(smartLight.config.hueLightID)" : smartLight.config.hueLightName
-                                    return "Hue/Innr: \(name)"
-                                }
-                                return "Philips Hue (noch nicht gekoppelt)"
-                            } else if smartLight.config.provider == .webhook {
-                                return "Webhook aktiv"
+                        if engine.smartAlarmConfig.weekendScheduleEnabled {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Sa – So (spätestens)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                DatePicker(
+                                    "Wochenend-Weckzeit",
+                                    selection: weekendTargetDateBinding,
+                                    displayedComponents: .hourAndMinute
+                                )
+                                .labelsHidden()
                             }
-                            return "Nur Bildschirm (Innr/Hue einrichten)"
-                        }()
-                        Text(lampDesc)
+                        }
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Weckfenster")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Picker("Weckfenster", selection: $engine.smartAlarmConfig.windowMinutes) {
+                                Text("15 Min.").tag(15)
+                                Text("20 Min.").tag(20)
+                                Text("30 Min.").tag(30)
+                                Text("45 Min.").tag(45)
+                            }
+                            .pickerStyle(.segmented)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Weckklang")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            HStack {
+                                Picker("Klang", selection: $engine.smartAlarmConfig.sound) {
+                                    ForEach(SmartAlarmSound.allCases) { sound in
+                                        Label(sound.displayName, systemImage: sound.iconName).tag(sound)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+                                Spacer()
+                                Button {
+                                    engine.previewSmartAlarmSound(engine.smartAlarmConfig.sound)
+                                } label: {
+                                    Image(systemName: "play.circle.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(.orange)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Klang testen")
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Fade-In")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Picker("Fade-In", selection: $engine.smartAlarmConfig.fadeInSeconds) {
+                                Text("60 s").tag(60)
+                                Text("120 s").tag(120)
+                                Text("180 s").tag(180)
+                                Text("300 s").tag(300)
+                            }
+                            .pickerStyle(.segmented)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Max. Weck-Lautstärke")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(Int((engine.smartAlarmConfig.maxAlarmVolume * 100).rounded())) %")
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(.orange)
+                            }
+                            Slider(value: $engine.smartAlarmConfig.maxAlarmVolume, in: 0.20...1.00, step: 0.05)
+                                .tint(.orange)
+                        }
+
+                        Divider()
+
+                        Toggle("Sonnenaufgang (Licht-Rampe)", isOn: $engine.smartAlarmConfig.sunriseEnabled)
+                            .font(.caption)
+                            .tint(.orange)
+
+                        if engine.smartAlarmConfig.sunriseEnabled {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Licht-Sonnenaufgang")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                Picker("Licht-Dauer", selection: $engine.smartAlarmConfig.lightRampMinutes) {
+                                    Text("1 Min.").tag(1)
+                                    Text("3 Min.").tag(3)
+                                    Text("5 Min.").tag(5)
+                                    Text("10 Min.").tag(10)
+                                    Text("15 Min.").tag(15)
+                                }
+                                .pickerStyle(.menu)
+                            }
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Ton-Start bei Licht")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                Picker("Ton-Start", selection: $engine.smartAlarmConfig.soundDelayPercent) {
+                                    Text("Sofort (0 %)").tag(0)
+                                    Text("Ab 40 % Licht").tag(40)
+                                    Text("Ab 60 % (Empf.)").tag(60)
+                                    Text("Ab 80 % Licht").tag(80)
+                                    Text("Erst bei 100 %").tag(100)
+                                }
+                                .pickerStyle(.menu)
+                            }
+                        }
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Aufwach-Lampe")
+                                    .font(.subheadline)
+                                let lampDesc: String = {
+                                    if smartLight.config.provider == .philipsHue {
+                                        if smartLight.hasHueAPIKey {
+                                            let name = smartLight.config.hueLightName.isEmpty ? "ID \(smartLight.config.hueLightID)" : smartLight.config.hueLightName
+                                            return "Hue/Innr: \(name)"
+                                        }
+                                        return "Philips Hue (noch nicht gekoppelt)"
+                                    } else if smartLight.config.provider == .webhook {
+                                        return "Webhook aktiv"
+                                    }
+                                    return "Nur Bildschirm (Innr/Hue einrichten)"
+                                }()
+                                Text(lampDesc)
+                                    .font(.caption2)
+                                    .foregroundStyle(smartLight.isEnabled ? .orange : .secondary)
+                            }
+                            Spacer()
+                            Button(smartLight.isEnabled ? "Ändern" : "Einrichten") {
+                                showSmartLightSheet = true
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .tint(.orange)
+                        }
+
+                        Toggle("Nachttisch-Modus beim Schlafstart öffnen", isOn: $engine.smartAlarmConfig.autoOpenNightstand)
+                            .font(.caption)
+                            .tint(.orange)
+
+                        Toggle("Smart-Snooze (Puls-Überwachung)", isOn: $engine.smartAlarmConfig.smartSnoozeEnabled)
+                            .font(.caption)
+                            .tint(.orange)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Schlummerdauer")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Picker("Schlummern", selection: $engine.smartAlarmConfig.snoozeMinutes) {
+                                Text("5 Min.").tag(5)
+                                Text("7 Min.").tag(7)
+                                Text("9 Min.").tag(9)
+                            }
+                            .pickerStyle(.segmented)
+                        }
+
+                        Button {
+                            currentOutputVolume = AVAudioSession.sharedInstance().outputVolume
+                            engine.startSmartAlarmDemo()
+                            showNightstand = true
+                        } label: {
+                            Label("Wecker & Sonnenaufgang testen (12 s)", systemImage: "sun.max.trianglebadge.exclamationmark")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.orange)
+
+                        Text("Weckt dich im gewählten Fenster bei Leichtschlaf oder Mikro-Arousal (+4 bpm) mit langsamem Fade-In. iOS-Backup-Wecker sichert die Zielzeit zusätzlich ab.")
                             .font(.caption2)
-                            .foregroundStyle(smartLight.isEnabled ? .orange : .secondary)
+                            .foregroundStyle(.secondary)
                     }
-                    Spacer()
-                    Button(smartLight.isEnabled ? "Ändern" : "Einrichten") {
-                        showSmartLightSheet = true
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .tint(.orange)
+                    .padding(.top, 8)
                 }
-
-                Toggle("Nachttisch-Modus beim Schlafstart öffnen", isOn: $engine.smartAlarmConfig.autoOpenNightstand)
-                    .font(.caption)
-                    .tint(.orange)
-
-                Toggle("Smart-Snooze (Puls-Überwachung)", isOn: $engine.smartAlarmConfig.smartSnoozeEnabled)
-                    .font(.caption)
-                    .tint(.orange)
-
-                HStack {
-                    Text("Schlummerdauer")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Picker("Schlummern", selection: $engine.smartAlarmConfig.snoozeMinutes) {
-                        Text("5 Min.").tag(5)
-                        Text("7 Min.").tag(7)
-                        Text("9 Min.").tag(9)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 190)
-                }
-
-                Button {
-                    currentOutputVolume = AVAudioSession.sharedInstance().outputVolume
-                    engine.startSmartAlarmDemo()
-                    showNightstand = true
-                } label: {
-                    Label("Wecker & Sonnenaufgang testen (12 s)", systemImage: "sun.max.trianglebadge.exclamationmark")
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                }
-                .buttonStyle(.bordered)
+                .font(.subheadline.weight(.medium))
                 .tint(.orange)
-
-                Text("Weckt dich im gewählten Fenster bei Leichtschlaf oder Mikro-Arousal (+4 bpm) mit langsamem Fade-In. iOS-Backup-Wecker sichert die Zielzeit zusätzlich ab.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
             }
         }
-        .padding(12)
-        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.vertical, 4)
     }
 
     private var hintsBox: some View {
@@ -599,9 +648,6 @@ struct SleepView: View {
         }
         .font(.caption)
         .foregroundStyle(.secondary)
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
     }
 
     // MARK: - Helpers
@@ -629,9 +675,14 @@ struct SleepView: View {
             for ev in linked { modelContext.delete(ev) }
         }
         modelContext.delete(session)
-        try? modelContext.save()
-        engine.refreshMeasuredRestingHR()
-        AppSyncManager.shared.recordDeletedSleep(deletedSleepID, linkedEventIDs: linkedIDs, context: modelContext)
+        do {
+            try modelContext.save()
+            engine.refreshMeasuredRestingHR()
+            AppSyncManager.shared.recordDeletedSleep(deletedSleepID, linkedEventIDs: linkedIDs, context: modelContext)
+        } catch {
+            modelContext.rollback()
+            saveErrorMessage = "Die Nacht konnte nicht gelöscht werden: \(error.localizedDescription)"
+        }
     }
 }
 

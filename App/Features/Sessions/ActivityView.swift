@@ -21,10 +21,21 @@ struct ActivityView: View {
     @State private var showGPXImporter: Bool = false
     @State private var gpxImportMessage: String?
     @State private var showStopOptions: Bool = false
-    @State private var showIndoorDistancePrompt: Bool = false
+    @State private var showIndoorDistanceSheet: Bool = false
     @State private var pendingHRRCooldownOnStop: Bool = false
     @State private var indoorKmText: String = ""
+    @State private var isWorkoutOptionsExpanded: Bool = false
+    @State private var saveErrorMessage: String?
+    @State private var sportHapticTrigger: Int = 0
+    @State private var lapHapticTrigger: Int = 0
+    @State private var startStopHapticTrigger: Int = 0
     @State private var openedActivity: ActivitySessionRecord?
+
+    private static let svesAmber = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.98, green: 0.78, blue: 0.20, alpha: 1.0)
+            : UIColor(red: 0.72, green: 0.45, blue: 0.0, alpha: 1.0)
+    })
 
     var body: some View {
         ScrollView {
@@ -71,30 +82,25 @@ struct ActivityView: View {
         }
         .confirmationDialog("Aktivität beenden", isPresented: $showStopOptions, titleVisibility: .visible) {
             Button("Beenden & 2-Min.-HRR-Erholung messen") {
+                startStopHapticTrigger += 1
                 if !engine.activeActivityGPSEnabled && (engine.activeActivity?.activityType == .indoorCycling || engine.activeActivity?.activityType == .cycling) {
                     pendingHRRCooldownOnStop = true
                     indoorKmText = engine.activeActivityDistanceMeters > 0
                         ? String(format: "%.1f", engine.activeActivityDistanceMeters / 1000.0).replacingOccurrences(of: ".", with: ",")
                         : ""
-                    // Defer alert until confirmationDialog finishes dismissing so UIKit doesn't drop it
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 350_000_000)
-                        showIndoorDistancePrompt = true
-                    }
+                    showIndoorDistanceSheet = true
                 } else if let finishedID = engine.stopActivity(startHRRCooldown: true) {
                     openActivity(withID: finishedID)
                 }
             }
             Button("Direkt beenden & Bericht öffnen", role: .destructive) {
+                startStopHapticTrigger += 1
                 if !engine.activeActivityGPSEnabled && (engine.activeActivity?.activityType == .indoorCycling || engine.activeActivity?.activityType == .cycling) {
                     pendingHRRCooldownOnStop = false
                     indoorKmText = engine.activeActivityDistanceMeters > 0
                         ? String(format: "%.1f", engine.activeActivityDistanceMeters / 1000.0).replacingOccurrences(of: ".", with: ",")
                         : ""
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 350_000_000)
-                        showIndoorDistancePrompt = true
-                    }
+                    showIndoorDistanceSheet = true
                 } else if let finishedID = engine.stopActivity(startHRRCooldown: false) {
                     openActivity(withID: finishedID)
                 }
@@ -103,30 +109,68 @@ struct ActivityView: View {
         } message: {
             Text("Die 2-Minuten-HRR-Messung erfasst nach dem Stoppen, wie schnell dein Puls in Ruhe abfällt.")
         }
-        .alert("Gefahrene Kilometer (Indoor)", isPresented: $showIndoorDistancePrompt) {
-            TextField("z. B. 24,5", text: $indoorKmText)
-                .keyboardType(.decimalPad)
-            Button("Speichern & Beenden") {
-                let normalized = indoorKmText
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .replacingOccurrences(of: ",", with: ".")
-                let kmVal = Double(normalized).flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
-                if let finishedID = engine.stopActivity(
-                    startHRRCooldown: pendingHRRCooldownOnStop,
-                    finalManualDistanceKm: kmVal
-                ) {
-                    openActivity(withID: finishedID)
-                }
-            }
-            Button("Ohne km beenden", role: .destructive) {
-                if let finishedID = engine.stopActivity(startHRRCooldown: pendingHRRCooldownOnStop) {
-                    openActivity(withID: finishedID)
-                }
-            }
-            Button("Zurück zum Training", role: .cancel) {}
-        } message: {
-            Text("Gib optional die am Ergometer / Rollentrainer angezeigten Kilometer ein (du kannst sie auch später im Bericht noch ändern).")
+        .sheet(isPresented: $showIndoorDistanceSheet) {
+            indoorDistanceSheet
         }
+        .alert("Speicherfehler", isPresented: Binding(
+            get: { saveErrorMessage != nil },
+            set: { if !$0 { saveErrorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { saveErrorMessage = nil }
+        } message: {
+            Text(saveErrorMessage ?? "")
+        }
+        .sensoryFeedback(.impact(weight: .medium), trigger: startStopHapticTrigger)
+    }
+
+    private var indoorDistanceSheet: some View {
+        NavigationStack {
+            Form {
+                Section("Gefahrene Kilometer (Indoor)") {
+                    HStack {
+                        TextField("z. B. 24,5", text: $indoorKmText)
+                            .keyboardType(.decimalPad)
+                        Text("km")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Section {
+                    Button("Speichern & Beenden") {
+                        let normalized = indoorKmText
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                            .replacingOccurrences(of: ",", with: ".")
+                        let kmVal = Double(normalized).flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+                        showIndoorDistanceSheet = false
+                        if let finishedID = engine.stopActivity(
+                            startHRRCooldown: pendingHRRCooldownOnStop,
+                            finalManualDistanceKm: kmVal
+                        ) {
+                            openActivity(withID: finishedID)
+                        }
+                    }
+                    .fontWeight(.semibold)
+
+                    Button("Ohne km beenden", role: .destructive) {
+                        showIndoorDistanceSheet = false
+                        if let finishedID = engine.stopActivity(startHRRCooldown: pendingHRRCooldownOnStop) {
+                            openActivity(withID: finishedID)
+                        }
+                    }
+                } footer: {
+                    Text("Gib optional die am Ergometer / Rollentrainer angezeigten Kilometer ein (du kannst sie auch später im Bericht noch ändern).")
+                }
+            }
+            .navigationTitle("Training beenden")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Zurück") {
+                        showIndoorDistanceSheet = false
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 
     // MARK: - Recorded Activities Section
@@ -153,16 +197,20 @@ struct ActivityView: View {
             }
 
             if completed.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "figure.run")
-                        .font(.title2)
+                VStack(spacing: 10) {
+                    Image(systemName: "figure.run.circle.fill")
+                        .font(.largeTitle)
                         .foregroundStyle(.orange)
-                    Text("Noch keine abgeschlossenen Aktivitäten vorhanden.")
+                    Text("Zeit für deine erste Einheit")
+                        .font(.headline)
+                    Text("Noch keine abgeschlossenen Aktivitäten vorhanden. Wähle oben deine Sportart und starte direkt – mit Polar H10 oder reinem GPS.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 22)
+                .padding(.vertical, 26)
+                .padding(.horizontal, 12)
                 .appCard()
             } else {
                 LazyVStack(spacing: 12) {
@@ -188,8 +236,13 @@ struct ActivityView: View {
                                     for ev in linked { modelContext.delete(ev) }
                                 }
                                 modelContext.delete(activity)
-                                try? modelContext.save()
-                                AppSyncManager.shared.recordDeletedActivity(deletedActID, linkedEventIDs: linkedIDs, context: modelContext)
+                                do {
+                                    try modelContext.save()
+                                    AppSyncManager.shared.recordDeletedActivity(deletedActID, linkedEventIDs: linkedIDs, context: modelContext)
+                                } catch {
+                                    modelContext.rollback()
+                                    saveErrorMessage = "Die Aktivität konnte nicht gelöscht werden: \(error.localizedDescription)"
+                                }
                             } label: {
                                 Label("Aktivität löschen", systemImage: "trash")
                             }
@@ -366,7 +419,7 @@ struct ActivityView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label("Indoor-Kilometerzähler", systemImage: "figure.indoor.cycle")
+                        Label("Indoor-Kilometerzähler (km)", systemImage: "figure.indoor.cycle")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.orange)
                         Spacer()
@@ -374,14 +427,14 @@ struct ActivityView: View {
                             .font(.subheadline.bold().monospacedDigit())
                     }
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         Button("−0,5") { engine.adjustIndoorDistance(deltaKm: -0.5) }
                             .frame(maxWidth: .infinity)
                         Button("+0,5") { engine.adjustIndoorDistance(deltaKm: 0.5) }
                             .frame(maxWidth: .infinity)
-                        Button("+1 km") { engine.adjustIndoorDistance(deltaKm: 1.0) }
+                        Button("+1") { engine.adjustIndoorDistance(deltaKm: 1.0) }
                             .frame(maxWidth: .infinity)
-                        Button("+5 km") { engine.adjustIndoorDistance(deltaKm: 5.0) }
+                        Button("+5") { engine.adjustIndoorDistance(deltaKm: 5.0) }
                             .frame(maxWidth: .infinity)
                     }
                     .font(.subheadline.weight(.semibold).monospacedDigit())
@@ -460,7 +513,7 @@ struct ActivityView: View {
                 Text("VES: \(engine.activeActivityVESCount)")
                     .foregroundStyle(.orange)
                 Text("SVES: \(engine.activeActivitySVESCount)")
-                    .foregroundStyle(.yellow)
+                    .foregroundStyle(Self.svesAmber)
                 Spacer()
                 if !engine.activeActivityLaps.isEmpty {
                     Text("Runden: \(engine.activeActivityLaps.count)")
@@ -471,6 +524,7 @@ struct ActivityView: View {
 
             HStack(spacing: 14) {
                 Button {
+                    lapHapticTrigger += 1
                     engine.recordManualLap()
                 } label: {
                     Label("Runde", systemImage: "flag.fill")
@@ -480,6 +534,7 @@ struct ActivityView: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(.indigo)
+                .sensoryFeedback(.impact(weight: .light), trigger: lapHapticTrigger)
 
                 Button {
                     showStopOptions = true
@@ -493,6 +548,15 @@ struct ActivityView: View {
                 .tint(.red)
             }
         }
+    }
+
+    private var setupSummaryText: String {
+        var parts: [String] = [highFrequencyECG ? "130 Hz" : "1 Hz"]
+        if gpsEnabled { parts.append("GPS") }
+        if engine.voiceCoachConfig.isEnabled { parts.append("Coach") }
+        if useTargetZone { parts.append(targetZone.shortName) }
+        if useIntervalPlan { parts.append("\(intervalPlan.repeats)×") }
+        return parts.joined(separator: " · ")
     }
 
     private var setupWorkoutContent: some View {
@@ -525,14 +589,16 @@ struct ActivityView: View {
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     ForEach(ActivityType.allCases) { type in
                         Button {
+                            sportHapticTrigger += 1
                             selectedType = type
                             gpsEnabled = (type == .running || type == .cycling || type == .walking)
                         } label: {
                             Label(type.displayName, systemImage: type.iconName)
                                 .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 10)
                                 .foregroundStyle(selectedType == type ? .white : .primary)
@@ -546,105 +612,10 @@ struct ActivityView: View {
                 }
                 .padding(.vertical, 2)
             }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("EKG-Messmodus")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Picker("Messmodus", selection: $highFrequencyECG) {
-                    Text("130 Hz (EKG)").tag(true)
-                    Text("1 Hz (Stromsparend)").tag(false)
-                }
-                .pickerStyle(.segmented)
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("GPS-Karte, km & Barometer-Höhe", isOn: $gpsEnabled)
-                    .font(.subheadline)
-                    .tint(.orange)
-
-                if gpsEnabled {
-                    Toggle("Auto-Pause an Ampeln", isOn: $autoPauseEnabled)
-                        .font(.caption)
-                        .tint(.orange)
-                }
-
-                HStack {
-                    Toggle("Sprachansager aktiv", isOn: $engine.voiceCoachConfig.isEnabled)
-                        .font(.caption)
-                        .tint(.orange)
-                    Button("Konfigurieren") {
-                        showVoiceCoachSheet = true
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .tint(.orange)
-                }
-
-                Toggle("Ziel-Herzfrequenzzone (z. B. Zone 2)", isOn: $useTargetZone)
-                    .font(.caption)
-                    .tint(.orange)
-
-                if useTargetZone {
-                    Picker("Zielzone", selection: $targetZone) {
-                        ForEach(HeartRateZone.allCases) { z in
-                            Text(z.displayName).tag(z)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                }
-
-                Toggle("Intervall-Assistent (\(intervalPlan.repeats)× \(intervalPlan.workSeconds / 60)m/\(intervalPlan.restSeconds / 60)m)", isOn: $useIntervalPlan)
-                    .font(.caption)
-                    .tint(.indigo)
-
-                if useIntervalPlan {
-                    HStack {
-                        Stepper("Wdh.: \(intervalPlan.repeats)", value: $intervalPlan.repeats, in: 2...15)
-                            .font(.caption)
-                    }
-                    HStack {
-                        Stepper("Belastung: \(intervalPlan.workSeconds / 60) min", value: $intervalPlan.workSeconds, in: 60...600, step: 60)
-                            .font(.caption)
-                    }
-                }
-
-                if gpsEnabled {
-                    HStack {
-                        Button {
-                            showGPXImporter = true
-                        } label: {
-                            Label(
-                                engine.activeActivityGuidanceRoute.isEmpty ? "GPX-Route zum Nachlaufen laden" : "GPX-Route aktiv (\(engine.activeActivityGuidanceRoute.count) Pkt.)",
-                                systemImage: "map"
-                            )
-                            .font(.caption.weight(.semibold))
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(.blue)
-
-                        if !engine.activeActivityGuidanceRoute.isEmpty {
-                            Button(role: .destructive) {
-                                engine.clearGuidanceRoute()
-                                gpxImportMessage = nil
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    if let msg = gpxImportMessage {
-                        Text(msg)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .padding(10)
-            .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 12))
+            .sensoryFeedback(.selection, trigger: sportHapticTrigger)
 
             Button {
+                startStopHapticTrigger += 1
                 engine.startActivity(
                     type: selectedType,
                     highFrequencyECG: highFrequencyECG,
@@ -665,17 +636,128 @@ struct ActivityView: View {
             .tint(.orange)
             .disabled(engine.activeSession != nil || engine.isFinishingSession)
 
-            Button {
-                showThresholdTestSheet = true
+            DisclosureGroup(isExpanded: $isWorkoutOptionsExpanded) {
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("EKG-Messmodus")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Picker("Messmodus", selection: $highFrequencyECG) {
+                            Text("130 Hz (EKG)").tag(true)
+                            Text("1 Hz (Stromsparend)").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    Divider()
+
+                    Toggle("GPS-Karte, km & Barometer-Höhe", isOn: $gpsEnabled)
+                        .font(.subheadline)
+                        .tint(.orange)
+
+                    if gpsEnabled {
+                        Toggle("Auto-Pause an Ampeln", isOn: $autoPauseEnabled)
+                            .font(.caption)
+                            .tint(.orange)
+                    }
+
+                    HStack {
+                        Toggle("Sprachansager aktiv", isOn: $engine.voiceCoachConfig.isEnabled)
+                            .font(.caption)
+                            .tint(.orange)
+                        Button("Konfigurieren") {
+                            showVoiceCoachSheet = true
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(.orange)
+                    }
+
+                    Toggle("Ziel-Herzfrequenzzone (z. B. Zone 2)", isOn: $useTargetZone)
+                        .font(.caption)
+                        .tint(.orange)
+
+                    if useTargetZone {
+                        Picker("Zielzone", selection: $targetZone) {
+                            ForEach(HeartRateZone.allCases) { z in
+                                Text(z.displayName).tag(z)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
+
+                    Toggle("Intervall-Assistent (\(intervalPlan.repeats)× \(intervalPlan.workSeconds / 60)m/\(intervalPlan.restSeconds / 60)m)", isOn: $useIntervalPlan)
+                        .font(.caption)
+                        .tint(.indigo)
+
+                    if useIntervalPlan {
+                        Stepper("Wdh.: \(intervalPlan.repeats)", value: $intervalPlan.repeats, in: 2...15)
+                            .font(.caption)
+                        Stepper("Belastung: \(intervalPlan.workSeconds / 60) min", value: $intervalPlan.workSeconds, in: 60...600, step: 60)
+                            .font(.caption)
+                        Stepper("Erholung: \(intervalPlan.restSeconds / 60) min \(intervalPlan.restSeconds % 60 > 0 ? "\(intervalPlan.restSeconds % 60) s" : "")", value: $intervalPlan.restSeconds, in: 30...600, step: 30)
+                            .font(.caption)
+                    }
+
+                    if gpsEnabled {
+                        HStack {
+                            Button {
+                                showGPXImporter = true
+                            } label: {
+                                Label(
+                                    engine.activeActivityGuidanceRoute.isEmpty ? "GPX-Route zum Nachlaufen laden" : "GPX-Route aktiv (\(engine.activeActivityGuidanceRoute.count) Pkt.)",
+                                    systemImage: "map"
+                                )
+                                .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.blue)
+
+                            if !engine.activeActivityGuidanceRoute.isEmpty {
+                                Button(role: .destructive) {
+                                    engine.clearGuidanceRoute()
+                                    gpxImportMessage = nil
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        if let msg = gpxImportMessage {
+                            Text(msg)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        showThresholdTestSheet = true
+                    } label: {
+                        Label("DFA-α1 Live-Schwellentest (LT1 / LT2)", systemImage: "gauge.with.dots.needle.67percent")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.teal)
+                    .disabled(engine.activeSession != nil || engine.activeActivity != nil || engine.isFinishingSession)
+                }
+                .padding(.top, 8)
             } label: {
-                Label("DFA-α1 Live-Schwellentest (LT1 / LT2)", systemImage: "gauge.with.dots.needle.67percent")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                HStack {
+                    Text("Training anpassen")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                    Text(setupSummaryText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
-            .buttonStyle(.bordered)
-            .tint(.teal)
-            .disabled(engine.activeSession != nil || engine.isFinishingSession)
+            .tint(.orange)
         }
     }
 
@@ -745,29 +827,18 @@ struct ActivityView: View {
             openedActivity = fetched
         }
     }
-
-    private func deleteActivities(_ list: [ActivitySessionRecord], at offsets: IndexSet) {
-        let ids = offsets.map { list[$0].id }
-        for idx in offsets {
-            modelContext.delete(list[idx])
-        }
-        try? modelContext.save()
-        for id in ids {
-            AppSyncManager.shared.recordDeletedActivity(id, context: modelContext)
-        }
-    }
 }
 
 private struct ActivitySessionRow: View {
     let record: ActivitySessionRecord
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             Image(systemName: record.activityType.iconName)
                 .font(.title3)
                 .foregroundStyle(.orange)
-                .frame(width: 40, height: 40)
-                .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
+                .frame(width: 44, height: 44)
+                .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(record.activityType.displayName)

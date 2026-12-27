@@ -9,9 +9,17 @@ struct ReadinessCardView: View {
     @Query(sort: \ActivitySessionRecord.startDate, order: .reverse) private var activities: [ActivitySessionRecord]
 
     @State private var expanded = false
+    @State private var readiness: ReadinessResult?
     private let engine = AppEngine.shared
 
-    private var readiness: ReadinessResult? {
+    private var cacheKey: String {
+        let latestSleep = sleepSessions.first(where: { $0.endDate != nil && $0.result != nil })
+        let sleepPart = "\(sleepSessions.count)-\(latestSleep?.id.uuidString ?? "none")-\(latestSleep?.score ?? -1)-\(latestSleep?.subjectiveRecovery ?? -1)"
+        let activityPart = "\(activities.count)-\(activities.first?.id.uuidString ?? "none")"
+        return "\(sleepPart)|\(activityPart)|\(engine.userAge)"
+    }
+
+    private func computeReadiness() -> ReadinessResult? {
         let completed = sleepSessions.filter { $0.endDate != nil && $0.result != nil }
         guard let latest = completed.first, let latestResult = latest.result else { return nil }
 
@@ -44,79 +52,91 @@ struct ReadinessCardView: View {
     }
 
     var body: some View {
-        if let result = readiness {
-            let color = levelColor(result.level)
+        Group {
+            if let result = readiness {
+                let color = levelColor(result.level)
 
-            VStack(alignment: .leading, spacing: 12) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        expanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 14) {
-                        ZStack {
-                            Circle()
-                                .stroke(color.opacity(0.2), lineWidth: 8)
-                            Circle()
-                                .trim(from: 0, to: CGFloat(result.score) / 100.0)
-                                .stroke(color, style: StrokeStyle(lineWidth: 8, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                            Text("\(result.score)")
-                                .font(.system(size: 20, weight: .bold, design: .rounded))
-                                .monospacedDigit()
+                VStack(alignment: .leading, spacing: 12) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            expanded.toggle()
                         }
-                        .frame(width: 60, height: 60)
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text("Tages-Bereitschaft")
-                                    .font(.headline)
-                                    .foregroundStyle(.primary)
-                                Text(result.level.displayName)
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(color.opacity(0.16), in: Capsule())
-                                    .foregroundStyle(color)
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                Circle()
+                                    .stroke(color.opacity(0.2), lineWidth: 8)
+                                Circle()
+                                    .trim(from: 0, to: CGFloat(result.score) / 100.0)
+                                    .stroke(color, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                Text("\(result.score)")
+                                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
                             }
-                            Text(result.recommendation)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.leading)
-                                .lineLimit(expanded ? nil : 2)
-                        }
+                            .frame(width: 60, height: 60)
 
-                        Spacer(minLength: 4)
-
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .buttonStyle(.plain)
-
-                if expanded {
-                    Divider()
-                    VStack(spacing: 8) {
-                        ForEach(result.factors) { factor in
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack {
-                                    Text(factor.name)
-                                        .font(.caption.weight(.medium))
-                                    Spacer()
-                                    Text(factor.valueText)
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text("Tages-Bereitschaft")
+                                        .font(.headline)
+                                        .foregroundStyle(.primary)
+                                    Text(result.level.displayName)
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(color.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(color)
                                 }
-                                ProgressView(value: min(1.0, max(0.0, factor.normalizedScore)), total: 1.0)
-                                    .tint(color)
+                                Text(result.recommendation)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.leading)
+                                    .lineLimit(expanded ? nil : 2)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    if expanded {
+                        Divider()
+                        VStack(spacing: 8) {
+                            ForEach(result.factors) { factor in
+                                let score = min(1.0, max(0.0, factor.normalizedScore))
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(factor.name)
+                                            .font(.caption.weight(.medium))
+                                        Spacer()
+                                        Text(factor.valueText)
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    ProgressView(value: score, total: 1.0)
+                                        .tint(factorColor(score))
+                                }
                             }
                         }
                     }
                 }
+                .appCard(accent: color)
             }
-            .appCard(accent: color)
         }
+        .task(id: cacheKey) {
+            readiness = computeReadiness()
+        }
+    }
+
+    private func factorColor(_ normalizedScore: Double) -> Color {
+        if normalizedScore >= 0.7 { return .green }
+        if normalizedScore >= 0.4 { return .orange }
+        return .red
     }
 
     private func levelColor(_ level: ReadinessLevel) -> Color {

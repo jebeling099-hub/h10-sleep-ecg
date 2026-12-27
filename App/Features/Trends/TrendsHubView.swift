@@ -34,6 +34,17 @@ struct TrendsHubView: View {
     @State private var barPeriod: ActivityBarPeriod = .weeks
     @State private var barMetric: ActivityBarMetric = .km
 
+    @State private var cachedLoadSummary: TrainingLoadSummary?
+    @State private var cachedThresholdVO2: ThresholdAndVO2Summary?
+    @State private var cachedSynergy: TrainingSleepSynergySummary?
+    @State private var cachedActivitySummaries: [ActivitySummaryAnalyzer.WorkoutSummaryInput] = []
+
+    private var analyticsCacheKey: String {
+        let sleepPart = "\(sleepSessions.count)-\(sleepSessions.first?.id.uuidString ?? "none")-\(sleepSessions.first?.score ?? -1)"
+        let activityPart = "\(activities.count)-\(activities.first?.id.uuidString ?? "none")-\(activities.first?.endDate?.timeIntervalSince1970 ?? 0)"
+        return "\(sleepPart)|\(activityPart)|\(engine.userAge)|\(Int(engine.estimatedMaxHR.rounded()))|\(Int(engine.effectiveRestingHR.rounded()))"
+    }
+
     private var completedSleeps: [SleepSessionRecord] {
         sleepSessions.filter { $0.endDate != nil && $0.result != nil }
     }
@@ -45,7 +56,7 @@ struct TrendsHubView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 18) {
+                VStack(spacing: 16) {
                     Picker("Bereich", selection: $selectedSegment) {
                         ForEach(TrendsSegment.allCases) { seg in
                             Text(seg.rawValue).tag(seg)
@@ -63,7 +74,7 @@ struct TrendsHubView: View {
                     }
                 }
                 .ipadReadableContainer()
-                .padding()
+                .padding(16)
             }
             .background(AppThemeManager.shared.screenBackground)
             .navigationTitle("Trends")
@@ -71,19 +82,26 @@ struct TrendsHubView: View {
             .toolbar {
                 AppToolbarUtilities()
             }
+            .sensoryFeedback(.selection, trigger: selectedSegment)
+            .task(id: analyticsCacheKey) {
+                cachedLoadSummary = computeTrainingLoad()
+                cachedThresholdVO2 = computeThresholdAndVO2()
+                cachedSynergy = computeSynergy()
+                cachedActivitySummaries = buildActivitySummaryInputs()
+            }
         }
     }
 
     // MARK: - 1. SYNERGY TAB (Belastung -> Schlaf, LT1/VO2max, ACWR)
 
     private var synergyTabContent: some View {
-        let loadSummary = computeTrainingLoad()
-        let thresholdVO2 = computeThresholdAndVO2()
-        let synergy = computeSynergy()
+        let loadSummary = cachedLoadSummary ?? computeTrainingLoad()
+        let thresholdVO2 = cachedThresholdVO2 ?? computeThresholdAndVO2()
+        let synergy = cachedSynergy ?? computeSynergy()
 
-        return VStack(spacing: 18) {
+        return VStack(spacing: 16) {
             // Hero Synergy Overview Card
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     AppSectionHeader(
                         title: "Polar H10 Leistungs- & Erholungsstatus",
@@ -110,11 +128,11 @@ struct TrendsHubView: View {
                         subtitle: vo2DeltaText(thresholdVO2.vo2Delta30Days)
                     )
                     AppMetricTile(
-                        title: "Fitness (CTL) / Form",
-                        value: "\(Int(loadSummary.currentCTL.rounded())) / \(String(format: "%+.0f", loadSummary.currentTSB))",
+                        title: "7 T TRIMP",
+                        value: "\(Int(loadSummary.trimp7Days.rounded()))",
                         icon: "flame.fill",
                         color: .orange,
-                        subtitle: String(format: "ACWR %.2f", loadSummary.currentACWR).replacingOccurrences(of: ".", with: ",")
+                        subtitle: "Wochen-Belastung"
                     )
                     AppMetricTile(
                         title: "Ruhepuls (14 T)",
@@ -186,7 +204,7 @@ struct TrendsHubView: View {
                         Circle()
                             .fill(zoneColor)
                             .frame(width: 18, height: 18)
-                            .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                            .overlay(Circle().stroke(AppTheme.cardBackground, lineWidth: 2))
                             .offset(x: xPos - 9)
                     }
                 }
@@ -364,9 +382,17 @@ struct TrendsHubView: View {
                     .frame(height: 150)
                 }
             } else {
-                Text("Zeichne mindestens 2 GPS-Läufe (≥ 1,2 km) mit Polar H10 auf, um deine VO2max- und Laufökonomie-Kurve zu sehen.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Image(systemName: "figure.run")
+                        .font(.caption)
+                        .foregroundStyle(.teal)
+                    Text("\(data.vo2Trend.count)/2 GPS-Läufe (≥ 1,2 km) mit Polar H10 für deine VO2max- und Laufökonomie-Kurve.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
             }
         }
         .appCard(accent: .teal)
@@ -375,16 +401,16 @@ struct TrendsHubView: View {
     // MARK: - 2. TRAINING TAB (CTL/ATL/TSB, Weekly/Monthly Bars, Personal Bests)
 
     private var trainingTabContent: some View {
-        let load = computeTrainingLoad()
-        let summaryInputs = buildActivitySummaryInputs()
+        let load = cachedLoadSummary ?? computeTrainingLoad()
+        let summaryInputs = cachedActivitySummaries
         let buckets = barPeriod == .weeks
             ? ActivitySummaryAnalyzer.weeklyBuckets(workouts: summaryInputs, weeks: 8)
             : ActivitySummaryAnalyzer.monthlyBuckets(workouts: summaryInputs, months: 6)
         let pbs = ActivitySummaryAnalyzer.personalBests(workouts: summaryInputs)
 
-        return VStack(spacing: 18) {
+        return VStack(spacing: 16) {
             // Fitness / Fatigue / Form (CTL / ATL / TSB) Card
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     AppSectionHeader(
                         title: "Fitness, Ermüdung & Form",
@@ -531,7 +557,7 @@ struct TrendsHubView: View {
 
         let regularity = computeSleepRegularity(from: filtered)
 
-        return VStack(spacing: 18) {
+        return VStack(spacing: 16) {
             HStack {
                 Text("Zeitraum")
                     .font(.subheadline.weight(.semibold))
@@ -547,16 +573,21 @@ struct TrendsHubView: View {
             }
 
             if filtered.isEmpty {
-                VStack(spacing: 10) {
+                VStack(spacing: 8) {
                     Image(systemName: "moon.zzz")
                         .font(.largeTitle)
                         .foregroundStyle(.indigo)
-                    Text("Keine abgeschlossenen Nächte in diesem Zeitraum.")
-                        .font(.subheadline)
+                    Text("Noch 0/2 abgeschlossene Nächte in diesem Zeitraum.")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Text("Zeichne eine Nacht mit Polar H10 auf, um Schlaf-Durchschnitt und Trends zu sehen.")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 32)
+                .padding(.horizontal, 16)
                 .appCard()
             } else {
                 sleepKPIOverviewCard(filtered)
@@ -584,19 +615,22 @@ struct TrendsHubView: View {
         let avgDur = durs.isEmpty ? "–" : AppFormatters.duration(minutes: durs.reduce(0, +) / Double(durs.count))
         let avgHam = hammocks.isEmpty ? "–" : String(format: "%.1f Std.", hammocks.reduce(0, +) / Double(hammocks.count)).replacingOccurrences(of: ".", with: ",")
 
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 12) {
             AppSectionHeader(
                 title: "Schlaf-Durchschnitt (\(nights.count) Nächte)",
                 icon: "moon.stars.fill",
                 color: .indigo
             )
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 12)], spacing: 12) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 AppMetricTile(title: "Ø Schlaf-Score", value: avgScore, icon: "star.fill", color: .indigo)
                 AppMetricTile(title: "Ø Schlafdauer", value: avgDur, icon: "clock.fill", color: .cyan)
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 AppMetricTile(title: "Ø Ruhepuls", value: avgRHR, icon: "heart.fill", color: .red)
                 AppMetricTile(title: "Ø RMSSD", value: avgRMSSD, icon: "waveform.path.ecg", color: .green)
-                AppMetricTile(title: "Ø Hängematte", value: avgHam, icon: "bed.double.fill", color: .purple, subtitle: "Zeit bis Puls-Min.")
+                AppMetricTile(title: "Ø Hängematte", value: avgHam, icon: "bed.double.fill", color: .purple, subtitle: "Puls-Min.")
             }
         }
         .appHeroCard(gradient: AppTheme.sleepGradient, accent: .indigo)
@@ -624,7 +658,7 @@ struct TrendsHubView: View {
             AppSectionHeader(title: "Langzeit-Verläufe", icon: "chart.xyaxis.line", color: .indigo)
 
             if !hasScore && !hasRHR && !hasRMSSD {
-                Text("Ab 2 ausgewerteten Nächten im gewählten Zeitraum erscheinen hier deine Verläufe für Schlaf-Score, Ruhepuls und RMSSD.")
+                Text("\(nights.count)/2 ausgewertete Nächte im gewählten Zeitraum für deine Verläufe (Score, Ruhepuls & RMSSD).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -717,37 +751,70 @@ struct TrendsHubView: View {
                 Spacer()
             }
 
-            // Dynamic even-hour Y-axis domain so bars aren't compressed by empty 18:00-22:00 space
-            // and late wake-ups (>10:00) or early bedtimes (<22:00) still have proper ticks & gridlines.
-            let minOnset = reg.points.map(\.onsetHoursFrom18).min() ?? 4.0
-            let maxWake = reg.points.map(\.wakeHoursFrom18).max() ?? 14.0
-            let minY = max(0.0, floor((minOnset - 0.5) / 2.0) * 2.0)
-            let maxY = min(24.0, max(minY + 4.0, ceil((maxWake + 0.5) / 2.0) * 2.0))
-            let yTicks = Array(stride(from: minY, through: maxY, by: 2.0))
+            if reg.points.isEmpty {
+                Text("Noch keine vollständigen Einschlaf-/Aufwachzeiten im gewählten Zeitraum.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
+            } else {
+                // Dynamic even-hour Y-axis domain so bars aren't compressed by empty 18:00-22:00 space
+                // and late wake-ups (>10:00) or early bedtimes (<22:00) still have proper ticks & gridlines.
+                let minOnset = reg.points.map(\.onsetHoursFrom18).min() ?? 4.0
+                let maxWake = reg.points.map(\.wakeHoursFrom18).max() ?? 14.0
+                let minY = max(0.0, floor((minOnset - 0.5) / 2.0) * 2.0)
+                let maxY = min(24.0, max(minY + 4.0, ceil((maxWake + 0.5) / 2.0) * 2.0))
+                let yTicks = Array(stride(from: minY, through: maxY, by: 2.0))
+                let isLongWindow = sleepWindowDays >= 30
 
-            // Shift sleep-night anchor by -6 h so a 00:30 bedtime and a 23:30 bedtime on the same
-            // calendar day map to distinct night buckets instead of colliding on one bar.
-            Chart(reg.points) { pt in
-                let nightAnchor = pt.date.addingTimeInterval(-6.0 * 3600.0)
-                BarMark(
-                    x: .value("Nacht", nightAnchor, unit: .day),
-                    yStart: .value("Einschlafen", pt.onsetHoursFrom18),
-                    yEnd: .value("Aufwachen", pt.wakeHoursFrom18)
-                )
-                .foregroundStyle(Color.indigo.gradient)
-                .cornerRadius(5)
-            }
-            .chartYScale(domain: minY...maxY)
-            .chartYAxis {
-                AxisMarks(values: yTicks) { value in
-                    AxisGridLine()
-                    if let h = value.as(Double.self) {
-                        let clockH = (Int(h) + 18) % 24
-                        AxisValueLabel(String(format: "%02d:00", clockH))
+                // Shift sleep-night anchor by -6 h so a 00:30 bedtime and a 23:30 bedtime on the same
+                // calendar day map to distinct night buckets instead of colliding on one bar.
+                let chart = Chart(reg.points) { pt in
+                    let nightAnchor = pt.date.addingTimeInterval(-6.0 * 3600.0)
+                    BarMark(
+                        x: .value("Nacht", nightAnchor, unit: .day),
+                        yStart: .value("Einschlafen", pt.onsetHoursFrom18),
+                        yEnd: .value("Aufwachen", pt.wakeHoursFrom18)
+                    )
+                    .foregroundStyle(Color.indigo.gradient)
+                    .cornerRadius(5)
+                }
+                .chartYScale(domain: minY...maxY)
+                .chartYAxis {
+                    AxisMarks(values: yTicks) { value in
+                        AxisGridLine()
+                        if let h = value.as(Double.self) {
+                            let clockH = (Int(h) + 18) % 24
+                            AxisValueLabel(String(format: "%02d:00", clockH))
+                        }
                     }
                 }
+                .chartXAxis {
+                    if isLongWindow {
+                        AxisMarks(values: .stride(by: .day, count: 5)) { value in
+                            AxisGridLine()
+                            AxisTick()
+                            AxisValueLabel(format: .dateTime.day().month(.abbreviated))
+                        }
+                    } else {
+                        AxisMarks(values: .automatic) { value in
+                            AxisGridLine()
+                            AxisTick()
+                            AxisValueLabel(format: .dateTime.day().month(.abbreviated))
+                        }
+                    }
+                }
+                .frame(height: 165)
+
+                if isLongWindow && reg.points.count > 14 {
+                    chart
+                        .chartScrollableAxes(.horizontal)
+                        .chartXVisibleDomain(length: 14.0 * 86_400.0)
+                } else {
+                    chart
+                }
             }
-            .frame(height: 165)
         }
         .appCard(accent: .purple)
     }

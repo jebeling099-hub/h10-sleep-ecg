@@ -7,13 +7,37 @@ struct SessionEventsView: View {
 
     let title: String
     let subtitle: String
-    let events: [RhythmEventRecord]
+    private let fallbackEvents: [RhythmEventRecord]
+    private let sessionID: UUID?
 
+    @Query private var queriedEvents: [RhythmEventRecord]
     @State private var deletedIDs: Set<UUID> = []
     @State private var selectedFilter: RhythmEventType? = nil
 
+    init(title: String, subtitle: String, events: [RhythmEventRecord], sessionID: UUID? = nil) {
+        self.title = title
+        self.subtitle = subtitle
+        self.fallbackEvents = events
+        let resolvedSessionID = sessionID ?? events.first?.sessionID
+        self.sessionID = resolvedSessionID
+        if let sid = resolvedSessionID {
+            _queriedEvents = Query(
+                filter: #Predicate<RhythmEventRecord> { $0.sessionID == sid },
+                sort: \RhythmEventRecord.start,
+                order: .reverse
+            )
+        } else {
+            _queriedEvents = Query(
+                filter: #Predicate<RhythmEventRecord> { $0.sessionID == nil },
+                sort: \RhythmEventRecord.start,
+                order: .reverse
+            )
+        }
+    }
+
     private var activeEvents: [RhythmEventRecord] {
-        events.filter { !$0.isDeleted && $0.modelContext != nil && !deletedIDs.contains($0.id) }
+        let source = sessionID != nil ? queriedEvents : fallbackEvents
+        return source.filter { !$0.isDeleted && $0.modelContext != nil && !deletedIDs.contains($0.id) }
     }
 
     private var filteredEvents: [RhythmEventRecord] {
@@ -24,7 +48,9 @@ struct SessionEventsView: View {
     var body: some View {
         VStack(spacing: 0) {
             filterBar
-            Divider()
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 0.5)
 
             if filteredEvents.isEmpty {
                 ContentUnavailableView(
@@ -84,9 +110,10 @@ struct SessionEventsView: View {
                 }
             }
             .padding(.horizontal)
-            .padding(.vertical, 10)
+            .padding(.vertical, 12)
         }
         .background(Color(.systemBackground))
+        .sensoryFeedback(.selection, trigger: selectedFilter)
     }
 
     private func filterChip(title: String, color: Color, isSelected: Bool, action: @escaping () -> Void) -> some View {

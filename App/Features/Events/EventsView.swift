@@ -165,7 +165,9 @@ struct EventsView: View {
     private var contentView: some View {
         VStack(spacing: 0) {
             kindFilterBar
-            Divider()
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 0.5)
 
             if sessionGroups.isEmpty {
                 ContentUnavailableView {
@@ -183,7 +185,8 @@ struct EventsView: View {
                             SessionEventsView(
                                 title: group.title,
                                 subtitle: group.subtitle,
-                                events: group.events
+                                events: group.events,
+                                sessionID: group.events.first?.sessionID
                             )
                         } label: {
                             sessionCardRow(group)
@@ -219,9 +222,10 @@ struct EventsView: View {
                 }
             }
             .padding(.horizontal)
-            .padding(.vertical, 10)
+            .padding(.vertical, 12)
         }
         .background(Color(.systemBackground))
+        .sensoryFeedback(.selection, trigger: selectedKind)
     }
 
     private func filterChip(title: String, color: Color, isSelected: Bool, action: @escaping () -> Void) -> some View {
@@ -248,7 +252,7 @@ struct EventsView: View {
                     .font(.title3)
                     .foregroundStyle(group.color)
                     .frame(width: 34, height: 34)
-                    .background(group.color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                    .background(group.color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(group.title)
@@ -306,7 +310,7 @@ struct EventRowView: View {
                     .font(.subheadline)
                     .foregroundStyle(color)
                     .frame(width: 30, height: 30)
-                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 7))
+                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
@@ -351,7 +355,7 @@ struct EventRowView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
-                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 8))
+                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
         .padding(.vertical, 4)

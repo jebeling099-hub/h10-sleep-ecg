@@ -8,6 +8,7 @@ struct SensorPowerSheet: View {
     private let batteryStore = BatteryHistoryStore.shared
     @State private var swapNoteInput: String = ""
     @State private var showSwapAlert: Bool = false
+    @State private var pendingDeleteRecordID: UUID?
     @State private var orphanCheckMessage: String?
     @State private var isCheckingOrphan: Bool = false
 
@@ -115,6 +116,26 @@ struct SensorPowerSheet: View {
             } message: {
                 Text("Speichert die Laufzeit der bisherigen CR2025-Zelle in deiner Historie und startet den Zähler neu.")
             }
+            .confirmationDialog(
+                "Eintrag löschen?",
+                isPresented: Binding(
+                    get: { pendingDeleteRecordID != nil },
+                    set: { if !$0 { pendingDeleteRecordID = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Eintrag löschen", role: .destructive) {
+                    if let id = pendingDeleteRecordID {
+                        batteryStore.deleteRecord(id: id)
+                    }
+                    pendingDeleteRecordID = nil
+                }
+                Button("Abbrechen", role: .cancel) {
+                    pendingDeleteRecordID = nil
+                }
+            } message: {
+                Text("Dieser Batteriewechsel-Eintrag wird dauerhaft aus deiner Historie entfernt.")
+            }
         }
     }
 
@@ -140,11 +161,6 @@ struct SensorPowerSheet: View {
                         .foregroundStyle(batteryColor)
                         .monospacedDigit()
                     Spacer()
-                    if let raw = engine.batteryLevel {
-                        Text("H10-Sensor-Rohwert: \(raw) %")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
                 }
 
                 ProgressView(value: min(100.0, max(0.0, pct)), total: 100.0)
@@ -377,12 +393,13 @@ struct SensorPowerSheet: View {
                             }
                             Spacer()
                             Button(role: .destructive) {
-                                batteryStore.deleteRecord(id: rec.id)
+                                pendingDeleteRecordID = rec.id
                             } label: {
                                 Image(systemName: "trash")
                                     .font(.caption)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Eintrag löschen")
                         }
                     }
                 }

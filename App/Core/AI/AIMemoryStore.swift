@@ -134,28 +134,25 @@ enum AIMemoryParser {
         let extractedFacts: [String]
     }
 
+    private static let memoryLineRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^\s*(?:[-*•]\s*)?(?:\*\*)?\[MERKEN:\s*(.+?)\](?:\*\*)?[\.\s]*$"#,
+        options: [.caseInsensitive]
+    )
+
     static func parse(reply: String) -> ParseResult {
         var keptLines: [String] = []
         var facts: [String] = []
         let lines = reply.components(separatedBy: .newlines)
 
         for line in lines {
-            var normalized = line.trimmingCharacters(in: .whitespaces)
-            // Strip optional markdown bullet or bold wrappers Gemini sometimes adds around [MERKEN: ...]
-            if normalized.hasPrefix("- ") || normalized.hasPrefix("* ") || normalized.hasPrefix("• ") {
-                normalized = String(normalized.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-            }
-            if normalized.hasPrefix("**") && normalized.hasSuffix("**") && normalized.count >= 4 {
-                normalized = String(normalized.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
-            }
-            if normalized.uppercased().hasPrefix("[MERKEN:") && normalized.hasSuffix("]") {
-                let startIdx = normalized.index(normalized.startIndex, offsetBy: 8)
-                let endIdx = normalized.index(before: normalized.endIndex)
-                if startIdx < endIdx {
-                    let fact = String(normalized[startIdx..<endIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if fact.count >= 3 {
-                        facts.append(fact)
-                    }
+            let fullRange = NSRange(line.startIndex..., in: line)
+            if let regex = memoryLineRegex,
+               let match = regex.firstMatch(in: line, options: [], range: fullRange),
+               match.numberOfRanges >= 2,
+               let factRange = Range(match.range(at: 1), in: line) {
+                let fact = String(line[factRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if fact.count >= 3 {
+                    facts.append(fact)
                 }
             } else {
                 keptLines.append(line)

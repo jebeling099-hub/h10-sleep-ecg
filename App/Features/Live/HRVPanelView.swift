@@ -58,38 +58,50 @@ struct HRVPanelView: View {
     }
 
     private var metricsGrid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 10)], spacing: 10) {
-            metricTile(metric: .rmssd60, value: AppFormatters.value(hrv?.rmssd60, decimals: 0, unit: "ms"))
-            metricTile(metric: .rmssd300, value: AppFormatters.value(hrv?.rmssd300, decimals: 0, unit: "ms"))
-            metricTile(metric: .sdnn300, value: AppFormatters.value(hrv?.sdnn300, decimals: 0, unit: "ms"))
-            metricTile(metric: .pnn50, value: AppFormatters.value(hrv?.pnn50, decimals: 1, unit: "%"))
-            metricTile(metric: .meanHR, value: AppFormatters.value(hrv?.meanHR, decimals: 0, unit: "bpm"))
+        VStack(spacing: 8) {
+            metricTile(
+                metric: .rmssd60,
+                value: AppFormatters.value(hrv?.rmssd60, decimals: 0, unit: "ms"),
+                isHero: true
+            )
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                metricTile(metric: .rmssd300, value: AppFormatters.value(hrv?.rmssd300, decimals: 0, unit: "ms"))
+                metricTile(metric: .sdnn300, value: AppFormatters.value(hrv?.sdnn300, decimals: 0, unit: "ms"))
+                metricTile(metric: .pnn50, value: AppFormatters.value(hrv?.pnn50, decimals: 1, unit: "%"))
+                metricTile(metric: .meanHR, value: AppFormatters.value(hrv?.meanHR, decimals: 0, unit: "bpm"))
+            }
         }
     }
 
-    private func metricTile(metric: HRVMetricKind, value: String) -> some View {
+    private func metricTile(metric: HRVMetricKind, value: String, isHero: Bool = false) -> some View {
         Button {
             selectedMetric = metric
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 4) {
                     Text(metric.shortTitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(isHero ? .caption.weight(.semibold) : .caption)
+                        .foregroundStyle(isHero ? .red : .secondary)
                         .lineLimit(1)
-                    Spacer(minLength: 2)
+                    Spacer(minLength: 4)
                     Image(systemName: "info.circle")
-                        .font(.caption2)
+                        .font(.caption)
                         .foregroundStyle(.tertiary)
                 }
                 Text(value)
-                    .font(.headline.monospacedDigit())
+                    .font(isHero ? .title.bold().monospacedDigit() : .headline.monospacedDigit())
+                    .fontDesign(.rounded)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+                    .contentTransition(.numericText())
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
-            .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
+            .background(
+                isHero ? Color.red.opacity(0.08) : AppTheme.tileBackground,
+                in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous)
+            )
         }
         .buttonStyle(.plain)
     }
@@ -159,22 +171,23 @@ struct HRVPanelView: View {
                 let hi = min(2200, ((allVals.max() ?? 1100) + 60).rounded(.up))
                 let safeHi = max(hi, lo + 100)
 
+                let identityLine: [PoincarePoint] = [
+                    PoincarePoint(id: -1, rrN: lo, rrNext: lo),
+                    PoincarePoint(id: -2, rrN: safeHi, rrNext: safeHi)
+                ]
+
                 HStack {
                     Spacer()
                     Chart {
-                        LineMark(
-                            x: .value("RRₙ (ms)", lo),
-                            y: .value("RRₙ₊₁ (ms)", lo)
-                        )
-                        .foregroundStyle(Color.secondary.opacity(0.35))
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-
-                        LineMark(
-                            x: .value("RRₙ (ms)", safeHi),
-                            y: .value("RRₙ₊₁ (ms)", safeHi)
-                        )
-                        .foregroundStyle(Color.secondary.opacity(0.35))
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                        ForEach(identityLine) { pt in
+                            LineMark(
+                                x: .value("RRₙ (ms)", pt.rrN),
+                                y: .value("RRₙ₊₁ (ms)", pt.rrNext)
+                            )
+                            .foregroundStyle(Color.secondary.opacity(0.35))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                            .interpolationMethod(.linear)
+                        }
 
                         ForEach(pairs) { pt in
                             PointMark(
@@ -198,10 +211,20 @@ struct HRVPanelView: View {
     }
 
     private func chartEmptyPlaceholder(_ message: String) -> some View {
-        Text(message)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: 90)
-            .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
+        VStack(spacing: 8) {
+            Image(systemName: "waveform.path.ecg")
+                .font(.title3)
+                .foregroundStyle(.secondary.opacity(0.7))
+            Text(message)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            Text("Gurt ruhig anlegen – die Grafik baut sich automatisch auf.")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, minHeight: 96)
+        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
     }
 }

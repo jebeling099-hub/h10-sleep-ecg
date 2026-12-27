@@ -37,6 +37,7 @@ final class AnalysisPipeline {
     private var pendingEvents: [RhythmEvent] = []
     private var pendingEpochs: [EpochSummary] = []
     private var pendingNightRawRR: [RawSleepRR] = []
+    private var lastNightRawRRTimestamp: Timestamp?
     private var lastUIEmitTime: TimeInterval = 0
     private var isNightActive: Bool = false
 
@@ -99,6 +100,7 @@ final class AnalysisPipeline {
                 _ = self.analyzer.drainEpochs()
                 self.pendingEpochs.removeAll(keepingCapacity: true)
                 self.pendingNightRawRR.removeAll(keepingCapacity: true)
+                self.lastNightRawRRTimestamp = nil
             }
             self.isNightActive = true
         }
@@ -117,6 +119,7 @@ final class AnalysisPipeline {
                 flushed.append(contentsOf: self.analyzer.drainEpochs())
                 let rawRR = self.pendingNightRawRR
                 self.pendingNightRawRR.removeAll(keepingCapacity: true)
+                self.lastNightRawRRTimestamp = nil
                 continuation.resume(returning: (flushed, rawRR))
             }
         }
@@ -130,7 +133,7 @@ final class AnalysisPipeline {
 
         queue.async { [weak self] in
             guard let self = self else { return }
-            self.checkForGapAndResetIfNeeded(firstTimestamp: samples[0].t)
+            guard self.checkForGapAndResetIfNeeded(firstTimestamp: samples[0].t) else { return }
             self.lastDataTimestamp = samples[samples.count - 1].t
             self.lastECGArrivalTime = ProcessInfo.processInfo.systemUptime
 
@@ -166,7 +169,7 @@ final class AnalysisPipeline {
 
             if (!ecgIsFlowing || ecgBeatsStale) && !rrIntervals.isEmpty && contact {
                 if !ecgIsFlowing {
-                    self.checkForGapAndResetIfNeeded(firstTimestamp: rrIntervals[0].t)
+                    guard self.checkForGapAndResetIfNeeded(firstTimestamp: rrIntervals[0].t) else { return }
                     self.lastDataTimestamp = rrIntervals[rrIntervals.count - 1].t
                     let output = self.analyzer.process(rr: rrIntervals)
                     self.collectAnalyzerOutput(output, deriveRRFromBeats: false)
@@ -174,13 +177,18 @@ final class AnalysisPipeline {
                     self.pendingRR.append(contentsOf: rrIntervals)
                     if self.isNightActive {
                         for rr in rrIntervals where rr.ms.isFinite && rr.ms > 0 {
-                            self.pendingNightRawRR.append(RawSleepRR(t: rr.t, ms: rr.ms, source: .stream))
+                            self.appendNightRawRRIfUnique(t: rr.t, ms: rr.ms)
                         }
                     }
                     self.emitSnapshotIfNeeded(force: !output.events.isEmpty)
                 } else {
                     // ECG is flowing but noisy (no clean R-peaks for >= 4 s): keep HRV/DFA-alpha1 fed with H10 RR
                     self.pendingRR.append(contentsOf: rrIntervals)
+                    if self.isNightActive {
+                        for rr in rrIntervals where rr.ms.isFinite && rr.ms > 0 {
+                            self.appendNightRawRRIfUnique(t: rr.t, ms: rr.ms)
+                        }
+                    }
                     self.emitSnapshotIfNeeded(force: false)
                 }
             } else {
@@ -191,11 +199,15 @@ final class AnalysisPipeline {
 
     // MARK: - Private Helpers (queue-only)
 
-    private func checkForGapAndResetIfNeeded(firstTimestamp: Timestamp) {
+    /// Returns `true` if the packet timestamp is acceptable, `false` to discard small negative deltas (`-5 < gap < 0`).
+    private func checkForGapAndResetIfNeeded(firstTimestamp: Timestamp) -> Bool {
         if let prev = lastDataTimestamp {
             let gap = firstTimestamp - prev
-            if gap > 5.0 || gap < -5.0 {
-                if gap < -5.0 {
+            if gap > -5.0 && gap < 0.0 {
+                return false
+            }
+            if gap > 5.0 || gap <= -5.0 {
+                if gap <= -5.0 {
                     ecgBuffer.clear()
                 }
                 // Drain any completed epochs before resetting so overnight BLE reconnects never drop epochs
@@ -206,6 +218,15 @@ final class AnalysisPipeline {
                 analyzer.reset()
             }
         }
+        return true
+    }
+
+    private func appendNightRawRRIfUnique(t: Timestamp, ms: Double) {
+        if let lastT = lastNightRawRRTimestamp, abs(t - lastT) < 0.005 {
+            return
+        }
+        lastNightRawRRTimestamp = t
+        pendingNightRawRR.append(RawSleepRR(t: t, ms: ms, source: .stream))
     }
 
     private func collectAnalyzerOutput(_ output: AnalyzerOutput, deriveRRFromBeats: Bool) {
@@ -220,7 +241,7 @@ final class AnalysisPipeline {
                             lastCleanECGBeatUptime = nowUptime
                         }
                         if isNightActive {
-                            pendingNightRawRR.append(RawSleepRR(t: beat.t, ms: rrMs, source: .stream))
+                            appendNightRawRRIfUnique(t: beat.t, ms: rrMs)
                         }
                     }
                 }

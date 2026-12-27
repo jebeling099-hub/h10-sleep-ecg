@@ -65,14 +65,17 @@ final class ECGRingBuffer {
         let estimated = seconds < Double(capacity) ? Int(seconds * 140.0) + 16 : capacity
         result.reserveCapacity(min(count, max(0, estimated)))
 
-        let startIndex = (head - count + capacity) % capacity
-        for offset in 0..<count {
-            let idx = (startIndex + offset) % capacity
+        for step in 0..<count {
+            let idx = (newestIndex - step + capacity) % capacity
             let sample = storage[idx]
-            if sample.t >= cutoff && sample.t <= newestTimestamp {
+            if sample.t < cutoff {
+                break
+            }
+            if sample.t <= newestTimestamp {
                 result.append(sample)
             }
         }
+        result.reverse()
         return result
     }
 }

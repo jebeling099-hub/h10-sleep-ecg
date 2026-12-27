@@ -19,9 +19,12 @@ struct SessionsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .padding(.horizontal)
-                .padding(.vertical, 10)
-                .background(AppTheme.screenBackground)
+                .padding(.horizontal, AppSpacing.lg)
+                .padding(.vertical, AppSpacing.sm)
+                .background(.bar)
+                .overlay(alignment: .bottom) {
+                    Divider().opacity(0.4)
+                }
 
                 switch selectedSegment {
                 case .sleep:

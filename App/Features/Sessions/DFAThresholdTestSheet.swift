@@ -31,6 +31,8 @@ struct DFAThresholdTestSheet: View {
     @State private var statusNote: String?
 
     @State private var timer: Timer?
+    @State private var testStartDate: Date?
+    @State private var stepStartDate: Date?
     @State private var lastSampleAt: Date = .distantPast
 
     private let stepDescriptions: [String] = [
@@ -157,7 +159,7 @@ struct DFAThresholdTestSheet: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.orange)
-            .disabled(engine.connection != .connected)
+            .disabled(engine.connection != .connected || engine.activeSession != nil || engine.activeActivity != nil)
 
             if let prev = savedLastResult {
                 VStack(alignment: .leading, spacing: 10) {
@@ -420,6 +422,11 @@ struct DFAThresholdTestSheet: View {
     // MARK: - Test Control
 
     private func startTest() {
+        guard engine.activeSession == nil, engine.activeActivity == nil else {
+            statusNote = "Bitte zuerst die laufende Aufzeichnung beenden."
+            return
+        }
+        let now = Date()
         currentStep = 1
         stepElapsedSec = 0
         totalElapsedSec = 0
@@ -427,7 +434,9 @@ struct DFAThresholdTestSheet: View {
         latestDFAResult = nil
         testResult = nil
         statusNote = nil
-        lastSampleAt = Date()
+        testStartDate = now
+        stepStartDate = now
+        lastSampleAt = now
         phase = .running
 
         if voicePromptsEnabled {
@@ -435,19 +444,25 @@ struct DFAThresholdTestSheet: View {
         }
 
         stopTimer()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+        let newTimer = Timer(timeInterval: 1.0, repeats: true) { _ in
             Task { @MainActor in
                 tick()
             }
         }
+        RunLoop.main.add(newTimer, forMode: .common)
+        timer = newTimer
     }
 
     private func tick() {
         guard phase == .running else { return }
-        totalElapsedSec += 1
-        stepElapsedSec += 1
-
         let now = Date()
+        if let testStart = testStartDate {
+            totalElapsedSec = max(0, Int(now.timeIntervalSince(testStart)))
+        }
+        if let stepStart = stepStartDate {
+            stepElapsedSec = max(0, Int(now.timeIntervalSince(stepStart)))
+        }
+
         if now.timeIntervalSince(lastSampleAt) >= 15.0 {
             lastSampleAt = now
             sampleDFA(at: now)
@@ -464,6 +479,7 @@ struct DFAThresholdTestSheet: View {
 
     private func advanceStep() {
         currentStep += 1
+        stepStartDate = Date()
         stepElapsedSec = 0
         if voicePromptsEnabled {
             engine.speakCoachAnnouncement("Stufe \(currentStep) von \(totalSteps). Tempo jetzt leicht erhöhen.")

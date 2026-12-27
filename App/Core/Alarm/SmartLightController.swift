@@ -163,22 +163,31 @@ final class SmartLightController {
         lastSendDate = now
 
         let isFirstOn = !hasTurnedOnInCurrentRamp
-        hasTurnedOnInCurrentRamp = true
 
         activeTask?.cancel()
         let snapshotConfig = config
-        activeTask = Task {
+        activeTask = Task { @MainActor [weak self] in
+            guard let self = self else { return }
             if isFirstOn && snapshotConfig.provider == .philipsHue {
                 // Pre-initialize Hue/Innr bulb at minimum brightness (1) and warmest 2000 K before ramping up
                 // so third-party Zigbee bulbs never pre-flash at their last used bright state.
-                await sendLightState(config: snapshotConfig, on: true, progress: 0.0, transitionTime: 10)
+                let preInitOK = await self.sendLightState(config: snapshotConfig, on: true, progress: 0.0, transitionTime: 10)
+                if preInitOK {
+                    self.hasTurnedOnInCurrentRamp = true
+                }
                 if clamped > 0.02 {
                     try? await Task.sleep(nanoseconds: 250_000_000)
                     guard !Task.isCancelled else { return }
-                    await sendLightState(config: snapshotConfig, on: true, progress: clamped, transitionTime: 30)
+                    let ok = await self.sendLightState(config: snapshotConfig, on: true, progress: clamped, transitionTime: 30)
+                    if ok {
+                        self.hasTurnedOnInCurrentRamp = true
+                    }
                 }
             } else {
-                await sendLightState(config: snapshotConfig, on: true, progress: clamped, transitionTime: 30)
+                let ok = await self.sendLightState(config: snapshotConfig, on: true, progress: clamped, transitionTime: 30)
+                if ok {
+                    self.hasTurnedOnInCurrentRamp = true
+                }
             }
         }
     }
@@ -230,19 +239,22 @@ final class SmartLightController {
     func testSunriseFlash() {
         guard isEnabled else { return }
         stopTestRamp(turnOffLamp: false)
+        activeTask?.cancel()
         isWorking = true
         statusMessage = "Teste Lampe…"
         statusIsError = false
         let snapshotConfig = config
-        Task {
-            let ok = await sendLightState(config: snapshotConfig, on: true, progress: 0.65, transitionTime: 10)
-            isWorking = false
+        activeTask = Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            let ok = await self.sendLightState(config: snapshotConfig, on: true, progress: 0.65, transitionTime: 10)
+            guard !Task.isCancelled else { return }
+            self.isWorking = false
             if ok {
-                statusIsError = false
-                statusMessage = "Test erfolgreich – Lampe hat reagiert."
-            } else if statusMessage == "Teste Lampe…" {
-                statusIsError = true
-                statusMessage = "Keine Antwort von der Lampe. Prüfe IP/URL, WLAN und Berechtigung „Lokales Netzwerk“."
+                self.statusIsError = false
+                self.statusMessage = "Test erfolgreich – Lampe hat reagiert."
+            } else if self.statusMessage == "Teste Lampe…" {
+                self.statusIsError = true
+                self.statusMessage = "Keine Antwort von der Lampe. Prüfe IP/URL, WLAN und Berechtigung „Lokales Netzwerk“."
             }
         }
     }
@@ -511,10 +523,14 @@ final class SmartLightController {
     }
 
     private func sanitizeHost(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "http://", with: "")
-            .replacingOccurrences(of: "https://", with: "")
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var host = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = host.lowercased()
+        if lower.hasPrefix("https://") {
+            host = String(host.dropFirst("https://".count))
+        } else if lower.hasPrefix("http://") {
+            host = String(host.dropFirst("http://".count))
+        }
+        return host.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
     private func persistConfig() {

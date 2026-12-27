@@ -41,15 +41,21 @@ struct ECGPaperCanvas: View {
     }
 
     private var clampedZoom: CGFloat {
-        min(3.0, max(0.5, horizontalZoom))
+        guard horizontalZoom.isFinite else { return 1.0 }
+        return min(3.0, max(0.5, horizontalZoom))
     }
 
     private var effectivePointsPerMMX: CGFloat {
-        pointsPerMM * clampedZoom
+        let base = pointsPerMM.isFinite && pointsPerMM > 0 ? pointsPerMM : 4.0
+        return base * clampedZoom
     }
 
     var body: some View {
         Canvas { context, size in
+            guard size.width > 0, size.height > 0,
+                  pointsPerMM.isFinite, pointsPerMM > 0,
+                  clampedZoom.isFinite,
+                  durationSeconds.isFinite, durationSeconds > 0 else { return }
             drawPaperGrid(in: &context, size: size)
             drawWaveform(in: &context, size: size)
             drawBeatMarkers(in: &context, size: size)
@@ -230,7 +236,7 @@ struct ECGPaperCanvas: View {
             let resolved = context.resolve(
                 Text(labelText)
                     .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundColor(beat.cls == .sves ? .black : .white)
+                    .foregroundColor((beat.cls == .sves || beat.cls == .ves) ? .black : .white)
             )
             context.draw(resolved, at: CGPoint(x: x, y: 12), anchor: .center)
         }
@@ -339,10 +345,10 @@ struct ECGMiniStripView: View {
             )
         }
         .frame(height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.tileRadius * 0.65, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.red.opacity(0.25), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: AppTheme.tileRadius * 0.65, style: .continuous)
+                .stroke(Color.red.opacity(0.22), lineWidth: 0.6)
         )
     }
 }
@@ -410,7 +416,9 @@ struct ZoomableECGSnippetView: View {
     }
 
     private var effectiveZoom: CGFloat {
-        min(3.0, max(0.5, zoomScale * gestureMagnification))
+        let product = zoomScale * gestureMagnification
+        guard product.isFinite else { return 1.0 }
+        return min(3.0, max(0.5, product))
     }
 
     private struct StripTile: Identifiable {
@@ -421,6 +429,24 @@ struct ZoomableECGSnippetView: View {
         let beats: [Beat]
     }
 
+    /// Binary-search slice of a time-sorted array in O(log N + K) instead of O(N) filtering per tile.
+    private static func sliceByTime<T>(_ items: [T], from loT: Timestamp, to hiT: Timestamp, time: (T) -> Timestamp) -> [T] {
+        guard !items.isEmpty else { return [] }
+        var lo = 0
+        var hi = items.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if time(items[mid]) < loT { lo = mid + 1 } else { hi = mid }
+        }
+        let startIdx = lo
+        hi = items.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if time(items[mid]) <= hiT { lo = mid + 1 } else { hi = mid }
+        }
+        return startIdx < lo ? Array(items[startIdx..<lo]) : []
+    }
+
     /// Split long strips into 5-second tiles so individual SwiftUI `Canvas` Metal textures
     /// stay well under iOS's 16,384 px hardware limit even at 3.0× zoom on @3x displays.
     private var tiles: [StripTile] {
@@ -428,6 +454,7 @@ struct ZoomableECGSnippetView: View {
         let tileDur = 5.0
         let tileCount = max(1, Int(ceil(totalDur / tileDur)))
         let overlap = 0.25
+        let sortedBeats = beats.sorted { $0.t < $1.t }
         var result: [StripTile] = []
         result.reserveCapacity(tileCount)
 
@@ -436,8 +463,8 @@ struct ZoomableECGSnippetView: View {
             let remaining = max(0.5, (startTime + totalDur) - tStart)
             let dur = min(tileDur, remaining)
             let tEnd = tStart + dur
-            let tileSamples = samples.filter { $0.t >= tStart - overlap && $0.t <= tEnd + overlap }
-            let tileBeats = beats.filter { $0.t >= tStart - 1.5 && $0.t <= tEnd + 1.5 }
+            let tileSamples = Self.sliceByTime(samples, from: tStart - overlap, to: tEnd + overlap) { $0.t }
+            let tileBeats = Self.sliceByTime(sortedBeats, from: tStart - 1.5, to: tEnd + 1.5) { $0.t }
             result.append(StripTile(id: idx, start: tStart, duration: dur, samples: tileSamples, beats: tileBeats))
         }
         return result
@@ -497,10 +524,11 @@ struct ZoomableECGSnippetView: View {
                     }
             )
             .onTapGesture(count: 2) {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
                     zoomScale = 1.0
                 }
             }
+            .sensoryFeedback(.impact(flexibility: .soft), trigger: zoomScale == 1.0)
 
             HStack(spacing: 6) {
                 if showPausedBadge {

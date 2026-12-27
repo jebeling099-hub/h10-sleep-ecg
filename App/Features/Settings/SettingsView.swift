@@ -37,6 +37,8 @@ struct SettingsView: View {
     // Running Shoe Manager
     @State private var newShoeName: String = ""
     @State private var newShoeMaxKm: Int = 700
+    @State private var shoeStatusMessage: String?
+    @State private var showStravaDisconnectAlert: Bool = false
     @State private var maxHRRecalcMessage: String?
 
     // Gemini API Settings (Keychain-backed)
@@ -171,7 +173,7 @@ struct SettingsView: View {
                                 .foregroundStyle(tm.accentTint)
                         }
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, AppSpacing.xs)
                 }
                 .buttonStyle(.plain)
             }
@@ -180,6 +182,7 @@ struct SettingsView: View {
         } footer: {
             Text("Wechselt sofort zwischen dem klassischen Design, dem kontrastreichen OLED-Studio-Look für EKG/Daten und dem ruhigen Nordic-Calm-Design für Schlaf & Erholung.")
         }
+        .sensoryFeedback(.selection, trigger: tm.theme)
     }
 
     // MARK: - Device Section
@@ -662,11 +665,19 @@ struct SettingsView: View {
                         }
 
                     Button("Strava trennen", role: .destructive) {
-                        StravaAPIClient.shared.disconnect()
-                        isStravaConnected = false
-                        stravaAthlete = nil
-                        stravaStatusIsError = false
-                        stravaStatusMsg = "Strava-Verbindung getrennt."
+                        showStravaDisconnectAlert = true
+                    }
+                    .alert("Strava trennen?", isPresented: $showStravaDisconnectAlert) {
+                        Button("Abbrechen", role: .cancel) {}
+                        Button("Trennen", role: .destructive) {
+                            StravaAPIClient.shared.disconnect()
+                            isStravaConnected = false
+                            stravaAthlete = nil
+                            stravaStatusIsError = false
+                            stravaStatusMsg = "Strava-Verbindung getrennt."
+                        }
+                    } message: {
+                        Text("Die gespeicherte Strava-Verbindung auf diesem Gerät wird getrennt.")
                     }
                 }
             }
@@ -715,7 +726,7 @@ struct SettingsView: View {
                     .filter { $0.shoeName == shoe.name }
                     .reduce(0.0) { $0 + ($1.distanceMeters / 1000.0) } + shoe.initialKm
                 let pct = min(1.0, loggedKm / max(1.0, shoe.maxKm))
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: AppSpacing.sm) {
                     HStack {
                         Text(shoe.name)
                             .font(.subheadline.weight(.semibold))
@@ -735,10 +746,16 @@ struct SettingsView: View {
                     ProgressView(value: pct, total: 1.0)
                         .tint(pct >= 0.9 ? .red : .orange)
                 }
+                .padding(.vertical, AppSpacing.xs)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     for s in shoes { s.isDefault = (s.id == shoe.id) }
-                    try? modelContext.save()
+                    do {
+                        try modelContext.save()
+                        shoeStatusMessage = nil
+                    } catch {
+                        shoeStatusMessage = "Speichern fehlgeschlagen: \(error.localizedDescription)"
+                    }
                 }
             }
             .onDelete { offsets in
@@ -750,11 +767,19 @@ struct SettingsView: View {
                    let nextDefault = shoes.first(where: { !deletedIDSet.contains($0.id) }) {
                     nextDefault.isDefault = true
                 }
-                try? modelContext.save()
-                for id in deletedIDs {
-                    AppSyncManager.shared.recordDeletedShoe(id, context: modelContext)
+                do {
+                    try modelContext.save()
+                    for id in deletedIDs {
+                        AppSyncManager.shared.recordDeletedShoe(id, context: modelContext)
+                    }
+                    shoeStatusMessage = nil
+                } catch {
+                    shoeStatusMessage = "Löschen fehlgeschlagen: \(error.localizedDescription)"
                 }
             }
+
+            Stepper("Ziel-Laufleistung: \(newShoeMaxKm) km", value: $newShoeMaxKm, in: 300...1500, step: 50)
+                .font(.subheadline)
 
             HStack {
                 TextField("Neuer Laufschuh (z. B. Pegasus 41)", text: $newShoeName)
@@ -762,16 +787,27 @@ struct SettingsView: View {
                     let trimmed = newShoeName.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
                     guard !shoes.contains(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) else {
-                        newShoeName = ""
+                        shoeStatusMessage = "Ein Schuh mit diesem Namen existiert bereits."
                         return
                     }
                     let shoe = ShoeRecord(name: trimmed, maxKm: Double(newShoeMaxKm), isDefault: shoes.isEmpty)
                     modelContext.insert(shoe)
-                    try? modelContext.save()
-                    AppSyncManager.shared.syncIfConfigured(context: modelContext, silent: true)
-                    newShoeName = ""
+                    do {
+                        try modelContext.save()
+                        AppSyncManager.shared.syncIfConfigured(context: modelContext, silent: true)
+                        newShoeName = ""
+                        shoeStatusMessage = nil
+                    } catch {
+                        shoeStatusMessage = "Schuh konnte nicht gespeichert werden: \(error.localizedDescription)"
+                    }
                 }
                 .disabled(newShoeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if let shoeMsg = shoeStatusMessage {
+                Text(shoeMsg)
+                    .font(.caption)
+                    .foregroundStyle(.red)
             }
         } header: {
             Text("Laufschuhe (Kilometer-Tracker)")

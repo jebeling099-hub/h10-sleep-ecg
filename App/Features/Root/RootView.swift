@@ -17,17 +17,35 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             if let storageError = engine.storageErrorMessage {
-                HStack(spacing: 8) {
+                HStack(spacing: AppSpacing.md) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                    Text(storageError)
-                        .font(.caption)
-                        .lineLimit(3)
+                        .font(.subheadline.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Speicherhinweis")
+                            .font(.caption.weight(.bold))
+                        Text(storageError)
+                            .font(.caption2)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 4)
+                    Button {
+                        engine.storageErrorMessage = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.bold))
+                            .frame(width: 28, height: 28)
+                            .background(Color.white.opacity(0.2), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Hinweis schließen")
                 }
                 .foregroundStyle(.white)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Color.red)
+                .padding(.horizontal, AppSpacing.lg)
+                .padding(.vertical, AppSpacing.sm)
+                .background(Color.red.gradient, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
+                .padding(.horizontal, AppSpacing.lg)
+                .padding(.top, AppSpacing.xs)
+                .padding(.bottom, AppSpacing.xs)
             }
 
             TabView(selection: $router.selectedTab) {
@@ -65,7 +83,7 @@ struct RootView: View {
                     }
                     .tag(AppTab.aiCoach)
             }
-            .sheet(item: $router.activeSheet) { sheet in
+            .sheet(item: activeSheetBinding) { sheet in
                 switch sheet {
                 case .settings:
                     SettingsView(isPresentedInSheet: true)
@@ -74,7 +92,7 @@ struct RootView: View {
                 }
             }
         }
-        .sheet(isPresented: disclaimerPresentedBinding) {
+        .sheet(isPresented: .constant(!hasAcceptedDisclaimer)) {
             DisclaimerSheet {
                 hasAcceptedDisclaimer = true
             }
@@ -89,14 +107,10 @@ struct RootView: View {
         }
     }
 
-    private var disclaimerPresentedBinding: Binding<Bool> {
+    private var activeSheetBinding: Binding<RootSheet?> {
         Binding(
-            get: { !hasAcceptedDisclaimer },
-            set: { newValue in
-                if !newValue {
-                    hasAcceptedDisclaimer = true
-                }
-            }
+            get: { hasAcceptedDisclaimer ? router.activeSheet : nil },
+            set: { router.activeSheet = $0 }
         )
     }
 }
@@ -129,18 +143,36 @@ private struct DisclaimerSheet: View {
                     Text("Kein Medizinprodukt")
                         .font(.headline)
 
-                    Text(DisclaimerCopy.fullText)
-                        .font(.body)
-                        .foregroundStyle(.primary)
+                    VStack(alignment: .leading, spacing: AppSpacing.md) {
+                        disclaimerRow(
+                            icon: "cross.case.fill",
+                            color: .red,
+                            title: "Keine medizinische Diagnose",
+                            detail: "Diese App ist kein Medizinprodukt und nicht für medizinische Diagnosen oder Notfallüberwachung zugelassen."
+                        )
+                        disclaimerRow(
+                            icon: "waveform.path.ecg",
+                            color: .orange,
+                            title: "Heuristische Auswertung",
+                            detail: "Rhythmus-Hinweise (VES, SVES, Pausen, VHF-Verdacht) und Schlafphasen können falsch-positive oder falsch-negative Ergebnisse liefern."
+                        )
+                        disclaimerRow(
+                            icon: "phone.fill",
+                            color: .indigo,
+                            title: "Im Zweifel ärztlich abklären",
+                            detail: "Bei Beschwerden, Schwindel, Brustschmerzen oder Atemnot wende dich bitte sofort an eine Ärztin, einen Arzt oder den Notruf."
+                        )
+                    }
+                    .appCard(padding: AppSpacing.lg)
 
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: AppSpacing.sm) {
                         Label("Polar H10 Brustgurt vor dem Anlegen leicht befeuchten.", systemImage: "drop.fill")
                         Label("Alle Daten bleiben lokal auf diesem Gerät.", systemImage: "lock.shield.fill")
                     }
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .appCard(padding: 14)
+                    .appCard(padding: AppSpacing.lg)
                 }
                 .ipadReadableContainer(maxWidth: 620)
                 .padding()
@@ -150,15 +182,33 @@ private struct DisclaimerSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom) {
                 Button(action: onAccept) {
-                    Text("Verstanden")
+                    Text("Verstanden & Fortfahren")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                        .padding(.vertical, AppSpacing.md)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.indigo)
                 .padding()
                 .background(.ultraThinMaterial)
+            }
+        }
+    }
+
+    private func disclaimerRow(icon: String, color: Color, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: AppSpacing.md) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(color)
+                .frame(width: 30, height: 30)
+                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

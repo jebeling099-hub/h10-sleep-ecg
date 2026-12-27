@@ -2,16 +2,23 @@ import SwiftUI
 import H10Analysis
 
 extension RhythmEventType {
+    /// Contrast-safe amber/ochre for light backgrounds while staying bright in dark mode.
+    static let accessibleAmber = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 1.0, green: 0.80, blue: 0.25, alpha: 1.0)
+            : UIColor(red: 0.72, green: 0.46, blue: 0.0, alpha: 1.0)
+    })
+
     var color: Color {
         switch self {
         case .ves:
             return .orange
         case .sves:
-            return .yellow
+            return Self.accessibleAmber
         case .vesCouplet:
-            return .red
+            return Color(red: 0.90, green: 0.22, blue: 0.22)
         case .bigeminy, .trigeminy:
-            return .orange
+            return Color(red: 0.92, green: 0.42, blue: 0.10)
         case .afibSuspected:
             return .red
         case .bradycardia:
@@ -59,7 +66,7 @@ extension SignalQuality {
     var color: Color {
         switch self {
         case .good: return .green
-        case .fair: return .yellow
+        case .fair: return RhythmEventType.accessibleAmber
         case .poor: return .orange
         case .noContact: return .red
         }

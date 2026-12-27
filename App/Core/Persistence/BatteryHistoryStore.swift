@@ -45,6 +45,8 @@ final class BatteryHistoryStore {
     }
 
     private let defaults = UserDefaults.standard
+    private var lastPersistDate: Date = .distantPast
+    private let persistInterval: TimeInterval = 300.0
 
     private(set) var currentCellInstalledAt: Date
     private(set) var currentCellTotalHours: Double
@@ -90,7 +92,7 @@ final class BatteryHistoryStore {
         return valid.reduce(0.0) { $0 + $1.totalHoursUsed } / Double(valid.count)
     }
 
-    func recordRuntime(dtHours: Double, isHighFreqECG: Bool) {
+    func recordRuntime(dtHours: Double, isHighFreqECG: Bool, persistNow: Bool = false) {
         guard dtHours.isFinite, dtHours > 0, dtHours <= 1.0 else { return }
         currentCellTotalHours += dtHours
         if isHighFreqECG {
@@ -98,9 +100,16 @@ final class BatteryHistoryStore {
         } else {
             currentCellLowPower1HzHours += dtHours
         }
+        if persistNow || Date().timeIntervalSince(lastPersistDate) >= persistInterval {
+            flush()
+        }
+    }
+
+    func flush() {
         defaults.set(currentCellTotalHours, forKey: Keys.totalHours)
         defaults.set(currentCellECG130Hours, forKey: Keys.ecg130Hours)
         defaults.set(currentCellLowPower1HzHours, forKey: Keys.low1HzHours)
+        lastPersistDate = Date()
     }
 
     func logBatterySwap(note: String = "CR2025") {
@@ -129,6 +138,7 @@ final class BatteryHistoryStore {
         defaults.set(0.0, forKey: Keys.totalHours)
         defaults.set(0.0, forKey: Keys.ecg130Hours)
         defaults.set(0.0, forKey: Keys.low1HzHours)
+        lastPersistDate = now
         persistHistory()
     }
 
