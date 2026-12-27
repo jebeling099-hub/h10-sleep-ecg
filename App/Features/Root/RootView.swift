@@ -29,7 +29,7 @@ struct RootView: View {
                     }
                     Spacer(minLength: 4)
                     Button {
-                        engine.storageErrorMessage = nil
+                        engine.dismissStorageError()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.caption.weight(.bold))

@@ -164,7 +164,7 @@ struct ActivityReportMapView: View {
         return RouteSegmentBuilder.build(
             routePoints: routePoints,
             maxHR: maxHR,
-            restingHR: AppEngine.shared.zoneRestingHR,
+            restingHR: AppEngine.shared.zoneRestingHR ?? 58.0,
             colorMode: colorMode
         )
     }

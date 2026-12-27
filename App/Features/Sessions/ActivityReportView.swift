@@ -1151,7 +1151,8 @@ struct ActivityReportView: View {
             VStack(spacing: 2) {
                 ForEach(Array(splits.enumerated()), id: \.element.id) { idx, sp in
                     let barFraction: CGFloat = {
-                        guard let pace = sp.paceSecondsPerKm, pace.isFinite, pace > 60 && pace < 2400 else { return 0 }
+                        let pace = sp.paceSecondsPerKm
+                        guard pace.isFinite, pace > 60 && pace < 2400 else { return 0 }
                         if slowestPace - fastestPace < 2.0 { return 0.85 }
                         let normalized = (slowestPace - pace) / paceSpan
                         return max(0.20, min(1.0, CGFloat(normalized)))
@@ -1397,7 +1398,7 @@ struct ActivityReportView: View {
         cachedMapSegments = RouteSegmentBuilder.build(
             routePoints: decodedRoute,
             maxHR: engine.estimatedMaxHR,
-            restingHR: engine.zoneRestingHR,
+            restingHR: engine.zoneRestingHR ?? 58.0,
             colorMode: mapColorMode
         )
     }

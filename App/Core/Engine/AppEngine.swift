@@ -41,6 +41,10 @@ final class AppEngine {
     private(set) var activeSession: SleepSessionRecord?
     private(set) var isFinishingSession: Bool = false
     private(set) var storageErrorMessage: String?
+
+    func dismissStorageError() {
+        storageErrorMessage = nil
+    }
     private(set) var isSmartAlarmArmed: Bool = false
     private(set) var smartAlarmTargetDate: Date?
     private(set) var isSmartAlarmRinging: Bool = false
