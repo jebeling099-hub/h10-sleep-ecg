@@ -82,57 +82,45 @@ struct RootView: View {
                 .padding(.bottom, AppSpacing.xs)
             }
 
-            // Native UIScrollView-backed paging with all 5 tabs kept mounted in an HStack:
-            // eliminates the UIPageViewController mid-swipe hitch for smooth 60/120 Hz paging.
+            // Native UIScrollView-backed paging with all 5 tabs isolated inside an Equatable strip:
+            // changing the active tab highlight at the crossing point NEVER re-renders the 5 heavy tabs.
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 0) {
-                    NavigationStack {
-                        SleepView()
-                    }
-                    .containerRelativeFrame(.horizontal)
-                    .id(AppTab.sleep)
-
-                    NavigationStack {
-                        ActivityView()
-                    }
-                    .containerRelativeFrame(.horizontal)
-                    .id(AppTab.activity)
-
-                    TrendsHubView()
-                        .containerRelativeFrame(.horizontal)
-                        .id(AppTab.trends)
-
-                    LiveView()
-                        .containerRelativeFrame(.horizontal)
-                        .id(AppTab.live)
-
-                    AICoachHubView()
-                        .containerRelativeFrame(.horizontal)
-                        .id(AppTab.aiCoach)
-                }
-                .scrollTargetLayout()
+                TabPagesStrip()
+                    .equatable()
+                    .scrollTargetLayout()
             }
             .scrollTargetBehavior(.paging)
             .scrollPosition(id: $scrollPositionTab)
             .scrollBounceBehavior(.basedOnSize)
             .ignoresSafeArea(edges: .bottom)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                AppBottomTabBar(selectedTab: $router.selectedTab)
+                AppBottomTabBar(
+                    activeTab: scrollPositionTab ?? router.selectedTab,
+                    onSelect: { tab in
+                        guard (scrollPositionTab ?? router.selectedTab) != tab else { return }
+                        withAnimation(.easeOut(duration: 0.26)) {
+                            scrollPositionTab = tab
+                        }
+                    }
+                )
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .onChange(of: scrollPositionTab) { _, newValue in
-                if let newValue, router.selectedTab != newValue {
-                    router.selectedTab = newValue
+                guard let newValue, router.selectedTab != newValue else { return }
+                // Defer Observable router sync by one runloop tick so the UIScrollView snap frame stays 120 Hz smooth.
+                Task { @MainActor in
+                    if router.selectedTab != newValue {
+                        router.selectedTab = newValue
+                    }
                 }
             }
             .onChange(of: router.selectedTab) { _, newTab in
                 if scrollPositionTab != newTab {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                    withAnimation(.easeOut(duration: 0.26)) {
                         scrollPositionTab = newTab
                     }
                 }
             }
-            .sensoryFeedback(.selection, trigger: router.selectedTab)
             .sheet(item: activeSheetBinding) { sheet in
                 switch sheet {
                 case .settings:
@@ -148,7 +136,6 @@ struct RootView: View {
             }
             .interactiveDismissDisabled(true)
         }
-        .animation(.easeInOut(duration: 0.2), value: AppThemeManager.shared.theme)
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 engine.resumeSmartAlarmAudioIfNeededOnForeground()
@@ -165,20 +152,51 @@ struct RootView: View {
     }
 }
 
+/// Isolated Equatable container so bottom-bar/router state changes during a swipe
+/// never invalidate or re-measure the 5 heavy NavigationStack tab subtrees.
+private struct TabPagesStrip: View, Equatable {
+    static func == (lhs: TabPagesStrip, rhs: TabPagesStrip) -> Bool { true }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            NavigationStack {
+                SleepView()
+            }
+            .containerRelativeFrame(.horizontal)
+            .id(AppTab.sleep)
+
+            NavigationStack {
+                ActivityView()
+            }
+            .containerRelativeFrame(.horizontal)
+            .id(AppTab.activity)
+
+            TrendsHubView()
+                .containerRelativeFrame(.horizontal)
+                .id(AppTab.trends)
+
+            LiveView()
+                .containerRelativeFrame(.horizontal)
+                .id(AppTab.live)
+
+            AICoachHubView()
+                .containerRelativeFrame(.horizontal)
+                .id(AppTab.aiCoach)
+        }
+    }
+}
+
 private struct AppBottomTabBar: View {
-    @Binding var selectedTab: AppTab
-    @Namespace private var tabHighlight
+    let activeTab: AppTab
+    let onSelect: (AppTab) -> Void
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(AppTab.allCases) { tab in
-                let isSelected = (selectedTab == tab)
+                let isSelected = (activeTab == tab)
                 let itemColor = isSelected ? tab.accentColor : tab.accentColor.opacity(0.55)
                 Button {
-                    guard selectedTab != tab else { return }
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                        selectedTab = tab
-                    }
+                    onSelect(tab)
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: tab.iconName)
@@ -191,13 +209,11 @@ private struct AppBottomTabBar: View {
                     .foregroundStyle(itemColor)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
-                    .background {
-                        if isSelected {
-                            Capsule(style: .continuous)
-                                .fill(tab.accentColor.opacity(0.14))
-                                .matchedGeometryEffect(id: "activeTabPill", in: tabHighlight)
-                        }
-                    }
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(tab.accentColor)
+                            .opacity(isSelected ? 0.14 : 0.0)
+                    )
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -205,6 +221,7 @@ private struct AppBottomTabBar: View {
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
+        .animation(.easeOut(duration: 0.15), value: activeTab)
         .padding(.horizontal, AppSpacing.sm)
         .padding(.vertical, 4)
         .background(.ultraThinMaterial)
