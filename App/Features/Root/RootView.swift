@@ -1,11 +1,33 @@
 import SwiftUI
 
-enum AppTab: Hashable {
-    case sleep
-    case activity
-    case trends
-    case live
-    case aiCoach
+enum AppTab: Int, Hashable, CaseIterable, Identifiable {
+    case sleep = 0
+    case activity = 1
+    case trends = 2
+    case live = 3
+    case aiCoach = 4
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .sleep: return "Schlaf"
+        case .activity: return "Aktivität"
+        case .trends: return "Trends"
+        case .live: return "Live & EKG"
+        case .aiCoach: return "KI-Coach"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .sleep: return "moon.stars.fill"
+        case .activity: return "figure.run"
+        case .trends: return "chart.xyaxis.line"
+        case .live: return "waveform.path.ecg"
+        case .aiCoach: return "sparkles"
+        }
+    }
 }
 
 struct RootView: View {
@@ -52,37 +74,29 @@ struct RootView: View {
                 NavigationStack {
                     SleepView()
                 }
-                .tabItem {
-                    Label("Schlaf", systemImage: "moon.stars.fill")
-                }
                 .tag(AppTab.sleep)
 
                 NavigationStack {
                     ActivityView()
                 }
-                .tabItem {
-                    Label("Aktivität", systemImage: "figure.run")
-                }
                 .tag(AppTab.activity)
 
                 TrendsHubView()
-                    .tabItem {
-                        Label("Trends", systemImage: "chart.xyaxis.line")
-                    }
                     .tag(AppTab.trends)
 
                 LiveView()
-                    .tabItem {
-                        Label("Live & EKG", systemImage: "waveform.path.ecg")
-                    }
                     .tag(AppTab.live)
 
                 AICoachHubView()
-                    .tabItem {
-                        Label("KI-Coach", systemImage: "sparkles")
-                    }
                     .tag(AppTab.aiCoach)
             }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .ignoresSafeArea(edges: .bottom)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                AppBottomTabBar(selectedTab: $router.selectedTab)
+            }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .sensoryFeedback(.selection, trigger: router.selectedTab)
             .sheet(item: activeSheetBinding) { sheet in
                 switch sheet {
                 case .settings:
@@ -112,6 +126,48 @@ struct RootView: View {
             get: { hasAcceptedDisclaimer ? router.activeSheet : nil },
             set: { router.activeSheet = $0 }
         )
+    }
+}
+
+private struct AppBottomTabBar: View {
+    @Binding var selectedTab: AppTab
+    private let themeManager = AppThemeManager.shared
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(AppTab.allCases) { tab in
+                let isSelected = (selectedTab == tab)
+                Button {
+                    guard selectedTab != tab else { return }
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        selectedTab = tab
+                    }
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: tab.iconName)
+                            .font(.system(size: 19, weight: isSelected ? .semibold : .regular))
+                            .symbolEffect(.bounce, value: isSelected)
+                        Text(tab.title)
+                            .font(.caption2.weight(isSelected ? .semibold : .regular))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .foregroundStyle(isSelected ? themeManager.accentTint : Color.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, AppSpacing.xs)
+        .padding(.top, 2)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) {
+            Divider().opacity(0.35)
+        }
     }
 }
 
