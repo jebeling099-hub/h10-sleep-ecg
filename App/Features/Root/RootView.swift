@@ -28,6 +28,17 @@ enum AppTab: Int, Hashable, CaseIterable, Identifiable {
         case .aiCoach: return "sparkles"
         }
     }
+
+    /// Signature color matching each tab's content & hero card.
+    var accentColor: Color {
+        switch self {
+        case .sleep: return .indigo
+        case .activity: return .orange
+        case .trends: return .teal
+        case .live: return .red
+        case .aiCoach: return .purple
+        }
+    }
 }
 
 struct RootView: View {
@@ -35,6 +46,7 @@ struct RootView: View {
     @AppStorage("hasAcceptedDisclaimer") private var hasAcceptedDisclaimer = false
     @Bindable private var router = AppRouter.shared
     private let engine = AppEngine.shared
+    @State private var scrollPositionTab: AppTab? = AppRouter.shared.selectedTab
 
     var body: some View {
         VStack(spacing: 0) {
@@ -70,32 +82,56 @@ struct RootView: View {
                 .padding(.bottom, AppSpacing.xs)
             }
 
-            TabView(selection: $router.selectedTab) {
-                NavigationStack {
-                    SleepView()
+            // Native UIScrollView-backed paging with all 5 tabs kept mounted in an HStack:
+            // eliminates the UIPageViewController mid-swipe hitch for smooth 60/120 Hz paging.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    NavigationStack {
+                        SleepView()
+                    }
+                    .containerRelativeFrame(.horizontal)
+                    .id(AppTab.sleep)
+
+                    NavigationStack {
+                        ActivityView()
+                    }
+                    .containerRelativeFrame(.horizontal)
+                    .id(AppTab.activity)
+
+                    TrendsHubView()
+                        .containerRelativeFrame(.horizontal)
+                        .id(AppTab.trends)
+
+                    LiveView()
+                        .containerRelativeFrame(.horizontal)
+                        .id(AppTab.live)
+
+                    AICoachHubView()
+                        .containerRelativeFrame(.horizontal)
+                        .id(AppTab.aiCoach)
                 }
-                .tag(AppTab.sleep)
-
-                NavigationStack {
-                    ActivityView()
-                }
-                .tag(AppTab.activity)
-
-                TrendsHubView()
-                    .tag(AppTab.trends)
-
-                LiveView()
-                    .tag(AppTab.live)
-
-                AICoachHubView()
-                    .tag(AppTab.aiCoach)
+                .scrollTargetLayout()
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $scrollPositionTab)
+            .scrollBounceBehavior(.basedOnSize)
             .ignoresSafeArea(edges: .bottom)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 AppBottomTabBar(selectedTab: $router.selectedTab)
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
+            .onChange(of: scrollPositionTab) { _, newValue in
+                if let newValue, router.selectedTab != newValue {
+                    router.selectedTab = newValue
+                }
+            }
+            .onChange(of: router.selectedTab) { _, newTab in
+                if scrollPositionTab != newTab {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                        scrollPositionTab = newTab
+                    }
+                }
+            }
             .sensoryFeedback(.selection, trigger: router.selectedTab)
             .sheet(item: activeSheetBinding) { sheet in
                 switch sheet {
@@ -131,30 +167,37 @@ struct RootView: View {
 
 private struct AppBottomTabBar: View {
     @Binding var selectedTab: AppTab
-    private let themeManager = AppThemeManager.shared
+    @Namespace private var tabHighlight
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
             ForEach(AppTab.allCases) { tab in
                 let isSelected = (selectedTab == tab)
+                let itemColor = isSelected ? tab.accentColor : tab.accentColor.opacity(0.55)
                 Button {
                     guard selectedTab != tab else { return }
-                    withAnimation(.easeInOut(duration: 0.22)) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                         selectedTab = tab
                     }
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: tab.iconName)
                             .font(.system(size: 19, weight: isSelected ? .semibold : .regular))
-                            .symbolEffect(.bounce, value: isSelected)
                         Text(tab.title)
-                            .font(.caption2.weight(isSelected ? .semibold : .regular))
+                            .font(.caption2.weight(isSelected ? .bold : .medium))
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                     }
-                    .foregroundStyle(isSelected ? themeManager.accentTint : Color.secondary)
+                    .foregroundStyle(itemColor)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
+                    .padding(.vertical, 6)
+                    .background {
+                        if isSelected {
+                            Capsule(style: .continuous)
+                                .fill(tab.accentColor.opacity(0.14))
+                                .matchedGeometryEffect(id: "activeTabPill", in: tabHighlight)
+                        }
+                    }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -162,8 +205,8 @@ private struct AppBottomTabBar: View {
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(.horizontal, AppSpacing.xs)
-        .padding(.top, 2)
+        .padding(.horizontal, AppSpacing.sm)
+        .padding(.vertical, 4)
         .background(.ultraThinMaterial)
         .overlay(alignment: .top) {
             Divider().opacity(0.35)
