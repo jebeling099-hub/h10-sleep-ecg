@@ -59,6 +59,7 @@ struct ActivityView: View {
         .toolbar {
             AppToolbarUtilities()
         }
+        .toolbarBackground(.hidden, for: .navigationBar)
         .navigationDestination(item: $openedActivity) { record in
             ActivityReportView(record: record)
         }

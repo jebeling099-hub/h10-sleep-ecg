@@ -14,10 +14,10 @@ enum AppTab: Int, Hashable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .sleep: return "Schlaf"
-        case .activity: return "Aktivität"
+        case .activity: return "Aktiv"
         case .trends: return "Trends"
-        case .live: return "Live & EKG"
-        case .aiCoach: return "KI-Coach"
+        case .live: return "Live"
+        case .aiCoach: return "Coach"
         }
     }
 
@@ -83,30 +83,29 @@ struct RootView: View {
                 .padding(.bottom, AppSpacing.xs)
             }
 
-            // Pure UIKit UIScrollView paging hosting 5 persistent UIHostingControllers:
-            // - True 120 Hz ProMotion deceleration with ZERO SwiftUI re-render at the crossing point.
-            // - `isDirectionalLockEnabled = true` + Auto Layout frameLayoutGuide ensures every inner
-            //   vertical ScrollView (ActivityView, SleepView, Trends, Live, KI-Coach) scrolls freely.
-            // - Stacked above `AppBottomTabBar` (instead of `.ignoresSafeArea`) so the bottom of every
-            //   page is always 100% visible and never overlapped by the tab bar.
-            HorizontalTabPager(selectedTab: $router.selectedTab, modelContainer: engine.modelContainer)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .sheet(item: activeSheetBinding) { sheet in
-                    switch sheet {
-                    case .settings:
-                        SettingsView(isPresentedInSheet: true)
-                    case .power:
-                        SensorPowerSheet()
+            // Full-bleed UIKit UIScrollView paging behind a floating glass-pill tab bar.
+            // Each child UIHostingController gets `additionalSafeAreaInsets.bottom = 76` so content
+            // scrolls visibly behind the translucent glass capsule and stops cleanly above it at the bottom.
+            ZStack(alignment: .bottom) {
+                HorizontalTabPager(selectedTab: $router.selectedTab, modelContainer: engine.modelContainer)
+                    .ignoresSafeArea(edges: .bottom)
+                    .sheet(item: activeSheetBinding) { sheet in
+                        switch sheet {
+                        case .settings:
+                            SettingsView(isPresentedInSheet: true)
+                        case .power:
+                            SensorPowerSheet()
+                        }
                     }
-                }
 
-            AppBottomTabBar(
-                activeTab: router.selectedTab,
-                onSelect: { tab in
-                    guard router.selectedTab != tab else { return }
-                    router.selectedTab = tab
-                }
-            )
+                AppBottomTabBar(
+                    activeTab: router.selectedTab,
+                    onSelect: { tab in
+                        guard router.selectedTab != tab else { return }
+                        router.selectedTab = tab
+                    }
+                )
+            }
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .sheet(isPresented: .constant(!hasAcceptedDisclaimer)) {
@@ -134,45 +133,86 @@ struct RootView: View {
 private struct AppBottomTabBar: View {
     let activeTab: AppTab
     let onSelect: (AppTab) -> Void
+    private let engine = AppEngine.shared
+
+    private var h10DotColor: Color? {
+        guard engine.connection == .connected else { return nil }
+        if let pct = engine.preciseBatteryPercent ?? engine.batteryLevel.map(Double.init), pct < 25 {
+            return .orange
+        }
+        return .green
+    }
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(AppTab.allCases) { tab in
                 let isSelected = (activeTab == tab)
-                let itemColor = isSelected ? tab.accentColor : tab.accentColor.opacity(0.55)
+                let itemColor = isSelected ? tab.accentColor : tab.accentColor.opacity(0.68)
                 Button {
                     onSelect(tab)
                 } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: tab.iconName)
-                            .font(.system(size: 19, weight: isSelected ? .semibold : .regular))
+                    VStack(spacing: 2) {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: tab.iconName)
+                                .font(.system(size: 18, weight: isSelected ? .semibold : .medium))
+                                .frame(width: 26, height: 22)
+
+                            if tab == .live, let dot = h10DotColor {
+                                Circle()
+                                    .fill(dot)
+                                    .frame(width: 7, height: 7)
+                                    .overlay(Circle().stroke(Color.black.opacity(0.25), lineWidth: 0.6))
+                                    .offset(x: 4, y: -2)
+                            } else if tab == .sleep, engine.smartAlarmConfig.isEnabled {
+                                Circle()
+                                    .fill(Color.indigo)
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: 3, y: -1)
+                            }
+                        }
+
                         Text(tab.title)
                             .font(.caption2.weight(isSelected ? .bold : .medium))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.85)
                     }
                     .foregroundStyle(itemColor)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 7)
                     .background(
                         Capsule(style: .continuous)
                             .fill(tab.accentColor)
-                            .opacity(isSelected ? 0.14 : 0.0)
+                            .opacity(isSelected ? 0.16 : 0.0)
                     )
-                    .contentShape(Rectangle())
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .animation(.easeOut(duration: 0.15), value: activeTab)
-        .padding(.horizontal, AppSpacing.sm)
-        .padding(.vertical, 4)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .top) {
-            Divider().opacity(0.35)
-        }
+        .animation(.easeOut(duration: 0.16), value: activeTab)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(.ultraThinMaterial)
+                .opacity(0.88)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.32), Color.white.opacity(0.08)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.6
+                )
+        )
+        .shadow(color: Color.black.opacity(0.22), radius: 14, x: 0, y: 6)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
     }
 }
 
@@ -266,6 +306,9 @@ private final class TabPagerViewController: UIViewController, UIScrollViewDelega
         var previousLeading = contentView.leadingAnchor
         for rootView in tabViews {
             let host = UIHostingController(rootView: rootView)
+            // Reserve space at the bottom of each inner ScrollView so the last card stops cleanly above
+            // the floating glass-pill tab bar while content still glides visibly behind it during scroll.
+            host.additionalSafeAreaInsets.bottom = 76
             host.view.translatesAutoresizingMaskIntoConstraints = false
             host.view.backgroundColor = .clear
             addChild(host)

@@ -45,6 +45,7 @@ struct LiveView: View {
             .toolbar {
                 AppToolbarUtilities()
             }
+            .toolbarBackground(.hidden, for: .navigationBar)
             .background(AppTheme.screenBackground)
             .sheet(isPresented: $showECGQuickCheck) {
                 ECGQuickCheckSheet()

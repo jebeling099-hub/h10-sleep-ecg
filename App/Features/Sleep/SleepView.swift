@@ -76,6 +76,7 @@ struct SleepView: View {
         .toolbar {
             AppToolbarUtilities()
         }
+        .toolbarBackground(.hidden, for: .navigationBar)
         .navigationDestination(item: $openedSession) { record in
             SleepReportView(record: record)
         }

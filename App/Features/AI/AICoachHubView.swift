@@ -113,6 +113,7 @@ struct AICoachHubView: View {
                     }
                 }
             }
+            .toolbarBackground(.hidden, for: .navigationBar)
             .onAppear {
                 hasAPIKey = KeychainHelper.hasGeminiAPIKey
                 usedModelID = GeminiModelStore.selectedModelID

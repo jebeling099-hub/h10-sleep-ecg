@@ -82,6 +82,7 @@ struct TrendsHubView: View {
             .toolbar {
                 AppToolbarUtilities()
             }
+            .toolbarBackground(.hidden, for: .navigationBar)
             .sensoryFeedback(.selection, trigger: selectedSegment)
             .task(id: analyticsCacheKey) {
                 cachedLoadSummary = computeTrainingLoad()
