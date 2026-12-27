@@ -7,6 +7,7 @@ struct SleepView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @Query(sort: \SleepSessionRecord.startDate, order: .reverse) private var sessions: [SleepSessionRecord]
+    @Query(sort: \ActivitySessionRecord.startDate, order: .reverse) private var activities: [ActivitySessionRecord]
 
     @Bindable private var engine = AppEngine.shared
     private let smartLight = SmartLightController.shared
@@ -19,6 +20,8 @@ struct SleepView: View {
     @State private var isAlarmOptionsExpanded = false
     @State private var saveErrorMessage: String?
     @State private var sleepToggleHapticTrigger = 0
+    @State private var plannedBedtimeOffsetMin: Double = 0
+    @State private var isEveningSimulatorExpanded = true
 
     private static let alarmTimeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -126,16 +129,68 @@ struct SleepView: View {
     }
 
     private var personalCycleCard: some View {
-        let stageLists: [[SleepStage]] = sessions
-            .filter { $0.endDate != nil && $0.result != nil }
+        let completed = sessions.filter { $0.endDate != nil && $0.result != nil }
+        let stageLists: [[SleepStage]] = completed
             .prefix(20)
             .compactMap { $0.result?.stages }
-        let cycle = SleepDeepMetrics.computePersonalCycleLength(nightsStages: stageLists, bedtime: Date())
 
-        return VStack(alignment: .leading, spacing: 10) {
+        let now = Date()
+        let plannedBedtime = now.addingTimeInterval(plannedBedtimeOffsetMin * 60.0)
+        let cycle = SleepDeepMetrics.computePersonalCycleLength(
+            nightsStages: stageLists,
+            bedtime: plannedBedtime
+        )
+
+        // Determine planned wake time (next occurrence of Smart Alarm target time, or default 07:00)
+        let wakeTime: Date = {
+            let cal = Calendar.current
+            var comps = cal.dateComponents([.year, .month, .day], from: plannedBedtime)
+            comps.hour = engine.smartAlarmConfig.targetHour
+            comps.minute = engine.smartAlarmConfig.targetMinute
+            let candidate = cal.date(from: comps) ?? plannedBedtime.addingTimeInterval(8 * 3600)
+            return candidate > plannedBedtime.addingTimeInterval(2 * 3600)
+                ? candidate
+                : (cal.date(byAdding: .day, value: 1, to: candidate) ?? candidate.addingTimeInterval(86_400))
+        }()
+
+        // Today's real workout TRIMP load
+        let todayStart = Calendar.current.startOfDay(for: now)
+        let todayTRIMP = activities
+            .filter { $0.endDate != nil && $0.startDate >= todayStart }
+            .reduce(0.0) { $0 + ($1.trimpScore ?? 0) }
+
+        let history: [SleepDeepMetrics.EveningHistoryNight] = completed.prefix(30).map { rec in
+            SleepDeepMetrics.EveningHistoryNight(
+                totalSleepMinutes: rec.totalSleepMinutes,
+                restingHR: rec.result?.restingHR,
+                rmssd: rec.result?.avgRMSSD,
+                sleepScore: rec.score
+            )
+        }
+
+        let prediction = SleepDeepMetrics.predictEveningOutcome(
+            bedtime: plannedBedtime,
+            wakeTime: wakeTime,
+            cycleLengthMinutes: cycle.cycleLengthMinutes,
+            history: history,
+            todayTRIMP: todayTRIMP
+        )
+
+        let offsetLabel: String = {
+            let rounded = Int(plannedBedtimeOffsetMin.rounded())
+            if abs(rounded) < 5 { return "Jetzt" }
+            if rounded < 0 { return "\(abs(rounded)) Min. früher" }
+            return "+\(rounded) Min. später"
+        }()
+
+        let readinessColor: Color = prediction.expectedReadiness >= 80
+            ? .green
+            : (prediction.expectedReadiness >= 60 ? .orange : .red)
+
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 AppSectionHeader(
-                    title: "Dein Schlafzyklus-Takt",
+                    title: "Schlafzyklus-Takt & Prognose",
                     icon: "clock.arrow.2.circlepath",
                     color: .indigo,
                     subtitle: cycle.isPersonalized
@@ -148,21 +203,154 @@ struct SleepView: View {
                 )
             }
 
+            // Ideal wake-up windows (tap to set Smart Alarm directly)
             HStack(spacing: 8) {
                 ForEach(Array(cycle.suggestedWakeDates.enumerated()), id: \.offset) { idx, date in
                     let cycles = idx + 4
-                    VStack(spacing: 2) {
-                        Text("\(cycles) Zyklen")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Text(Self.alarmTimeFormatter.string(from: date))
-                            .font(.subheadline.weight(.bold).monospacedDigit())
+                    Button {
+                        let comps = Calendar.current.dateComponents([.hour, .minute], from: date)
+                        engine.smartAlarmConfig.targetHour = comps.hour ?? 7
+                        engine.smartAlarmConfig.targetMinute = comps.minute ?? 0
+                        sleepToggleHapticTrigger += 1
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text("\(cycles) Zyklen")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Text(Self.alarmTimeFormatter.string(from: date))
+                                .font(.subheadline.weight(.bold).monospacedDigit())
+                                .foregroundStyle(.primary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius * 0.75, style: .continuous))
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius * 0.75, style: .continuous))
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Wecker auf \(cycles) Zyklen um \(Self.alarmTimeFormatter.string(from: date)) setzen")
                 }
             }
+
+            Divider().opacity(0.4)
+
+            // Interactive Evening Prediction Slider ("Was bringt früher Schlafen heute?")
+            DisclosureGroup(isExpanded: $isEveningSimulatorExpanded) {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Geplante Bettgehzeit")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text("\(Self.alarmTimeFormatter.string(from: plannedBedtime)) Uhr")
+                                    .font(.title3.weight(.bold).monospacedDigit())
+                                Text("(\(offsetLabel))")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.indigo)
+                            }
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text("Wecker")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Text("\(Self.alarmTimeFormatter.string(from: wakeTime)) Uhr")
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                        }
+                    }
+
+                    Slider(value: $plannedBedtimeOffsetMin, in: -90...180, step: 15)
+                        .tint(.indigo)
+
+                    HStack {
+                        Text("−90 Min.")
+                        Spacer()
+                        Button("Jetzt") {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                plannedBedtimeOffsetMin = 0
+                            }
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.indigo)
+                        Spacer()
+                        Text("+3 Std.")
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+
+                    // Live prediction tiles
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        AppMetricTile(
+                            title: "Erw. Schlaf",
+                            value: AppFormatters.duration(minutes: prediction.expectedSleepMinutes),
+                            icon: "moon.zzz.fill",
+                            color: .indigo,
+                            subtitle: String(format: "%.1f Zyklen", prediction.completedCycles).replacingOccurrences(of: ".", with: ",")
+                        )
+                        AppMetricTile(
+                            title: "Erw. Readiness",
+                            value: "\(prediction.expectedReadiness) / 100",
+                            icon: "bolt.heart.fill",
+                            color: readinessColor,
+                            subtitle: "Schlaf-Score ~\(prediction.expectedSleepScore)"
+                        )
+                        AppMetricTile(
+                            title: "Erw. Ruhepuls",
+                            value: prediction.expectedRestingHR.map { String(format: "%.1f bpm", $0).replacingOccurrences(of: ".", with: ",") } ?? "–",
+                            icon: "heart.fill",
+                            color: .red,
+                            subtitle: todayTRIMP >= 20 ? String(format: "inkl. %.0f TRIMP heute", todayTRIMP) : "Ruhetag-Basis"
+                        )
+                        AppMetricTile(
+                            title: "Erw. HRV (RMSSD)",
+                            value: prediction.expectedRMSSD.map { "\(Int($0.rounded())) ms" } ?? "–",
+                            icon: "waveform.path.ecg",
+                            color: .green,
+                            subtitle: prediction.usedPersonalHistoryCount > 0 ? "Basis: \(prediction.usedPersonalHistoryCount) Nächte" : "Richtwert"
+                        )
+                    }
+
+                    // Cycle boundary alignment badge
+                    HStack(spacing: 8) {
+                        Image(systemName: prediction.isGoodCycleAlignment ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(prediction.isGoodCycleAlignment ? .green : .orange)
+                        Text(prediction.alignmentLabel)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(prediction.isGoodCycleAlignment ? .green : .orange)
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background((prediction.isGoodCycleAlignment ? Color.green : Color.orange).opacity(0.12), in: RoundedRectangle(cornerRadius: AppTheme.tileRadius * 0.75, style: .continuous))
+
+                    // Concrete payoff vs. going to sleep 1 hour later
+                    let deltaR = prediction.deltaReadinessVsOneHourLater
+                    let deltaRHRText = prediction.deltaRestingHRVsOneHourLater.map {
+                        String(format: " · %+.1f bpm Ruhepuls", $0).replacingOccurrences(of: ".", with: ",")
+                    } ?? ""
+                    let deltaRMSSDText = prediction.deltaRMSSDVsOneHourLater.map {
+                        String(format: " · %+.0f ms HRV", $0)
+                    } ?? ""
+
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "sparkles")
+                            .font(.caption)
+                            .foregroundStyle(.indigo)
+                            .padding(.top, 2)
+                        Text(
+                            deltaR >= 0
+                                ? "Vorteil ggü. 1 h später schlafen: +\(deltaR) Readiness\(deltaRHRText)\(deltaRMSSDText)."
+                                : "Hinweis: 1 h früher schlafen verbessert deine Prognose deutlich."
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.top, 8)
+            } label: {
+                Text("Abend-Vorhersage („Was bringt früher Schlafen heute?“)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+            }
+            .tint(.indigo)
         }
         .appCard(accent: .indigo)
     }

@@ -543,4 +543,149 @@ public enum SleepDeepMetrics {
             headline: headline
         )
     }
+
+    // MARK: 6. Abend-Vorhersage-Schieberegler („Was bringt früher Schlafen heute?“)
+
+    public struct EveningHistoryNight: Sendable {
+        public let totalSleepMinutes: Double
+        public let restingHR: Double?
+        public let rmssd: Double?
+        public let sleepScore: Int?
+
+        public init(totalSleepMinutes: Double, restingHR: Double?, rmssd: Double?, sleepScore: Int?) {
+            self.totalSleepMinutes = totalSleepMinutes
+            self.restingHR = restingHR
+            self.rmssd = rmssd
+            self.sleepScore = sleepScore
+        }
+    }
+
+    public struct EveningPredictionResult: Sendable, Equatable {
+        public let expectedSleepMinutes: Double
+        public let completedCycles: Double
+        public let expectedReadiness: Int
+        public let expectedSleepScore: Int
+        public let expectedRestingHR: Double?
+        public let expectedRMSSD: Double?
+        /// Distance (minutes) from the nearest ideal sleep cycle boundary (0 = perfect, ~45 = mid-deep-sleep).
+        public let minutesFromCycleBoundary: Double
+        public let isGoodCycleAlignment: Bool
+        public let alignmentLabel: String
+        /// Gain compared to going to sleep 60 minutes later (for the same wake time).
+        public let deltaReadinessVsOneHourLater: Int
+        public let deltaRestingHRVsOneHourLater: Double?
+        public let deltaRMSSDVsOneHourLater: Double?
+        public let usedPersonalHistoryCount: Int
+    }
+
+    /// Predicts tomorrow morning's sleep duration, readiness, sleep score, resting HR, RMSSD,
+    /// and cycle-boundary wake alignment for a planned bedtime & wake time using stored night baselines
+    /// plus today's training load (TRIMP).
+    public static func predictEveningOutcome(
+        bedtime: Date,
+        wakeTime: Date,
+        cycleLengthMinutes: Double,
+        history: [EveningHistoryNight],
+        todayTRIMP: Double = 0.0,
+        onsetBufferMinutes: Double = 15.0
+    ) -> EveningPredictionResult {
+        let validHistory = history.filter { $0.totalSleepMinutes.isFinite && $0.totalSleepMinutes >= 180 }
+        let safeCycle = max(60.0, min(130.0, cycleLengthMinutes))
+
+        // Baselines from personal history (or neutral physiological defaults if < 3 nights)
+        let baseSleepMin: Double = {
+            guard !validHistory.isEmpty else { return 450.0 }
+            return validHistory.reduce(0.0) { $0 + $1.totalSleepMinutes } / Double(validHistory.count)
+        }()
+        let validRHRs = validHistory.compactMap(\.restingHR).filter { $0.isFinite && $0 > 30 && $0 < 120 }
+        let baseRHR: Double? = validRHRs.isEmpty ? nil : (validRHRs.reduce(0.0, +) / Double(validRHRs.count))
+        let validRMSSDs = validHistory.compactMap(\.rmssd).filter { $0.isFinite && $0 > 5 && $0 < 220 }
+        let baseRMSSD: Double? = validRMSSDs.isEmpty ? nil : (validRMSSDs.reduce(0.0, +) / Double(validRMSSDs.count))
+        let validScores = validHistory.compactMap { $0.sleepScore.map(Double.init) }
+        let baseScore: Double = validScores.isEmpty ? 76.0 : (validScores.reduce(0.0, +) / Double(validScores.count))
+
+        // Estimate sleep duration for a given bedtime relative to `wakeTime`
+        func sleepMinutes(forBedtime start: Date) -> Double {
+            var diffMin = wakeTime.timeIntervalSince(start) / 60.0
+            if diffMin <= 0 { diffMin += 1440.0 }
+            return max(120.0, min(720.0, diffMin - onsetBufferMinutes))
+        }
+
+        // Sleep-duration response curves (sports-science & wearable norms anchored on personal baseline)
+        func scoreEstimate(forSleepMin mins: Double) -> Double {
+            let diffFromNeed = mins - max(420.0, min(510.0, baseSleepMin))
+            let strainPenalty = min(10.0, max(0.0, (todayTRIMP - 60.0) * 0.08))
+            let raw = baseScore + diffFromNeed * 0.14 - strainPenalty
+            return max(25.0, min(98.0, raw))
+        }
+
+        func readinessEstimate(forSleepMin mins: Double, alignmentGood: Bool) -> Double {
+            let targetMin = max(435.0, min(510.0, baseSleepMin))
+            let durationBonus = (mins - targetMin) * 0.17
+            let strainPenalty = min(16.0, max(0.0, (todayTRIMP - 50.0) * 0.11))
+            let alignBonus = alignmentGood ? 4.0 : -3.0
+            let raw = 78.0 + durationBonus - strainPenalty + alignBonus
+            return max(20.0, min(98.0, raw))
+        }
+
+        func rhrEstimate(forSleepMin mins: Double) -> Double? {
+            guard let base = baseRHR else { return nil }
+            let hoursDelta = (mins - baseSleepMin) / 60.0
+            // Extra hour of sleep lowers nocturnal RHR slightly (~0.9 bpm), short sleep/strain elevates it
+            let strainShift = min(5.0, max(0.0, (todayTRIMP - 60.0) * 0.03))
+            return max(32.0, min(110.0, base - hoursDelta * 0.9 + strainShift))
+        }
+
+        func rmssdEstimate(forSleepMin mins: Double) -> Double? {
+            guard let base = baseRMSSD else { return nil }
+            let hoursDelta = (mins - baseSleepMin) / 60.0
+            let strainShift = min(14.0, max(0.0, (todayTRIMP - 60.0) * 0.09))
+            return max(10.0, min(200.0, base + hoursDelta * 4.5 - strainShift))
+        }
+
+        let expSleep = sleepMinutes(forBedtime: bedtime)
+        let cycles = expSleep / safeCycle
+        let frac = cycles - floor(cycles)
+        let minFromBoundary = min(frac, 1.0 - frac) * safeCycle
+        let isGoodAlign = minFromBoundary <= 18.0
+
+        let alignLabel: String
+        if minFromBoundary <= 12.0 {
+            alignLabel = "Ideal am Zyklus-Ende (leichter aufwachen)"
+        } else if minFromBoundary <= 22.0 {
+            alignLabel = "Gut nah am Zyklus-Übergang"
+        } else {
+            alignLabel = "Mitten im Zyklus (Tiefschlaf möglich)"
+        }
+
+        let expReadiness = Int(readinessEstimate(forSleepMin: expSleep, alignmentGood: isGoodAlign).rounded())
+        let expScore = Int(scoreEstimate(forSleepMin: expSleep).rounded())
+        let expRHR = rhrEstimate(forSleepMin: expSleep)
+        let expRMSSD = rmssdEstimate(forSleepMin: expSleep)
+
+        // Compare against going to sleep 60 minutes later
+        let laterSleep = sleepMinutes(forBedtime: bedtime.addingTimeInterval(3600.0))
+        let laterCycles = laterSleep / safeCycle
+        let laterFrac = laterCycles - floor(laterCycles)
+        let laterGoodAlign = min(laterFrac, 1.0 - laterFrac) * safeCycle <= 18.0
+        let laterReadiness = Int(readinessEstimate(forSleepMin: laterSleep, alignmentGood: laterGoodAlign).rounded())
+        let laterRHR = rhrEstimate(forSleepMin: laterSleep)
+        let laterRMSSD = rmssdEstimate(forSleepMin: laterSleep)
+
+        return EveningPredictionResult(
+            expectedSleepMinutes: expSleep,
+            completedCycles: cycles,
+            expectedReadiness: expReadiness,
+            expectedSleepScore: expScore,
+            expectedRestingHR: expRHR,
+            expectedRMSSD: expRMSSD,
+            minutesFromCycleBoundary: minFromBoundary,
+            isGoodCycleAlignment: isGoodAlign,
+            alignmentLabel: alignLabel,
+            deltaReadinessVsOneHourLater: expReadiness - laterReadiness,
+            deltaRestingHRVsOneHourLater: (expRHR != nil && laterRHR != nil) ? (expRHR! - laterRHR!) : nil,
+            deltaRMSSDVsOneHourLater: (expRMSSD != nil && laterRMSSD != nil) ? (expRMSSD! - laterRMSSD!) : nil,
+            usedPersonalHistoryCount: validHistory.count
+        )
+    }
 }

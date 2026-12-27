@@ -106,6 +106,7 @@ struct RootView: View {
                     }
                 )
             }
+            .ignoresSafeArea(edges: .bottom)
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .sheet(isPresented: .constant(!hasAcceptedDisclaimer)) {
@@ -217,7 +218,7 @@ private struct AppBottomTabBar: View {
         )
         .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.18), radius: 14, x: 0, y: 6)
         .padding(.horizontal, 16)
-        .padding(.bottom, 6)
+        .padding(.bottom, 16)
     }
 }
 
@@ -312,8 +313,8 @@ private final class TabPagerViewController: UIViewController, UIScrollViewDelega
         for rootView in tabViews {
             let host = UIHostingController(rootView: rootView)
             // Reserve space at the bottom of each inner ScrollView so the last card stops cleanly above
-            // the floating glass-pill tab bar while content still glides visibly behind it during scroll.
-            host.additionalSafeAreaInsets.bottom = 76
+            // the lowered floating glass-pill tab bar while content still glides visibly behind it during scroll.
+            host.additionalSafeAreaInsets.bottom = 64
             host.view.translatesAutoresizingMaskIntoConstraints = false
             host.view.backgroundColor = .clear
             addChild(host)

@@ -2122,5 +2122,25 @@ final class H10AnalysisTests: XCTestCase {
             config: WeeklyGoalConfig(metric: .distanceKm, targetValue: 30.0)
         )
         XCTAssertEqual(goal.progressFraction, 0.5, accuracy: 0.01)
+
+        // 10. Evening Prediction Slider ("Was bringt früher Schlafen heute?")
+        let wake = cal.date(bySettingHour: 7, minute: 0, second: 0, of: today)!
+        let earlyBed = cal.date(byAdding: .minute, value: -465, to: wake)! // 7h45m -> 7h30m sleep (5 * 90m)
+        let lateBed = cal.date(byAdding: .minute, value: -345, to: wake)!  // 5h45m -> 5h30m sleep
+        let hist: [SleepDeepMetrics.EveningHistoryNight] = [
+            .init(totalSleepMinutes: 450, restingHR: 54, rmssd: 60, sleepScore: 82),
+            .init(totalSleepMinutes: 440, restingHR: 55, rmssd: 58, sleepScore: 79)
+        ]
+        let earlyPred = SleepDeepMetrics.predictEveningOutcome(
+            bedtime: earlyBed, wakeTime: wake, cycleLengthMinutes: 90.0, history: hist, todayTRIMP: 40
+        )
+        let latePred = SleepDeepMetrics.predictEveningOutcome(
+            bedtime: lateBed, wakeTime: wake, cycleLengthMinutes: 90.0, history: hist, todayTRIMP: 40
+        )
+        XCTAssertTrue(earlyPred.isGoodCycleAlignment)
+        XCTAssertGreaterThan(earlyPred.expectedReadiness, latePred.expectedReadiness)
+        XCTAssertGreaterThan(earlyPred.expectedSleepMinutes, latePred.expectedSleepMinutes)
+        XCTAssertGreaterThan(earlyPred.deltaReadinessVsOneHourLater, 0)
+        XCTAssertLessThan(earlyPred.expectedRestingHR ?? 99, latePred.expectedRestingHR ?? 0)
     }
 }
