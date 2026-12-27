@@ -14,10 +14,16 @@ public enum WorkoutAnalytics {
         public let alpha1: Double
         /// Fraction of beats flagged & interpolated (`0.0...0.05` when accepted).
         public let artifactFraction: Double
+        /// Percentage of beats flagged & interpolated (`0.0...5.0 %` when accepted).
+        public var artifactPercent: Double { artifactFraction * 100.0 }
         /// Number of RR intervals in the analyzed window.
         public let beatCount: Int
         /// Coefficient of determination (`R²`) of the log-log fit over scales 4...16.
         public let rSquared: Double
+        /// True when artifact rate, beat count, and log-log fit meet Kubios/Rogers quality standards.
+        public var isReliable: Bool {
+            beatCount >= 100 && artifactFraction <= 0.05 && rSquared >= 0.80
+        }
 
         public init(alpha1: Double, artifactFraction: Double, beatCount: Int, rSquared: Double) {
             self.alpha1 = alpha1
@@ -50,7 +56,8 @@ public enum WorkoutAnalytics {
 
         for i in 0..<rawCount {
             let v = rrMs[i]
-            if !v.isFinite || v < 250.0 || v > 2000.0 {
+            // Allow down to 245 ms (~245 bpm) so maximal HR 223 bpm (~269 ms) is never clipped
+            if !v.isFinite || v < 245.0 || v > 2000.0 {
                 valid[i] = false
             }
         }
@@ -79,35 +86,65 @@ public enum WorkoutAnalytics {
         // 2. Strict 5% artifact gate (Rogers et al. 2021)
         guard artifactFrac <= 0.05 else { return nil }
 
-        // 3. Linear interpolation replacement (preserves exact beat count & temporal alignment)
+        // 3. Cubic Hermite (Catmull-Rom) spline interpolation replacement (Lipponen & Tarvainen / Kubios style)
+        //    preserves exact beat count, temporal alignment, and smooth short-scale fluctuations (n = 4...6).
         var corrected = rrMs
         if invalidCount > 0 {
+            let validIndices = (0..<rawCount).filter { valid[$0] }
+            guard !validIndices.isEmpty else { return nil }
+
+            func findPrevValid(before idx: Int) -> Int? {
+                var k = idx - 1
+                while k >= 0 { if valid[k] { return k }; k -= 1 }
+                return nil
+            }
+            func findNextValid(after idx: Int) -> Int? {
+                var k = idx + 1
+                while k < rawCount { if valid[k] { return k }; k += 1 }
+                return nil
+            }
+
             var i = 0
             while i < rawCount {
-                if valid[i] {
-                    i += 1
-                    continue
-                }
+                if valid[i] { i += 1; continue }
                 let gapStart = i
                 while i < rawCount && !valid[i] { i += 1 }
                 let gapEnd = i - 1
 
-                let leftIdx = gapStart - 1
-                let rightIdx = i < rawCount ? i : -1
+                let p1Idx = findPrevValid(before: gapStart)
+                let p2Idx = findNextValid(after: gapEnd)
 
-                if leftIdx >= 0 && rightIdx >= 0 {
-                    let leftVal = corrected[leftIdx]
-                    let rightVal = corrected[rightIdx]
-                    let span = Double(rightIdx - leftIdx)
-                    for k in gapStart...gapEnd {
-                        let frac = Double(k - leftIdx) / span
-                        corrected[k] = leftVal + frac * (rightVal - leftVal)
+                if let i1 = p1Idx, let i2 = p2Idx {
+                    let y1 = rrMs[i1]
+                    let y2 = rrMs[i2]
+                    let span = Double(i2 - i1)
+                    if let i0 = findPrevValid(before: i1), let i3 = findNextValid(after: i2) {
+                        let y0 = rrMs[i0]
+                        let y3 = rrMs[i3]
+                        let m1 = (y2 - y0) / max(1.0, Double(i2 - i0)) * span
+                        let m2 = (y3 - y1) / max(1.0, Double(i3 - i1)) * span
+                        for k in gapStart...gapEnd {
+                            let t = Double(k - i1) / span
+                            let t2 = t * t
+                            let t3 = t2 * t
+                            let h00 = 2.0 * t3 - 3.0 * t2 + 1.0
+                            let h10 = t3 - 2.0 * t2 + t
+                            let h01 = -2.0 * t3 + 3.0 * t2
+                            let h11 = t3 - t2
+                            let interp = h00 * y1 + h10 * m1 + h01 * y2 + h11 * m2
+                            corrected[k] = min(2000.0, max(245.0, interp))
+                        }
+                    } else {
+                        for k in gapStart...gapEnd {
+                            let t = Double(k - i1) / span
+                            corrected[k] = y1 + t * (y2 - y1)
+                        }
                     }
-                } else if leftIdx >= 0 {
-                    let fill = corrected[leftIdx]
+                } else if let i1 = p1Idx {
+                    let fill = rrMs[i1]
                     for k in gapStart...gapEnd { corrected[k] = fill }
-                } else if rightIdx >= 0 {
-                    let fill = corrected[rightIdx]
+                } else if let i2 = p2Idx {
+                    let fill = rrMs[i2]
                     for k in gapStart...gapEnd { corrected[k] = fill }
                 } else {
                     return nil

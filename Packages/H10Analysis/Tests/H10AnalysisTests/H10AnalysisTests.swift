@@ -2350,4 +2350,121 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertLessThanOrEqual(noisyResult.deepMinutes, stdResult.deepMinutes + 1.0,
                                  "Heavy noise must not inflate deep sleep duration")
     }
+
+    func testDFAAlpha1MathematicalProofSuite() {
+        // Deterministic SplitMix64 + Box-Muller Gaussian PRNG for reproducible tests
+        struct SeededRNG {
+            var state: UInt64
+            mutating func nextUniform() -> Double {
+                state &+= 0x9e3779b97f4a7c15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
+                z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+                z = z ^ (z >> 31)
+                return max(1e-12, Double(z >> 11) / Double(1 << 53))
+            }
+            mutating func nextGaussian() -> Double {
+                let u1 = nextUniform()
+                let u2 = nextUniform()
+                return (-2.0 * log(u1)).squareRoot() * cos(2.0 * .pi * u2)
+            }
+        }
+
+        // Paul Kellet's refined pink-noise (1/f) filter
+        func makePinkSeries(count: Int, seed: UInt64) -> [Double] {
+            var rng = SeededRNG(state: seed)
+            var b0 = 0.0, b1 = 0.0, b2 = 0.0, b3 = 0.0, b4 = 0.0, b5 = 0.0, b6 = 0.0
+            let warmup = 200
+            var out: [Double] = []
+            out.reserveCapacity(count)
+            for i in 0..<(count + warmup) {
+                let w = rng.nextGaussian()
+                b0 = 0.99886 * b0 + w * 0.0555179
+                b1 = 0.99332 * b1 + w * 0.0750759
+                b2 = 0.96900 * b2 + w * 0.1538520
+                b3 = 0.86650 * b3 + w * 0.3104856
+                b4 = 0.55000 * b4 + w * 0.5329522
+                b5 = -0.7616 * b5 - w * 0.0168980
+                let pink = b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362
+                b6 = w * 0.115926
+                if i >= warmup {
+                    out.append(800.0 + pink * 5.0)
+                }
+            }
+            return out
+        }
+
+        // 1. White noise (N = 2000, averaged over 10 seeds) -> alpha1 = 0.50 (±0.03)
+        var whiteAlphas: [Double] = []
+        for s in 1...10 {
+            var rng = SeededRNG(state: UInt64(s * 1013))
+            let rr = (0..<2000).map { _ in 800.0 + rng.nextGaussian() * 12.0 }
+            if let res = WorkoutAnalytics.computeDFAResult(rrMs: rr) {
+                XCTAssertTrue(res.isReliable)
+                whiteAlphas.append(res.alpha1)
+            }
+        }
+        let whiteMean = whiteAlphas.reduce(0, +) / Double(max(1, whiteAlphas.count))
+        XCTAssertEqual(whiteAlphas.count, 10)
+        XCTAssertEqual(whiteMean, 0.50, accuracy: 0.03, "White noise DFA-alpha1 mean should be ~0.50 (got \(whiteMean))")
+
+        // 2. Pink noise (1/f, N = 2000, averaged over 10 seeds) -> alpha1 = 1.00 (±0.05)
+        var pinkAlphas: [Double] = []
+        for s in 1...10 {
+            let rr = makePinkSeries(count: 2000, seed: UInt64(s * 2027))
+            if let res = WorkoutAnalytics.computeDFAResult(rrMs: rr) {
+                XCTAssertTrue(res.isReliable)
+                pinkAlphas.append(res.alpha1)
+            }
+        }
+        let pinkMean = pinkAlphas.reduce(0, +) / Double(max(1, pinkAlphas.count))
+        XCTAssertEqual(pinkAlphas.count, 10)
+        XCTAssertEqual(pinkMean, 1.00, accuracy: 0.05, "Pink noise DFA-alpha1 mean should be ~1.00 (got \(pinkMean))")
+
+        // 3. Brownian noise (cumulative sum of white noise, scaled safely inside 245...2000 ms, N = 2000, 10 seeds) -> alpha1 = 1.50 (±0.03)
+        var brownAlphas: [Double] = []
+        for s in 1...10 {
+            var rng = SeededRNG(state: UInt64(s * 3037))
+            var run = 0.0
+            let raw = (0..<2000).map { _ -> Double in
+                run += rng.nextGaussian()
+                return run
+            }
+            let minV = raw.min() ?? 0
+            let maxV = raw.max() ?? 1
+            let span = max(1e-6, maxV - minV)
+            // Rescale linearly into 650...1150 ms so Brownian slope stays unclipped inside physiological bounds
+            let rr = raw.map { 650.0 + (($0 - minV) / span) * 500.0 }
+            if let res = WorkoutAnalytics.computeDFAResult(rrMs: rr) {
+                XCTAssertTrue(res.isReliable)
+                brownAlphas.append(res.alpha1)
+            }
+        }
+        let brownMean = brownAlphas.reduce(0, +) / Double(max(1, brownAlphas.count))
+        XCTAssertEqual(brownAlphas.count, 10)
+        XCTAssertEqual(brownMean, 1.50, accuracy: 0.03, "Brownian noise DFA-alpha1 mean should be ~1.50 (got \(brownMean))")
+
+        // 4. 223 bpm stress test (RR ≈ 269 ms, zero false artifacts, accurate correlated alpha1)
+        var rng223 = SeededRNG(state: 223_223)
+        let rr223 = (0..<450).map { _ in 269.0 + rng223.nextGaussian() * 2.5 }
+        let res223 = WorkoutAnalytics.computeDFAResult(rrMs: rr223)
+        XCTAssertNotNil(res223, "223 bpm (~269 ms) RR series must not be discarded")
+        XCTAssertEqual(res223?.artifactFraction ?? -1, 0.0, accuracy: 1e-9, "0% beats at 223 bpm may be falsely flagged as artifacts")
+        XCTAssertEqual(res223?.artifactPercent ?? -1, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(res223?.alpha1 ?? 0, 0.50, accuracy: 0.12)
+
+        // 5. Artifact test: 2 missed-beat outliers (2× RR) in a clean pink-noise series
+        let cleanRR = makePinkSeries(count: 600, seed: 99_991)
+        var dirtyRR = cleanRR
+        dirtyRR[180] = cleanRR[180] * 2.0
+        dirtyRR[420] = cleanRR[420] * 2.0
+        let cleanRes = WorkoutAnalytics.computeDFAResult(rrMs: cleanRR)
+        let dirtyRes = WorkoutAnalytics.computeDFAResult(rrMs: dirtyRR)
+        XCTAssertNotNil(cleanRes)
+        XCTAssertNotNil(dirtyRes)
+        XCTAssertGreaterThan(dirtyRes?.artifactPercent ?? 0, 0.25)
+        XCTAssertLessThan(dirtyRes?.artifactPercent ?? 100, 1.0)
+        XCTAssertEqual(dirtyRes?.alpha1 ?? 0, cleanRes?.alpha1 ?? -1, accuracy: 0.08,
+                       "2 isolated missed-beat artifacts must be spline-interpolated with stable alpha1")
+    }
 }
