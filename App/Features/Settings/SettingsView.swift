@@ -275,6 +275,9 @@ struct SettingsView: View {
             Toggle("Beim App-Start automatisch verbinden", isOn: $engine.autoConnectOnLaunch)
                 .tint(.orange)
 
+            Toggle("Bewegung & Schlafposition im Schlaf (25 Hz ACC)", isOn: $engine.sleepMovementTrackingEnabled)
+                .tint(.orange)
+
             Toggle("H10-Internes RR-Backup im Schlaf (kostet extra Akku)", isOn: $engine.h10OfflineBackupEnabled)
                 .tint(.orange)
 

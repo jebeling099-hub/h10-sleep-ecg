@@ -73,6 +73,16 @@ final class AppEngine {
         }
     }
 
+    /// Enables standalone 25 Hz accelerometer streaming during 1 Hz sleep sessions (~0.35 mA)
+    /// so movement (Bewegung / Unruhe) and sleep position are recorded without turning on 130 Hz ECG.
+    var sleepMovementTrackingEnabled: Bool {
+        didSet {
+            guard sleepMovementTrackingEnabled != oldValue else { return }
+            userDefaults.set(sleepMovementTrackingEnabled, forKey: DefaultsKey.sleepMovementTrackingEnabled)
+            syncSleepACCStreaming()
+        }
+    }
+
     var voiceCoachConfig: VoiceCoachConfig {
         didSet {
             guard voiceCoachConfig != oldValue else { return }
@@ -269,6 +279,8 @@ final class AppEngine {
         static let autoDisconnectOffStrap = "h10.autoDisconnectOffStrap"
         static let autoConnectOnLaunch = "h10.autoConnectOnLaunch"
         static let h10OfflineBackupEnabled = "h10.h10OfflineBackupEnabled"
+        static let sleepMovementTrackingEnabled = "h10.sleepMovementTrackingEnabled"
+        static let powerDefaultsMigratedV1 = "h10.powerDefaultsMigratedV1"
         static let voiceCoachConfig = "h10.voiceCoachConfig"
     }
 
@@ -370,7 +382,16 @@ final class AppEngine {
             : UserDefaults.standard.bool(forKey: DefaultsKey.autoDisconnectOffStrap)
         self.autoConnectOnLaunch = UserDefaults.standard.bool(forKey: DefaultsKey.autoConnectOnLaunch)
         self.h10OfflineBackupEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.h10OfflineBackupEnabled)
+        self.sleepMovementTrackingEnabled = UserDefaults.standard.object(forKey: DefaultsKey.sleepMovementTrackingEnabled) == nil
+            ? true
+            : UserDefaults.standard.bool(forKey: DefaultsKey.sleepMovementTrackingEnabled)
         self.alertsEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.alertsEnabled)
+
+        // One-time migration for existing installs that still had legacy 130 Hz ECG persisted as `true`
+        if !UserDefaults.standard.bool(forKey: DefaultsKey.powerDefaultsMigratedV1) {
+            UserDefaults.standard.set(false, forKey: DefaultsKey.ecgStreamEnabled)
+            UserDefaults.standard.set(true, forKey: DefaultsKey.powerDefaultsMigratedV1)
+        }
         let initialECGEnabled: Bool = UserDefaults.standard.object(forKey: DefaultsKey.ecgStreamEnabled) == nil
             ? false
             : UserDefaults.standard.bool(forKey: DefaultsKey.ecgStreamEnabled)
@@ -448,7 +469,9 @@ final class AppEngine {
         closeStaleUnfinishedActivities()
         closeStaleLiveSessions()
         setupLocationCallbacks()
+        bleManager.setAutoReconnectAllowed(activeSession != nil)
         bleManager.setECGStreamingEnabled(initialECGEnabled)
+        syncSleepACCStreaming()
         bleManager.reportInitialBluetoothState()
 
         if autoConnectOnLaunch || activeSession != nil,
@@ -465,10 +488,12 @@ final class AppEngine {
     }
 
     func disconnect() {
+        bleManager.setAutoReconnectAllowed(false)
         bleManager.disconnect()
     }
 
     func forgetDevice() {
+        bleManager.setAutoReconnectAllowed(false)
         bleManager.forgetDevice()
         deviceId = nil
         deviceName = nil
@@ -506,6 +531,13 @@ final class AppEngine {
         sessionEpochs = []
         sessionRawRR = []
         lastEpochPersistDate = now
+
+        // Enforce 1 Hz HR/RR power-saving mode for sleep (disables 130 Hz ECG),
+        // enable standalone 25 Hz ACC for movement & sleep position if enabled,
+        // and allow automatic reconnects while this sleep session is active.
+        isECGStreamEnabled = false
+        bleManager.setAutoReconnectAllowed(true)
+        syncSleepACCStreaming()
 
         let exerciseId = "H10_\(Int(now.timeIntervalSince1970))"
         activeExerciseId = exerciseId
@@ -632,14 +664,22 @@ final class AppEngine {
         activeExerciseId = nil
         isOfflineBackupActive = false
         userDefaults.removeObject(forKey: DefaultsKey.activeExerciseId)
+        bleManager.setAutoReconnectAllowed(false)
+        syncSleepACCStreaming()
         recomputePowerMetrics()
 
-        if connection == .connected {
-            ensureActiveLiveSession()
+        // Automatically disconnect H10 after sleep ends so the pod enters deep sleep immediately
+        if connection.isActiveOrBusy {
+            bleManager.disconnect()
+            autoDisconnectNotice = "Schlaf beendet – Polar H10 automatisch getrennt (Batterieschutz)."
         }
 
         AppSyncManager.shared.syncIfConfigured(context: modelContainer.mainContext, silent: true)
         return sessionID
+    }
+
+    private func syncSleepACCStreaming() {
+        bleManager?.setACCStreamingEnabled(activeSession != nil && sleepMovementTrackingEnabled)
     }
 
     /// Re-runs the full sleep analysis (raw-RR pair-masked RMSSD, batch filtfilt RSA, two-pass smoothing,
@@ -1198,6 +1238,7 @@ final class AppEngine {
         lastActivityPersistDate = now
         lastActivityTickDate = now
 
+        bleManager.setAutoReconnectAllowed(true)
         isECGStreamEnabled = highFrequencyECG
         pipeline.setActivityActive(true)
 
@@ -1364,6 +1405,7 @@ final class AppEngine {
         activeIntervalPlan = nil
         activityHRSamples = []
 
+        bleManager.setAutoReconnectAllowed(false)
         if let previous = preActivityECGEnabled {
             preActivityECGEnabled = nil
             isECGStreamEnabled = previous

@@ -37,7 +37,9 @@ final class PolarH10Manager: NSObject {
     private var isConnected: Bool = false
     private var userInitiatedDisconnect: Bool = false
     private var wantsConnection: Bool = false
-    private var ecgStreamingEnabled: Bool = true
+    private var autoReconnectAllowed: Bool = false
+    private var ecgStreamingEnabled: Bool = false
+    private var accStreamingEnabled: Bool = false
 
     // Active streaming/scanning tasks (all read/write synchronized via `stateLock` + `streamGeneration`)
     private var scanTask: Task<Void, Never>?
@@ -112,7 +114,7 @@ final class PolarH10Manager: NSObject {
             // CoreBluetooth transitions `.unknown -> .poweredOn` milliseconds after cold launch,
             // `blePowerOn()` automatically resumes connecting to the remembered H10.
             self.setFlags(wantsConnection: true, userInitiatedDisconnect: false)
-            self.api.automaticReconnection = true
+            self.api.automaticReconnection = self.getAutoReconnectAllowed()
             if let deviceId = rememberedDeviceId, !deviceId.isEmpty {
                 self.setCurrentDevice(id: deviceId, name: self.getCurrentDeviceName())
             }
@@ -168,32 +170,65 @@ final class PolarH10Manager: NSObject {
         }
     }
 
+    /// Controls whether CoreBluetooth/Polar SDK should automatically reconnect after unexpected drops.
+    /// Should only be `true` during an active sleep or workout session so an idle H10 is never held awake.
+    func setAutoReconnectAllowed(_ allowed: Bool) {
+        bleQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.setAutoReconnectAllowedFlag(allowed)
+            self.api.automaticReconnection = allowed && self.getWantsConnection() && !self.getUserInitiatedDisconnect()
+        }
+    }
+
     /// Enables or disables 130 Hz ECG (+ 25 Hz ACC) PMD streaming on the H10.
-    /// When disabled, the PMD streams are cancelled so only the low-power 1 Hz HR/RR service runs.
+    /// When disabled, ECG stops; 25 Hz ACC continues only if `accStreamingEnabled` is active (e.g. sleep movement tracking).
     func setECGStreamingEnabled(_ enabled: Bool) {
         bleQueue.async { [weak self] in
             guard let self = self else { return }
+            let changed = (self.getECGStreamingEnabled() != enabled)
             self.setECGStreamingEnabledFlag(enabled)
-
-            if !enabled {
-                self.cancelPMDTasks()
-                self.setECGHasReceivedData(false)
-                self.setACCHasReceivedData(false)
-                self.notifyActiveStreamsChanged()
-                self.resetClockOffsets()
-                if self.getConnected() {
-                    self.callbacks.onECGStatus("Stromsparmodus aktiv (1 Hz HR/RR)")
-                } else {
-                    self.callbacks.onECGStatus(nil)
-                }
-            } else {
-                if self.getConnected(),
-                   let deviceId = self.getCurrentDeviceId(),
-                   self.api.isFeatureReady(deviceId, feature: .feature_polar_online_streaming),
-                   !self.hasActivePMDTasks() {
-                    self.startECGAndACCStreams(deviceId: deviceId)
-                }
+            if changed || !self.hasActivePMDTasks() {
+                self.reconcilePMDStreamsOnBleQueue()
             }
+        }
+    }
+
+    /// Enables or disables standalone 25 Hz ACC streaming (used during 1 Hz sleep sessions for movement & sleep position
+    /// without turning on the high-drain 130 Hz ECG stream).
+    func setACCStreamingEnabled(_ enabled: Bool) {
+        bleQueue.async { [weak self] in
+            guard let self = self else { return }
+            let changed = (self.getACCStreamingEnabled() != enabled)
+            self.setACCStreamingEnabledFlag(enabled)
+            // When 130 Hz ECG is active, ACC is already bundled with it; only reconcile when ECG is off or ACC changed.
+            if changed && !self.getECGStreamingEnabled() {
+                self.reconcilePMDStreamsOnBleQueue()
+            }
+        }
+    }
+
+    private func reconcilePMDStreamsOnBleQueue() {
+        let wantECG = getECGStreamingEnabled()
+        let wantACC = wantECG || getACCStreamingEnabled()
+
+        if !wantACC {
+            cancelPMDTasks()
+            setECGHasReceivedData(false)
+            setACCHasReceivedData(false)
+            notifyActiveStreamsChanged()
+            resetClockOffsets()
+            if getConnected() {
+                callbacks.onECGStatus("Stromsparmodus aktiv (1 Hz HR/RR)")
+            } else {
+                callbacks.onECGStatus(nil)
+            }
+            return
+        }
+
+        if getConnected(),
+           let deviceId = getCurrentDeviceId(),
+           api.isFeatureReady(deviceId, feature: .feature_polar_online_streaming) {
+            startECGAndACCStreams(deviceId: deviceId)
         }
     }
 
@@ -441,8 +476,26 @@ final class PolarH10Manager: NSObject {
         setACCHasReceivedData(false)
         notifyActiveStreamsChanged()
 
-        guard getECGStreamingEnabled() else {
+        let wantECG = getECGStreamingEnabled()
+        let wantACC = wantECG || getACCStreamingEnabled()
+
+        guard wantACC else {
             callbacks.onECGStatus("Stromsparmodus aktiv (1 Hz HR/RR)")
+            return
+        }
+
+        if !wantECG {
+            // Standalone 25 Hz ACC (e.g. sleep movement & position tracking in 1 Hz HR/RR mode):
+            // skips 130 Hz ECG (~1.25 mA saved) and starts only ACC (~0.35 mA).
+            callbacks.onECGStatus("Stromsparmodus (1 Hz HR/RR + 25 Hz Bewegung)")
+            let setupTask = Task { [weak self] in
+                guard let self = self else { return }
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard self.isPMDGenerationValid(generation) else { return }
+                await self.startACCStreamSequentially(deviceId: deviceId, generation: generation)
+                self.clearPMDSetupTaskIfGenerationMatches(generation)
+            }
+            setPMDSetupTask(setupTask, generation: generation)
             return
         }
 
@@ -577,6 +630,7 @@ final class PolarH10Manager: NSObject {
                             self.notifyActiveStreamsChanged()
                         }
                     }
+                    var endedUnexpectedly = false
                     do {
                         for try await accData in self.api.startAccStreaming(deviceId, settings: chosen) {
                             if Task.isCancelled || !self.isPMDGenerationValid(generation) { break }
@@ -590,8 +644,26 @@ final class PolarH10Manager: NSObject {
                                 self.callbacks.onACC(converted)
                             }
                         }
+                        if !Task.isCancelled && self.isPMDGenerationValid(generation) {
+                            endedUnexpectedly = true
+                        }
                     } catch {
-                        // Stream ends on disconnect or unsupported device
+                        if !Task.isCancelled && self.isPMDGenerationValid(generation) {
+                            endedUnexpectedly = true
+                        }
+                    }
+
+                    // Auto-recover standalone ACC stream if it dropped unexpectedly during a 1 Hz sleep night
+                    if endedUnexpectedly && !self.getECGStreamingEnabled() && self.getACCStreamingEnabled() {
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        if !Task.isCancelled && self.isPMDGenerationValid(generation) {
+                            self.bleQueue.async { [weak self] in
+                                guard let self = self, self.isPMDGenerationValid(generation) else { return }
+                                if !self.hasActivePMDSetupTask() {
+                                    self.startECGAndACCStreams(deviceId: deviceId)
+                                }
+                            }
+                        }
                     }
                 }
                 setACCTask(task, generation: generation)
@@ -834,7 +906,7 @@ final class PolarH10Manager: NSObject {
 
     private func setPMDSetupTask(_ task: Task<Void, Never>, generation: UInt64) {
         stateLock.lock()
-        let valid = (streamGeneration == generation && isConnected && ecgStreamingEnabled)
+        let valid = (streamGeneration == generation && isConnected && (ecgStreamingEnabled || accStreamingEnabled))
         let old = valid ? pmdSetupTask : nil
         if valid { pmdSetupTask = task }
         stateLock.unlock()
@@ -870,7 +942,7 @@ final class PolarH10Manager: NSObject {
 
     private func setACCTask(_ task: Task<Void, Never>, generation: UInt64) {
         stateLock.lock()
-        let valid = (streamGeneration == generation && isConnected && ecgStreamingEnabled)
+        let valid = (streamGeneration == generation && isConnected && (ecgStreamingEnabled || accStreamingEnabled))
         let old = valid ? accTask : nil
         if valid { accTask = task }
         stateLock.unlock()
@@ -881,13 +953,13 @@ final class PolarH10Manager: NSObject {
     private func isPMDGenerationValid(_ generation: UInt64) -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return streamGeneration == generation && isConnected && ecgStreamingEnabled
+        return streamGeneration == generation && isConnected && (ecgStreamingEnabled || accStreamingEnabled)
     }
 
     private func hasActivePMDTasks() -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return pmdSetupTask != nil || ecgTask != nil
+        return pmdSetupTask != nil || ecgTask != nil || accTask != nil
     }
 
     private func hasActivePMDSetupTask() -> Bool {
@@ -974,7 +1046,31 @@ final class PolarH10Manager: NSObject {
     private func shouldReconnect() -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return wantsConnection && !userInitiatedDisconnect
+        return wantsConnection && !userInitiatedDisconnect && autoReconnectAllowed
+    }
+
+    private func getWantsConnection() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return wantsConnection
+    }
+
+    private func getUserInitiatedDisconnect() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return userInitiatedDisconnect
+    }
+
+    private func setAutoReconnectAllowedFlag(_ allowed: Bool) {
+        stateLock.lock()
+        autoReconnectAllowed = allowed
+        stateLock.unlock()
+    }
+
+    private func getAutoReconnectAllowed() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return autoReconnectAllowed
     }
 
     private func setECGStreamingEnabledFlag(_ enabled: Bool) {
@@ -987,6 +1083,18 @@ final class PolarH10Manager: NSObject {
         stateLock.lock()
         defer { stateLock.unlock() }
         return ecgStreamingEnabled
+    }
+
+    private func setACCStreamingEnabledFlag(_ enabled: Bool) {
+        stateLock.lock()
+        accStreamingEnabled = enabled
+        stateLock.unlock()
+    }
+
+    private func getACCStreamingEnabled() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return accStreamingEnabled
     }
 }
 
@@ -1037,6 +1145,8 @@ extension PolarH10Manager: PolarBleApiObserver {
         if shouldReconnect() {
             callbacks.onConnectionStateChange(.reconnecting)
         } else {
+            api.automaticReconnection = false
+            setFlags(wantsConnection: false, userInitiatedDisconnect: false)
             callbacks.onConnectionStateChange(.idle)
         }
     }

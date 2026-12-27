@@ -177,7 +177,8 @@ struct SensorPowerSheet: View {
         let ecgOn = isConnected && engine.isECGStreamActuallyActive
         let accOn = isConnected && engine.isACCStreamActuallyActive
         let ecgStarting = isConnected && engine.isECGStreamEnabled && !engine.isECGStreamActuallyActive
-        let accStarting = isConnected && engine.isECGStreamEnabled && !engine.isACCStreamActuallyActive
+        let accExpected = engine.isECGStreamEnabled || (engine.activeSession != nil && engine.sleepMovementTrackingEnabled)
+        let accStarting = isConnected && accExpected && !engine.isACCStreamActuallyActive
         let backupOn = isConnected && engine.isOfflineBackupActive
 
         return VStack(alignment: .leading, spacing: 12) {
