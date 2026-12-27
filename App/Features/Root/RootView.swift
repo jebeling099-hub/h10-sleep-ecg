@@ -1,4 +1,6 @@
 import SwiftUI
+import SwiftData
+import UIKit
 
 enum AppTab: Int, Hashable, CaseIterable, Identifiable {
     case sleep = 0
@@ -46,7 +48,6 @@ struct RootView: View {
     @AppStorage("hasAcceptedDisclaimer") private var hasAcceptedDisclaimer = false
     @Bindable private var router = AppRouter.shared
     private let engine = AppEngine.shared
-    @State private var scrollPositionTab: AppTab? = AppRouter.shared.selectedTab
 
     var body: some View {
         VStack(spacing: 0) {
@@ -82,83 +83,30 @@ struct RootView: View {
                 .padding(.bottom, AppSpacing.xs)
             }
 
-            // GeometryReader gives each tab page an exact bounded viewport (width & height)
-            // so inner vertical ScrollViews (e.g. ActivityView, SleepView) never lock or clip.
-            GeometryReader { geo in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
-                        NavigationStack {
-                            SleepView()
+            // Pure UIKit UIScrollView paging hosting 5 persistent UIHostingControllers:
+            // - True 120 Hz ProMotion deceleration with ZERO SwiftUI re-render at the crossing point.
+            // - `isDirectionalLockEnabled = true` + Auto Layout frameLayoutGuide ensures every inner
+            //   vertical ScrollView (ActivityView, SleepView, Trends, Live, KI-Coach) scrolls freely.
+            HorizontalTabPager(selectedTab: $router.selectedTab, modelContainer: engine.modelContainer)
+                .ignoresSafeArea(edges: .bottom)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    AppBottomTabBar(
+                        activeTab: router.selectedTab,
+                        onSelect: { tab in
+                            guard router.selectedTab != tab else { return }
+                            router.selectedTab = tab
                         }
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                        .id(AppTab.sleep)
-
-                        NavigationStack {
-                            ActivityView()
-                        }
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                        .id(AppTab.activity)
-
-                        TrendsHubView()
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .clipped()
-                            .id(AppTab.trends)
-
-                        LiveView()
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .clipped()
-                            .id(AppTab.live)
-
-                        AICoachHubView()
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .clipped()
-                            .id(AppTab.aiCoach)
-                    }
-                    .scrollTargetLayout()
+                    )
                 }
-                .scrollTargetBehavior(.paging)
-                .scrollPosition(id: $scrollPositionTab)
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            }
-            .ignoresSafeArea(edges: .bottom)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                AppBottomTabBar(
-                    activeTab: scrollPositionTab ?? router.selectedTab,
-                    onSelect: { tab in
-                        guard (scrollPositionTab ?? router.selectedTab) != tab else { return }
-                        withAnimation(.easeOut(duration: 0.24)) {
-                            scrollPositionTab = tab
-                        }
-                    }
-                )
-            }
-            .ignoresSafeArea(.keyboard, edges: .bottom)
-            .onChange(of: scrollPositionTab) { _, newValue in
-                guard let newValue, router.selectedTab != newValue else { return }
-                // Defer Observable router sync by one runloop tick so the UIScrollView snap frame stays 120 Hz smooth.
-                Task { @MainActor in
-                    if router.selectedTab != newValue {
-                        router.selectedTab = newValue
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .sheet(item: activeSheetBinding) { sheet in
+                    switch sheet {
+                    case .settings:
+                        SettingsView(isPresentedInSheet: true)
+                    case .power:
+                        SensorPowerSheet()
                     }
                 }
-            }
-            .onChange(of: router.selectedTab) { _, newTab in
-                if scrollPositionTab != newTab {
-                    withAnimation(.easeOut(duration: 0.26)) {
-                        scrollPositionTab = newTab
-                    }
-                }
-            }
-            .sheet(item: activeSheetBinding) { sheet in
-                switch sheet {
-                case .settings:
-                    SettingsView(isPresentedInSheet: true)
-                case .power:
-                    SensorPowerSheet()
-                }
-            }
         }
         .sheet(isPresented: .constant(!hasAcceptedDisclaimer)) {
             DisclaimerSheet {
@@ -224,6 +172,159 @@ private struct AppBottomTabBar: View {
         .overlay(alignment: .top) {
             Divider().opacity(0.35)
         }
+    }
+}
+
+// MARK: - UIKit 120 Hz Horizontal Tab Pager
+
+private struct HorizontalTabPager: UIViewControllerRepresentable {
+    @Binding var selectedTab: AppTab
+    let modelContainer: ModelContainer
+
+    func makeUIViewController(context: Context) -> TabPagerViewController {
+        let vc = TabPagerViewController(modelContainer: modelContainer, initialTab: selectedTab)
+        vc.onTabChanged = { newTab in
+            if selectedTab != newTab {
+                selectedTab = newTab
+            }
+        }
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: TabPagerViewController, context: Context) {
+        uiViewController.onTabChanged = { newTab in
+            if selectedTab != newTab {
+                selectedTab = newTab
+            }
+        }
+        uiViewController.scrollTo(tab: selectedTab, animated: true)
+    }
+}
+
+private final class TabPagerViewController: UIViewController, UIScrollViewDelegate {
+    private let modelContainer: ModelContainer
+    private let scrollView = UIScrollView()
+    private let contentView = UIView()
+    private var pages: [UIHostingController<AnyView>] = []
+    private var currentTab: AppTab
+    private var lastLayoutWidth: CGFloat = 0
+    var onTabChanged: ((AppTab) -> Void)?
+
+    init(modelContainer: ModelContainer, initialTab: AppTab) {
+        self.modelContainer = modelContainer
+        self.currentTab = initialTab
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        scrollView.isPagingEnabled = true
+        scrollView.isDirectionalLockEnabled = true
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.alwaysBounceVertical = false
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.bounces = true
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.delegate = self
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        contentView.translatesAutoresizingMaskIntoConstraints = false
+
+        view.addSubview(scrollView)
+        scrollView.addSubview(contentView)
+
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            contentView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            contentView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            contentView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            contentView.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor)
+        ])
+
+        let tabViews: [AnyView] = [
+            AnyView(NavigationStack { SleepView() }.modelContainer(modelContainer)),
+            AnyView(NavigationStack { ActivityView() }.modelContainer(modelContainer)),
+            AnyView(TrendsHubView().modelContainer(modelContainer)),
+            AnyView(LiveView().modelContainer(modelContainer)),
+            AnyView(AICoachHubView().modelContainer(modelContainer))
+        ]
+
+        var previousLeading = contentView.leadingAnchor
+        for rootView in tabViews {
+            let host = UIHostingController(rootView: rootView)
+            host.view.translatesAutoresizingMaskIntoConstraints = false
+            host.view.backgroundColor = .clear
+            addChild(host)
+            contentView.addSubview(host.view)
+            host.didMove(toParent: self)
+
+            NSLayoutConstraint.activate([
+                host.view.topAnchor.constraint(equalTo: contentView.topAnchor),
+                host.view.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+                host.view.leadingAnchor.constraint(equalTo: previousLeading),
+                host.view.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor)
+            ])
+            previousLeading = host.view.trailingAnchor
+            pages.append(host)
+        }
+        previousLeading.constraint(equalTo: contentView.trailingAnchor).isActive = true
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let width = scrollView.bounds.width
+        guard width > 0, abs(width - lastLayoutWidth) > 0.5 else { return }
+        lastLayoutWidth = width
+        let targetX = CGFloat(currentTab.rawValue) * width
+        scrollView.setContentOffset(CGPoint(x: targetX, y: 0), animated: false)
+    }
+
+    func scrollTo(tab: AppTab, animated: Bool) {
+        guard currentTab != tab else { return }
+        currentTab = tab
+        let width = scrollView.bounds.width
+        guard width > 0 else { return }
+        let targetX = CGFloat(tab.rawValue) * width
+        if abs(scrollView.contentOffset.x - targetX) > 1.0 {
+            scrollView.setContentOffset(CGPoint(x: targetX, y: 0), animated: animated)
+        }
+    }
+
+    private func commitCurrentPageFromOffset() {
+        let width = scrollView.bounds.width
+        guard width > 0 else { return }
+        let rawIndex = Int((scrollView.contentOffset.x / width).rounded())
+        let clamped = max(0, min(AppTab.allCases.count - 1, rawIndex))
+        guard let tab = AppTab(rawValue: clamped), tab != currentTab else { return }
+        currentTab = tab
+        onTabChanged?(tab)
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        commitCurrentPageFromOffset()
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate {
+            commitCurrentPageFromOffset()
+        }
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        commitCurrentPageFromOffset()
     }
 }
 
