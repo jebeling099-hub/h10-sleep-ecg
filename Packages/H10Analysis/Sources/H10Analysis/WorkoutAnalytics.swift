@@ -38,7 +38,7 @@ public enum WorkoutAnalytics {
     /// 1. Local centered 11-beat median filter (excluding the center beat) with adaptive 20% threshold
     ///    so HR drift across a 2-min ramp doesn't cause false rejections or hide small ectopy.
     /// 2. Strict 5% artifact quality gate (`artifactFraction <= 0.05`, `count >= 100`).
-    /// 3. **Linear interpolation replacement** of flagged beats (never deleting/shifting the series!).
+    /// 3. **Cubic Hermite (Catmull-Rom) spline interpolation replacement** of flagged beats (never deleting/shifting the series!).
     /// 4. **Bidirectional non-overlapping linear detrending** (forward + backward) over scales `4...16`.
     /// 5. OLS log-log regression with `R² >= 0.80` linearity check.
     public static func computeDFAAlpha1(rrMs: [Double]) -> Double? {
