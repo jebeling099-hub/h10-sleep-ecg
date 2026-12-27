@@ -64,6 +64,7 @@ struct SleepView: View {
             VStack(alignment: .leading, spacing: 18) {
                 ReadinessCardView()
                 nightControlCard
+                personalCycleCard
                 recordedNightsSection
             }
             .ipadReadableContainer()
@@ -125,6 +126,48 @@ struct SleepView: View {
                 currentOutputVolume = AVAudioSession.sharedInstance().outputVolume
             }
         }
+    }
+
+    private var personalCycleCard: some View {
+        let stageLists: [[SleepStage]] = sessions
+            .filter { $0.endDate != nil && $0.result != nil }
+            .prefix(20)
+            .compactMap { $0.result?.stages }
+        let cycle = SleepDeepMetrics.computePersonalCycleLength(nightsStages: stageLists, bedtime: Date())
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                AppSectionHeader(
+                    title: "Dein Schlafzyklus-Takt",
+                    icon: "clock.arrow.2.circlepath",
+                    color: .indigo,
+                    subtitle: cycle.isPersonalized
+                        ? "Aus \(cycle.measuredCyclesCount) gemessenen Zyklen"
+                        : "Richtwert (persönlich ab 3 Zyklen)"
+                )
+                AppBadgePill(
+                    text: "\(Int(cycle.cycleLengthMinutes.rounded())) Min.",
+                    color: .indigo
+                )
+            }
+
+            HStack(spacing: 8) {
+                ForEach(Array(cycle.suggestedWakeDates.enumerated()), id: \.offset) { idx, date in
+                    let cycles = idx + 4
+                    VStack(spacing: 2) {
+                        Text("\(cycles) Zyklen")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(Self.alarmTimeFormatter.string(from: date))
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius * 0.75, style: .continuous))
+                }
+            }
+        }
+        .appCard(accent: .indigo)
     }
 
     private var recordedNightsSection: some View {

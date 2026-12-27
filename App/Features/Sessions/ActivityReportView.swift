@@ -92,6 +92,7 @@ struct ActivityReportView: View {
                         if hasEnduranceMetrics {
                             enduranceMetricsCard
                         }
+                        runningPerformanceCard
                         hrCurveCard
                         hrvAndDFACurvesCard
                         if decodedRoute.count >= 4 {
@@ -1131,16 +1132,34 @@ struct ActivityReportView: View {
         let slowestPace = validPaces.max() ?? (fastestPace + 60.0)
         let paceSpan = max(1.0, slowestPace - fastestPace)
 
+        let economyItems: [SplitEconomyItem] = {
+            let avgCad = decodedSamples.compactMap(\.cadenceSPM).filter { $0.isFinite && $0 > 100 }
+            let meanCad = avgCad.isEmpty ? nil : (avgCad.reduce(0, +) / Double(avgCad.count))
+            let avgB = decodedSamples.compactMap(\.verticalOscillationCm).filter { $0.isFinite && $0 > 1 }
+            let meanB = avgB.isEmpty ? nil : (avgB.reduce(0, +) / Double(avgB.count))
+            let ecoInputs = splits.map { sp in
+                RunningPerformanceMetrics.SplitEconomyInput(
+                    kmIndex: sp.kmIndex,
+                    paceSecondsPerKm: sp.paceSecondsPerKm,
+                    avgHR: sp.avgHR,
+                    avgCadenceSPM: meanCad,
+                    avgBounceCm: meanB
+                )
+            }
+            return RunningPerformanceMetrics.computeEconomyPerKm(inputs: ecoInputs)
+        }()
+        let economyByKm = Dictionary(uniqueKeysWithValues: economyItems.map { ($0.kmIndex, $0.economyScore) })
+
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Kilometer-Splits")
+            Text("Kilometer-Splits & Ökonomie")
                 .font(.headline)
 
             HStack {
-                Text("km").frame(width: 28, alignment: .leading)
+                Text("km").frame(width: 24, alignment: .leading)
                 Text("Pace").frame(maxWidth: .infinity, alignment: .leading)
-                Text("GAP").frame(width: 68, alignment: .leading)
-                Text("Ø HF").frame(width: 48, alignment: .trailing)
-                Text("+m").frame(width: 38, alignment: .trailing)
+                Text("GAP").frame(width: 62, alignment: .leading)
+                Text("Ø HF").frame(width: 42, alignment: .trailing)
+                Text("Öko").frame(width: 34, alignment: .trailing)
             }
             .font(.caption2.weight(.semibold))
             .foregroundStyle(.secondary)
@@ -1150,6 +1169,7 @@ struct ActivityReportView: View {
 
             VStack(spacing: 2) {
                 ForEach(Array(splits.enumerated()), id: \.element.id) { idx, sp in
+                    let eco = economyByKm[sp.kmIndex]
                     let barFraction: CGFloat = {
                         let pace = sp.paceSecondsPerKm
                         guard pace.isFinite, pace > 60 && pace < 2400 else { return 0 }
@@ -1160,11 +1180,14 @@ struct ActivityReportView: View {
 
                     VStack(spacing: 4) {
                         HStack {
-                            Text("\(sp.kmIndex)").frame(width: 28, alignment: .leading)
+                            Text("\(sp.kmIndex)").frame(width: 24, alignment: .leading)
                             Text(formatPace(sp.paceSecondsPerKm)).frame(maxWidth: .infinity, alignment: .leading)
-                            Text(formatPace(sp.gapSecondsPerKm)).foregroundStyle(.secondary).frame(width: 68, alignment: .leading)
-                            Text(sp.avgHR.map { "\(Int($0.rounded()))" } ?? "–").foregroundStyle(.red).frame(width: 48, alignment: .trailing)
-                            Text("+\(Int(sp.elevationGain.rounded()))").foregroundStyle(.teal).frame(width: 38, alignment: .trailing)
+                            Text(formatPace(sp.gapSecondsPerKm)).foregroundStyle(.secondary).frame(width: 62, alignment: .leading)
+                            Text(sp.avgHR.map { "\(Int($0.rounded()))" } ?? "–").foregroundStyle(.red).frame(width: 42, alignment: .trailing)
+                            Text(eco.map { "\($0)" } ?? "–")
+                                .foregroundStyle((eco ?? 0) >= 80 ? .green : ((eco ?? 0) >= 65 ? .orange : .red))
+                                .fontWeight(.semibold)
+                                .frame(width: 34, alignment: .trailing)
                         }
                         .font(.caption.monospacedDigit())
 
@@ -1187,6 +1210,77 @@ struct ActivityReportView: View {
             }
         }
         .appCard()
+    }
+
+    @ViewBuilder
+    private var runningPerformanceCard: some View {
+        let dynSamples: [RunningPerformanceMetrics.DynamicsSample] = decodedSamples.compactMap { s in
+            guard let c = s.cadenceSPM, let b = s.verticalOscillationCm else { return nil }
+            return RunningPerformanceMetrics.DynamicsSample(cadenceSPM: c, bounceCm: b, hr: Double(s.hr))
+        }
+        let optimalCadence = RunningPerformanceMetrics.findOptimalCadence(samples: dynSamples)
+
+        let balSamples = decodedSamples.compactMap(\.balanceLeftPercent).filter { $0.isFinite && $0 >= 30 && $0 <= 70 }
+        let avgBalLeft: Double? = balSamples.isEmpty ? nil : (balSamples.reduce(0, +) / Double(balSamples.count))
+
+        let cadVals = decodedSamples.compactMap(\.cadenceSPM).filter { $0.isFinite && $0 >= 130 }
+        let respVals = decodedSamples.compactMap(\.respirationBPM).filter { $0.isFinite && $0 >= 8 }
+        let lrc = RunningPerformanceMetrics.computeLRC(cadenceSamplesSPM: cadVals, respSamplesBPM: respVals)
+
+        if optimalCadence != nil || avgBalLeft != nil || lrc != nil {
+            VStack(alignment: .leading, spacing: 12) {
+                AppSectionHeader(
+                    title: "Lauf-Biomechanik & Effizienz",
+                    icon: "figure.run",
+                    color: .teal,
+                    subtitle: "Symmetrie, optimale Kadenz & Atem-Schritt-Kopplung"
+                )
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 10)], spacing: 10) {
+                    if let balL = avgBalLeft {
+                        let balR = 100.0 - balL
+                        let diff = abs(balL - 50.0)
+                        AppMetricTile(
+                            title: "Symmetrie L/R",
+                            value: String(format: "%.1f / %.1f %%", balL, balR).replacingOccurrences(of: ".", with: ","),
+                            icon: "arrow.left.and.right",
+                            color: diff <= 3.0 ? .green : .orange,
+                            subtitle: diff <= 3.0 ? "Ausgeglichen" : "Leicht asymmetrisch"
+                        )
+                    }
+                    if let opt = optimalCadence {
+                        AppMetricTile(
+                            title: "Optimale Kadenz",
+                            value: "\(opt.recommendedSPM) spm",
+                            icon: "metronome.fill",
+                            color: .teal,
+                            subtitle: "Ø aktuell \(opt.currentAvgSPM) spm"
+                        )
+                    }
+                    if let l = lrc {
+                        AppMetricTile(
+                            title: "Atem-Kopplung (LRC)",
+                            value: l.ratioLabel,
+                            icon: "lungs.fill",
+                            color: .indigo,
+                            subtitle: String(format: "%.0f %% Takt-Stabilität", l.couplingPercent)
+                        )
+                    }
+                }
+
+                if let opt = optimalCadence {
+                    Text(opt.summary)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if let l = lrc {
+                    Text(l.assessment)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .appCard(accent: .teal)
+        }
     }
 
     private var bestEffortsCard: some View {

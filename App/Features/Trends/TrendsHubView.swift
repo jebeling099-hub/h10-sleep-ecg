@@ -148,12 +148,59 @@ struct TrendsHubView: View {
             // Prominent ACWR Traffic-Light Card (Acute vs. Chronic Load)
             acwrTrafficLightCard(loadSummary)
 
+            // Personal Load Echo Card (Lag 1–3 nights after hard training)
+            loadEchoCard
+
             // Training-to-Sleep Synergy Card
             trainingToSleepSynergyCard(synergy)
 
             // Automatic LT1 & VO2max Trend Card
             lt1AndVO2Card(thresholdVO2)
         }
+    }
+
+    private var loadEchoCard: some View {
+        let actInputs = completedActivities.map {
+            TrainingLoadAnalyzer.ActivityLoadInput(date: $0.startDate, trimp: $0.trimpScore ?? 0)
+        }
+        let nightInputs = completedSleeps.map {
+            SleepDeepMetrics.EchoNightInput(
+                date: $0.endDate ?? $0.startDate,
+                sleepScore: $0.score,
+                rmssd: $0.result?.avgRMSSD,
+                restingHR: $0.result?.restingHR
+            )
+        }
+        let echo = SleepDeepMetrics.computeLoadEcho(activities: actInputs, nights: nightInputs)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            AppSectionHeader(
+                title: "Belastungs-Echo (Lag 1–3 Nächte)",
+                icon: "waveform.badge.magnifyingglass",
+                color: .purple,
+                subtitle: String(format: "Reaktion nach harten Tagen (TRIMP ≥ %.0f)", echo.hardDayThresholdTRIMP)
+            )
+
+            Text(echo.headline)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(echo.lags) { lag in
+                    let isPeak = (echo.peakImpactLag == lag.lagNights && lag.sampleCount > 0)
+                    let rmssdText = lag.avgDeltaRMSSD.map { String(format: "%+.1f ms", $0).replacingOccurrences(of: ".", with: ",") } ?? "–"
+                    let rhrText = lag.avgDeltaRestingHR.map { String(format: "%+.1f bpm", $0).replacingOccurrences(of: ".", with: ",") } ?? "–"
+                    AppMetricTile(
+                        title: "Nacht +\(lag.lagNights)",
+                        value: rmssdText,
+                        icon: isPeak ? "exclamationmark.triangle.fill" : "moon.fill",
+                        color: isPeak ? .orange : .purple,
+                        subtitle: lag.sampleCount > 0 ? "RHR \(rhrText) (n=\(lag.sampleCount))" : "noch keine Daten"
+                    )
+                }
+            }
+        }
+        .appCard(accent: .purple)
     }
 
     private func acwrTrafficLightCard(_ load: TrainingLoadSummary) -> some View {

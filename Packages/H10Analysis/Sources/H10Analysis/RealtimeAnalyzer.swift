@@ -258,6 +258,10 @@ public final class RealtimeAnalyzer {
         runningDynamics.currentVerticalOscillationCm
     }
 
+    public var currentBalanceLeftPercent: Double? {
+        runningDynamics.currentBalanceLeftPercent
+    }
+
     /// Conditions currently active (e.g. .afibSuspected, .tachycardia) for live display.
     public var ongoingConditions: Set<RhythmEventType> {
         arrhythmiaDetector.ongoingConditions

@@ -356,13 +356,17 @@ public struct ActivityHRSample: Sendable, Codable, Equatable {
     public var dfaAlpha1: Double?
     public var cadenceSPM: Double?
     public var verticalOscillationCm: Double?
+    public var balanceLeftPercent: Double?
+    public var respirationBPM: Double?
     public init(
         t: Timestamp,
         hr: Int,
         rmssd: Double? = nil,
         dfaAlpha1: Double? = nil,
         cadenceSPM: Double? = nil,
-        verticalOscillationCm: Double? = nil
+        verticalOscillationCm: Double? = nil,
+        balanceLeftPercent: Double? = nil,
+        respirationBPM: Double? = nil
     ) {
         self.t = t
         self.hr = hr
@@ -370,6 +374,8 @@ public struct ActivityHRSample: Sendable, Codable, Equatable {
         self.dfaAlpha1 = dfaAlpha1
         self.cadenceSPM = cadenceSPM
         self.verticalOscillationCm = verticalOscillationCm
+        self.balanceLeftPercent = balanceLeftPercent
+        self.respirationBPM = respirationBPM
     }
 }
 

@@ -13,18 +13,22 @@ public struct RunningDynamicsAnalyzer: Sendable {
 
     private var vertBP: BandpassFilter
     private var windowBuffer: RingBuffer<Double>
+    private var latWindowBuffer: RingBuffer<Double>
     private var samplesSinceEval: Int = 0
     private let evalIntervalSamples: Int
     private let minWindowSamples: Int
 
     public private(set) var currentCadenceSPM: Double?
     public private(set) var currentVerticalOscillationCm: Double?
+    /// Estimated left/right chest sway balance (`0...100 %`; `50.0` = perfectly symmetric).
+    public private(set) var currentBalanceLeftPercent: Double?
 
     public init(sampleRate: Double = 25.0) {
         self.sampleRate = max(10.0, sampleRate)
         self.vertBP = BandpassFilter(lowCutoffHz: 1.4, highCutoffHz: 4.2, sampleRate: self.sampleRate)
         let cap = max(40, Int(ceil(4.0 * self.sampleRate)))
         self.windowBuffer = RingBuffer<Double>(capacity: cap)
+        self.latWindowBuffer = RingBuffer<Double>(capacity: cap)
         self.evalIntervalSamples = max(5, Int(round(1.0 * self.sampleRate)))
         self.minWindowSamples = max(35, Int(round(3.0 * self.sampleRate)))
     }
@@ -58,6 +62,13 @@ public struct RunningDynamicsAnalyzer: Sendable {
         let filtered = vertBP.process(vertMS2)
         windowBuffer.append(filtered)
 
+        // Lateral (left-right) dynamic acceleration along axis orthogonal to gravity in chest plane
+        let latX = -gz
+        let latZ = gx
+        let latNorm = (latX * latX + latZ * latZ).squareRoot()
+        let latMG: Double = latNorm > 50.0 ? ((dynX * latX + dynZ * latZ) / latNorm) : dynY
+        latWindowBuffer.append(latMG)
+
         samplesSinceEval += 1
         if samplesSinceEval >= evalIntervalSamples {
             samplesSinceEval = 0
@@ -85,6 +96,7 @@ public struct RunningDynamicsAnalyzer: Sendable {
         guard rms >= 0.75, sumSq > 1e-6 else {
             currentCadenceSPM = nil
             currentVerticalOscillationCm = nil
+            currentBalanceLeftPercent = nil
             return
         }
 
@@ -177,6 +189,34 @@ public struct RunningDynamicsAnalyzer: Sendable {
         } else {
             currentVerticalOscillationCm = rawBounceCm
         }
+
+        // Left-Right chest sway symmetry from lateral RMS ratio (50 % = balanced)
+        let latVals = latWindowBuffer.toArray()
+        if latVals.count >= minWindowSamples {
+            let latMean = latVals.reduce(0.0, +) / Double(latVals.count)
+            var posSq = 0.0
+            var posN = 0
+            var negSq = 0.0
+            var negN = 0
+            for v in latVals {
+                let c = v - latMean
+                if c >= 0 { posSq += c * c; posN += 1 }
+                else { negSq += c * c; negN += 1 }
+            }
+            if posN >= 8 && negN >= 8 {
+                let posRMS = (posSq / Double(posN)).squareRoot()
+                let negRMS = (negSq / Double(negN)).squareRoot()
+                let total = posRMS + negRMS
+                if total > 40.0 {
+                    let rawLeftPct = min(65.0, max(35.0, (posRMS / total) * 100.0))
+                    if let prevBal = currentBalanceLeftPercent {
+                        currentBalanceLeftPercent = 0.25 * rawLeftPct + 0.75 * prevBal
+                    } else {
+                        currentBalanceLeftPercent = rawLeftPct
+                    }
+                }
+            }
+        }
     }
 
     public mutating func reset() {
@@ -184,8 +224,10 @@ public struct RunningDynamicsAnalyzer: Sendable {
         hasGravity = false
         vertBP.reset()
         windowBuffer.removeAll()
+        latWindowBuffer.removeAll()
         samplesSinceEval = 0
         currentCadenceSPM = nil
         currentVerticalOscillationCm = nil
+        currentBalanceLeftPercent = nil
     }
 }

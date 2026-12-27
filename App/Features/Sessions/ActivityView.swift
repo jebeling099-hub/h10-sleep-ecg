@@ -18,6 +18,9 @@ struct ActivityView: View {
     @State private var targetZone: HeartRateZone = .zone2
     @State private var useIntervalPlan: Bool = false
     @State private var intervalPlan = WorkoutIntervalPlan()
+    @State private var useNegativeSplitPacer: Bool = false
+    @State private var negativeSplitPlan = NegativeSplitPlan(targetDistanceKm: 10.0, targetDurationMinutes: 55.0)
+    @State private var showWeeklyGoalSheet: Bool = false
     @State private var showGPXImporter: Bool = false
     @State private var gpxImportMessage: String?
     @State private var showStopOptions: Bool = false
@@ -43,6 +46,7 @@ struct ActivityView: View {
                 if engine.hrrCooldownRemainingSec > 0 || engine.hrrCooldownCompleted {
                     hrrCooldownCard
                 }
+                weeklyGoalCard
                 activityControlCard
                 recordedActivitiesSection
             }
@@ -63,6 +67,9 @@ struct ActivityView: View {
         }
         .sheet(isPresented: $showThresholdTestSheet) {
             DFAThresholdTestSheet()
+        }
+        .sheet(isPresented: $showWeeklyGoalSheet) {
+            WeeklyGoalEditorSheet(config: $engine.weeklyGoalConfig)
         }
         .fileImporter(
             isPresented: $showGPXImporter,
@@ -174,6 +181,71 @@ struct ActivityView: View {
     }
 
     // MARK: - Recorded Activities Section
+
+    private var weeklyGoalCard: some View {
+        let inputs: [RunningPerformanceMetrics.WeeklyWorkoutInput] = activities
+            .filter { $0.endDate != nil }
+            .map { act in
+                let z2Sec = act.zoneSeconds[HeartRateZone.zone2] ?? 0
+                return RunningPerformanceMetrics.WeeklyWorkoutInput(
+                    date: act.startDate,
+                    distanceMeters: act.distanceMeters,
+                    zone2Seconds: z2Sec
+                )
+            }
+        let progress = RunningPerformanceMetrics.computeWeeklyGoalProgress(
+            workouts: inputs,
+            config: engine.weeklyGoalConfig
+        )
+        let pct = Int((progress.progressFraction * 100.0).rounded())
+        let currentStr = progress.metric == .distanceKm
+            ? String(format: "%.1f km", progress.currentValue).replacingOccurrences(of: ".", with: ",")
+            : String(format: "%.1f h", progress.currentValue).replacingOccurrences(of: ".", with: ",")
+        let targetStr = progress.metric == .distanceKm
+            ? String(format: "%.0f km", progress.targetValue)
+            : String(format: "%.1f h", progress.targetValue).replacingOccurrences(of: ".", with: ",")
+
+        return Button {
+            showWeeklyGoalSheet = true
+        } label: {
+            HStack(spacing: 16) {
+                ZStack {
+                    Circle()
+                        .stroke(Color.orange.opacity(0.18), lineWidth: 8)
+                    Circle()
+                        .trim(from: 0, to: CGFloat(progress.progressFraction))
+                        .stroke(
+                            progress.progressFraction >= 1.0 ? Color.green : Color.orange,
+                            style: StrokeStyle(lineWidth: 8, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                        .animation(.spring(duration: 0.6), value: progress.progressFraction)
+                    Text("\(pct)%")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(progress.progressFraction >= 1.0 ? .green : .orange)
+                }
+                .frame(width: 58, height: 58)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Wochen-Ziel · \(progress.metric.displayName)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("\(currentStr) / \(targetStr)")
+                        .font(.title3.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                    Text("\(progress.workoutCount) Einheiten diese Woche · Tippen zum Anpassen")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "slider.horizontal.3")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .appCard(accent: progress.progressFraction >= 1.0 ? .green : .orange, padding: 14)
+        }
+        .buttonStyle(.plain)
+    }
 
     private var recordedActivitiesSection: some View {
         let completed = activities.filter { $0.id != engine.activeActivity?.id }
@@ -505,6 +577,36 @@ struct ActivityView: View {
                         value: engine.verticalOscillationCm.map { String(format: "%.1f cm", $0).replacingOccurrences(of: ".", with: ",") } ?? "–"
                     )
                 }
+
+                if let balL = engine.balanceLeftPercent {
+                    let balR = 100.0 - balL
+                    let diff = abs(balL - 50.0)
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.left.and.right")
+                            .foregroundStyle(diff <= 3.0 ? .green : .orange)
+                        Text(String(format: "Symmetrie L/R: %.1f %% / %.1f %%", balL, balR).replacingOccurrences(of: ".", with: ","))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                        Spacer()
+                        Text(diff <= 3.0 ? "Ausgeglichen" : "Leicht asymmetrisch")
+                            .font(.caption2)
+                            .foregroundStyle(diff <= 3.0 ? .green : .orange)
+                    }
+                    .padding(10)
+                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius * 0.75, style: .continuous))
+                }
+
+                if let nsFeedback = engine.activeNegativeSplitFeedback {
+                    let isFast = (engine.activeNegativeSplitDeltaSec ?? 0) < -12
+                    HStack(spacing: 8) {
+                        Image(systemName: "speedometer")
+                            .foregroundStyle(isFast ? .orange : .teal)
+                        Text("Negative-Split: \(nsFeedback)")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background((isFast ? Color.orange : Color.teal).opacity(0.14), in: RoundedRectangle(cornerRadius: AppTheme.tileRadius * 0.75, style: .continuous))
+                }
             }
 
             liveZoneBars
@@ -624,7 +726,8 @@ struct ActivityView: View {
                     voiceCoachEnabled: engine.voiceCoachConfig.isEnabled,
                     targetZone: useTargetZone ? targetZone : nil,
                     targetPaceSecPerKm: nil,
-                    intervalPlan: useIntervalPlan ? intervalPlan : nil
+                    intervalPlan: useIntervalPlan ? intervalPlan : nil,
+                    negativeSplitPlan: (useNegativeSplitPacer && gpsEnabled) ? negativeSplitPlan : nil
                 )
             } label: {
                 Label("\(selectedType.displayName) starten", systemImage: "play.fill")
@@ -698,6 +801,19 @@ struct ActivityView: View {
                             .font(.caption)
                         Stepper("Erholung: \(intervalPlan.restSeconds / 60) min \(intervalPlan.restSeconds % 60 > 0 ? "\(intervalPlan.restSeconds % 60) s" : "")", value: $intervalPlan.restSeconds, in: 30...600, step: 30)
                             .font(.caption)
+                    }
+
+                    if gpsEnabled && (selectedType == .running || selectedType == .walking) {
+                        Toggle("Negative-Split-Pacer (\(Int(negativeSplitPlan.targetDistanceKm)) km in \(Int(negativeSplitPlan.targetDurationMinutes)) min)", isOn: $useNegativeSplitPacer)
+                            .font(.caption)
+                            .tint(.teal)
+
+                        if useNegativeSplitPacer {
+                            Stepper("Ziel-Distanz: \(String(format: "%.0f km", negativeSplitPlan.targetDistanceKm))", value: $negativeSplitPlan.targetDistanceKm, in: 3...42, step: 1)
+                                .font(.caption)
+                            Stepper("Ziel-Zeit: \(Int(negativeSplitPlan.targetDurationMinutes)) min", value: $negativeSplitPlan.targetDurationMinutes, in: 15...300, step: 1)
+                                .font(.caption)
+                        }
                     }
 
                     if gpsEnabled {
@@ -1035,5 +1151,58 @@ struct VoiceCoachSettingsSheet: View {
                 voices = engine.availableVoiceCoachVoices()
             }
         }
+    }
+}
+
+private struct WeeklyGoalEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var config: WeeklyGoalConfig
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Ziel-Art") {
+                    Picker("Messgröße", selection: $config.metric) {
+                        ForEach(WeeklyGoalMetric.allCases) { m in
+                            Text(m.displayName).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: config.metric) { _, newMetric in
+                        if newMetric == .distanceKm && config.targetValue < 10 {
+                            config.targetValue = 30
+                        } else if newMetric == .zone2Hours && config.targetValue > 15 {
+                            config.targetValue = 3.0
+                        }
+                    }
+                }
+
+                Section("Wochen-Ziel") {
+                    if config.metric == .distanceKm {
+                        Stepper(
+                            "\(Int(config.targetValue.rounded())) km / Woche",
+                            value: $config.targetValue,
+                            in: 5...200,
+                            step: 5
+                        )
+                    } else {
+                        Stepper(
+                            String(format: "%.1f h Zone 2 / Woche", config.targetValue).replacingOccurrences(of: ".", with: ","),
+                            value: $config.targetValue,
+                            in: 0.5...20.0,
+                            step: 0.5
+                        )
+                    }
+                }
+            }
+            .navigationTitle("Wochen-Zielring")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fertig") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }

@@ -626,25 +626,27 @@ struct SleepReportView: View {
 
     @ViewBuilder
     private var sleepPositionsCard: some View {
-        let posEpochs = decodedEpochs.filter { $0.sleepPosition != nil }
-        if !posEpochs.isEmpty {
-            let totalSec = max(1.0, posEpochs.reduce(0.0) { $0 + max(0.0, $1.duration) })
-            let rawRows: [(pos: SleepPosition, minutes: Double, pct: Double, avgHR: Double?)] = SleepPosition.allCases.compactMap { pos in
-                let matching = posEpochs.filter { $0.sleepPosition == pos }
-                guard !matching.isEmpty else { return nil }
-                let sec = matching.reduce(0.0) { $0 + max(0.0, $1.duration) }
-                let hrs = matching.compactMap(\.meanHR).filter { $0.isFinite && $0 > 25 }
-                let avgHR = hrs.isEmpty ? nil : (hrs.reduce(0.0, +) / Double(hrs.count))
-                return (pos: pos, minutes: sec / 60.0, pct: (sec / totalSec) * 100.0, avgHR: avgHR)
-            }.sorted { $0.minutes > $1.minutes }
+        let matrix = SleepDeepMetrics.computePositionPhysiologyMatrix(
+            epochs: decodedEpochs,
+            stages: decodedResult?.stages
+        )
+        let turns = SleepDeepMetrics.computeTurnsPerHour(
+            epochs: decodedEpochs,
+            stages: decodedResult?.stages
+        )
+        let microArousals = SleepDeepMetrics.computeMicroArousalIndex(
+            epochs: decodedEpochs,
+            stages: decodedResult?.stages
+        )
 
+        if !matrix.isEmpty || microArousals != nil {
             // Largest-remainder rounding so displayed integer percentages always sum to exactly 100 %
             let roundedPcts: [Int] = {
-                let floors = rawRows.map { Int($0.pct.rounded(.down)) }
+                let floors = matrix.map { Int($0.percent.rounded(.down)) }
                 var remainder = max(0, 100 - floors.reduce(0, +))
                 var result = floors
-                let indicesByFrac = rawRows.indices.sorted {
-                    (rawRows[$0].pct - rawRows[$0].pct.rounded(.down)) > (rawRows[$1].pct - rawRows[$1].pct.rounded(.down))
+                let indicesByFrac = matrix.indices.sorted {
+                    (matrix[$0].percent - matrix[$0].percent.rounded(.down)) > (matrix[$1].percent - matrix[$1].percent.rounded(.down))
                 }
                 for idx in indicesByFrac {
                     guard remainder > 0 else { break }
@@ -654,49 +656,90 @@ struct SleepReportView: View {
                 return result
             }()
 
-            let rows: [(pos: SleepPosition, minutes: Double, pct: Double, roundedPct: Int, avgHR: Double?)] = rawRows.enumerated().map { idx, row in
-                (pos: row.pos, minutes: row.minutes, pct: row.pct, roundedPct: roundedPcts[idx], avgHR: row.avgHR)
-            }
-
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 14) {
                 AppSectionHeader(
-                    title: "Schlafpositionen (H10-Sensor)",
+                    title: "Schlafposition, Ruhe & Mikro-Arousals",
                     icon: "bed.double.fill",
                     color: .cyan,
-                    subtitle: "Erkannt aus der 3-Achsen-Lage auf der Brust"
+                    subtitle: "Physiologie-Matrix aus dem Polar H10 3D-ACC"
                 )
 
-                GeometryReader { geo in
-                    let spacing: CGFloat = 2
-                    let usableWidth = max(0, geo.size.width - CGFloat(max(0, rows.count - 1)) * spacing)
-                    HStack(spacing: spacing) {
-                        ForEach(rows, id: \.pos) { row in
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(positionColor(row.pos))
-                                .frame(width: max(3, usableWidth * CGFloat(row.pct / 100.0)))
+                // Top summary tiles: Turns/h & Micro-Arousal-Index
+                if turns != nil || microArousals != nil {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                        if let t = turns {
+                            AppMetricTile(
+                                title: "Drehungen / Std.",
+                                value: String(format: "%.1f /h", t.turnsPerHour).replacingOccurrences(of: ".", with: ","),
+                                icon: "arrow.triangle.2.circlepath",
+                                color: t.turnsPerHour < 3.5 ? .teal : .orange,
+                                subtitle: "\(t.totalTurns) Wechsel · \(t.label)"
+                            )
+                        }
+                        if let ma = microArousals {
+                            AppMetricTile(
+                                title: "Mikro-Arousals",
+                                value: String(format: "%.1f /h", ma.arousalsPerHour).replacingOccurrences(of: ".", with: ","),
+                                icon: "waveform.path.ecg",
+                                color: ma.arousalsPerHour < 10 ? .green : .orange,
+                                subtitle: "Max ruhig \(Int(ma.longestUndisturbedMinutes.rounded())) min"
+                            )
                         }
                     }
                 }
-                .frame(height: 12)
 
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                    ForEach(rows, id: \.pos) { row in
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(positionColor(row.pos))
-                                .frame(width: 9, height: 9)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("\(row.pos.displayName) · \(row.roundedPct) %")
-                                    .font(.caption.weight(.semibold))
-                                let hrPart = row.avgHR.map { " · Ø \(Int($0.rounded())) bpm" } ?? ""
-                                Text("\(AppFormatters.duration(minutes: row.minutes))\(hrPart)")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                if !matrix.isEmpty {
+                    GeometryReader { geo in
+                        let spacing: CGFloat = 2
+                        let usableWidth = max(0, geo.size.width - CGFloat(max(0, matrix.count - 1)) * spacing)
+                        HStack(spacing: spacing) {
+                            ForEach(matrix) { row in
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(positionColor(row.position))
+                                    .frame(width: max(3, usableWidth * CGFloat(row.percent / 100.0)))
                             }
-                            Spacer()
                         }
-                        .padding(8)
-                        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .frame(height: 12)
+
+                    // Physiology matrix per posture
+                    VStack(spacing: 8) {
+                        ForEach(Array(matrix.enumerated()), id: \.element.id) { idx, row in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Circle()
+                                        .fill(positionColor(row.position))
+                                        .frame(width: 9, height: 9)
+                                    Text("\(row.position.displayName) · \(roundedPcts[idx]) %")
+                                        .font(.caption.weight(.semibold))
+                                    Spacer()
+                                    Text(AppFormatters.duration(minutes: row.minutes))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                HStack(spacing: 12) {
+                                    if let hr = row.avgHR {
+                                        Label("\(Int(hr.rounded())) bpm", systemImage: "heart.fill")
+                                            .foregroundStyle(.red)
+                                    }
+                                    if let r = row.avgRMSSD {
+                                        Label("\(Int(r.rounded())) ms", systemImage: "waveform.path.ecg")
+                                            .foregroundStyle(.green)
+                                    }
+                                    if let resp = row.avgRespiration {
+                                        Label(String(format: "%.0f /min", resp), systemImage: "lungs.fill")
+                                            .foregroundStyle(.teal)
+                                    }
+                                    if row.movementSpikes > 0 {
+                                        Label("\(row.movementSpikes) Spitzen", systemImage: "figure.walk.motion")
+                                            .foregroundStyle(.orange)
+                                    }
+                                }
+                                .font(.caption2.monospacedDigit())
+                            }
+                            .padding(10)
+                            .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius * 0.75, style: .continuous))
+                        }
                     }
                 }
 

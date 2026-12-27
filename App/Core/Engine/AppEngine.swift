@@ -30,6 +30,19 @@ final class AppEngine {
     private(set) var respirationRate: Double?
     private(set) var cadenceSPM: Double?
     private(set) var verticalOscillationCm: Double?
+    private(set) var balanceLeftPercent: Double?
+    private(set) var activeNegativeSplitPlan: NegativeSplitPlan?
+    private(set) var activeNegativeSplitFeedback: String?
+    private(set) var activeNegativeSplitDeltaSec: Double?
+
+    var weeklyGoalConfig: WeeklyGoalConfig {
+        didSet {
+            guard weeklyGoalConfig != oldValue else { return }
+            if let data = try? JSONEncoder().encode(weeklyGoalConfig) {
+                userDefaults.set(data, forKey: DefaultsKey.weeklyGoalConfig)
+            }
+        }
+    }
     private(set) var rrHistory: [RRInterval] = []
     private(set) var recentBeats: [Beat] = []
     private(set) var ongoingConditions: Set<RhythmEventType> = []
@@ -285,6 +298,7 @@ final class AppEngine {
         static let h10OfflineBackupEnabled = "h10.h10OfflineBackupEnabled"
         static let sleepMovementTrackingEnabled = "h10.sleepMovementTrackingEnabled"
         static let powerDefaultsMigratedV1 = "h10.powerDefaultsMigratedV1"
+        static let weeklyGoalConfig = "h10.weeklyGoalConfig"
         static let voiceCoachConfig = "h10.voiceCoachConfig"
     }
 
@@ -386,6 +400,12 @@ final class AppEngine {
 
         let loadedConfig = Self.loadConfig(from: .standard)
         self.config = loadedConfig
+        if let goalData = UserDefaults.standard.data(forKey: DefaultsKey.weeklyGoalConfig),
+           let decodedGoal = try? JSONDecoder().decode(WeeklyGoalConfig.self, from: goalData) {
+            self.weeklyGoalConfig = decodedGoal
+        } else {
+            self.weeklyGoalConfig = WeeklyGoalConfig(metric: .distanceKm, targetValue: 30.0)
+        }
         self.smartAlarmConfig = Self.loadSmartAlarmConfig(from: .standard)
         self.voiceCoachConfig = Self.loadVoiceCoachConfig(from: .standard)
         self.autoDisconnectOffStrap = UserDefaults.standard.object(forKey: DefaultsKey.autoDisconnectOffStrap) == nil
@@ -1217,7 +1237,8 @@ final class AppEngine {
         voiceCoachEnabled: Bool = true,
         targetZone: HeartRateZone? = nil,
         targetPaceSecPerKm: Double? = nil,
-        intervalPlan: WorkoutIntervalPlan? = nil
+        intervalPlan: WorkoutIntervalPlan? = nil,
+        negativeSplitPlan: NegativeSplitPlan? = nil
     ) {
         guard activeSession == nil, activeActivity == nil, !isFinishingSession else { return }
         cancelHRRCooldown()
@@ -1283,6 +1304,9 @@ final class AppEngine {
         lastLapHRSum = 0
         lastLapHRCount = 0
         activeIntervalPlan = intervalPlan
+        activeNegativeSplitPlan = negativeSplitPlan
+        activeNegativeSplitFeedback = nil
+        activeNegativeSplitDeltaSec = nil
         lastAnnouncedIntervalStage = ""
         let effectiveVoiceEnabled = voiceCoachEnabled && voiceCoachConfig.isEnabled
         activityVoiceCoachEnabled = effectiveVoiceEnabled
@@ -1464,6 +1488,9 @@ final class AppEngine {
         activeActivityIntervalStatus = nil
         activeActivityIsOffRoute = false
         activeIntervalPlan = nil
+        activeNegativeSplitPlan = nil
+        activeNegativeSplitFeedback = nil
+        activeNegativeSplitDeltaSec = nil
         activityHRSamples = []
 
         bleManager.setAutoReconnectAllowed(false)
@@ -1909,11 +1936,27 @@ final class AppEngine {
                             rmssd: hrv?.rmssd60,
                             dfaAlpha1: activeActivityCurrentDFAAlpha1,
                             cadenceSPM: isFootActivity ? cadenceSPM : nil,
-                            verticalOscillationCm: isFootActivity ? verticalOscillationCm : nil
+                            verticalOscillationCm: isFootActivity ? verticalOscillationCm : nil,
+                            balanceLeftPercent: isFootActivity ? balanceLeftPercent : nil,
+                            respirationBPM: respirationRate
                         )
                     )
                 }
                 lastActivitySampleDate = now
+            }
+        }
+
+        // Update live Negative-Split Pacer feedback when active
+        if let nsPlan = activeNegativeSplitPlan, activeActivityGPSEnabled {
+            if let fb = nsPlan.liveFeedback(
+                currentDistanceKm: activeActivityDistanceMeters / 1000.0,
+                currentPaceSecPerKm: activeActivityCurrentPaceSecPerKm
+            ) {
+                activeNegativeSplitFeedback = fb.label
+                activeNegativeSplitDeltaSec = fb.deltaSecPerKm
+            } else {
+                activeNegativeSplitFeedback = nil
+                activeNegativeSplitDeltaSec = nil
             }
         }
 
@@ -2088,6 +2131,7 @@ final class AppEngine {
         respirationRate = snapshot.respirationRate
         cadenceSPM = snapshot.cadenceSPM
         verticalOscillationCm = snapshot.verticalOscillationCm
+        balanceLeftPercent = snapshot.balanceLeftPercent
         ongoingConditions = snapshot.ongoingConditions
 
         if hrrStartDate != nil {
@@ -2228,6 +2272,7 @@ final class AppEngine {
             respirationRate = nil
             cadenceSPM = nil
             verticalOscillationCm = nil
+            balanceLeftPercent = nil
             ongoingConditions = []
             ecgStatusMessage = nil
             isECGStreamActuallyActive = false

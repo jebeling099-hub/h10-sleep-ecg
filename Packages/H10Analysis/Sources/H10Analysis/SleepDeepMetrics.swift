@@ -1,0 +1,546 @@
+import Foundation
+
+// MARK: - 1. Drehfrequenz pro Stunde (Turns/h)
+
+public struct TurnFrequencySummary: Sendable, Equatable {
+    public let totalTurns: Int
+    public let sleepHours: Double
+    public let turnsPerHour: Double
+    public let label: String
+
+    public init(totalTurns: Int, sleepHours: Double, turnsPerHour: Double, label: String) {
+        self.totalTurns = totalTurns
+        self.sleepHours = sleepHours
+        self.turnsPerHour = turnsPerHour
+        self.label = label
+    }
+}
+
+// MARK: - 2. Schlafposition × Physiologie-Matrix
+
+public struct PositionPhysiologyRow: Sendable, Equatable, Identifiable {
+    public var id: SleepPosition { position }
+    public let position: SleepPosition
+    public let minutes: Double
+    public let percent: Double
+    public let avgHR: Double?
+    public let avgRMSSD: Double?
+    public let avgRespiration: Double?
+    public let avgActivityMG: Double?
+    public let movementSpikes: Int
+
+    public init(
+        position: SleepPosition,
+        minutes: Double,
+        percent: Double,
+        avgHR: Double?,
+        avgRMSSD: Double?,
+        avgRespiration: Double?,
+        avgActivityMG: Double?,
+        movementSpikes: Int
+    ) {
+        self.position = position
+        self.minutes = minutes
+        self.percent = percent
+        self.avgHR = avgHR
+        self.avgRMSSD = avgRMSSD
+        self.avgRespiration = avgRespiration
+        self.avgActivityMG = avgActivityMG
+        self.movementSpikes = movementSpikes
+    }
+}
+
+// MARK: - 3. Mikro-Arousal-Index
+
+public struct MicroArousalSummary: Sendable, Equatable {
+    public let totalArousals: Int
+    public let arousalsPerHour: Double
+    public let longestUndisturbedMinutes: Double
+    public let label: String
+
+    public init(totalArousals: Int, arousalsPerHour: Double, longestUndisturbedMinutes: Double, label: String) {
+        self.totalArousals = totalArousals
+        self.arousalsPerHour = arousalsPerHour
+        self.longestUndisturbedMinutes = longestUndisturbedMinutes
+        self.label = label
+    }
+}
+
+// MARK: - 4. Persönlicher „Schlafzyklus-Takt“
+
+public struct PersonalSleepCycleSummary: Sendable, Equatable {
+    public let cycleLengthMinutes: Double
+    public let measuredCyclesCount: Int
+    public let isPersonalized: Bool
+    /// Ideal wake-up timestamps if going to sleep right now (assuming 15 min onset buffer).
+    public let suggestedWakeDates: [Date]
+
+    public init(cycleLengthMinutes: Double, measuredCyclesCount: Int, isPersonalized: Bool, suggestedWakeDates: [Date]) {
+        self.cycleLengthMinutes = cycleLengthMinutes
+        self.measuredCyclesCount = measuredCyclesCount
+        self.isPersonalized = isPersonalized
+        self.suggestedWakeDates = suggestedWakeDates
+    }
+}
+
+// MARK: - 5. Persönlicher „Belastungs-Echo“-Rechner (Lag 1–3 Nächte)
+
+public struct LoadEchoLagResult: Sendable, Equatable, Identifiable {
+    public var id: Int { lagNights }
+    public let lagNights: Int
+    public let sampleCount: Int
+    public let avgDeltaRMSSD: Double?
+    public let avgDeltaRestingHR: Double?
+    public let avgDeltaSleepScore: Double?
+
+    public init(
+        lagNights: Int,
+        sampleCount: Int,
+        avgDeltaRMSSD: Double?,
+        avgDeltaRestingHR: Double?,
+        avgDeltaSleepScore: Double?
+    ) {
+        self.lagNights = lagNights
+        self.sampleCount = sampleCount
+        self.avgDeltaRMSSD = avgDeltaRMSSD
+        self.avgDeltaRestingHR = avgDeltaRestingHR
+        self.avgDeltaSleepScore = avgDeltaSleepScore
+    }
+}
+
+public struct LoadEchoSummary: Sendable, Equatable {
+    public let lags: [LoadEchoLagResult]
+    public let peakImpactLag: Int?
+    public let hardDayThresholdTRIMP: Double
+    public let headline: String
+
+    public init(lags: [LoadEchoLagResult], peakImpactLag: Int?, hardDayThresholdTRIMP: Double, headline: String) {
+        self.lags = lags
+        self.peakImpactLag = peakImpactLag
+        self.hardDayThresholdTRIMP = hardDayThresholdTRIMP
+        self.headline = headline
+    }
+}
+
+public enum SleepDeepMetrics {
+    // MARK: 1. Turns / h
+
+    /// Counts posture transitions (e.g. Back → Left) from H10 3-axis ACC `sleepPosition` values,
+    /// requiring a brief stability debounce (at least 2 consecutive epochs in the new posture)
+    /// so single noisy frames do not inflate the turn count.
+    public static func computeTurnsPerHour(epochs: [EpochSummary], stages: [SleepStage]? = nil) -> TurnFrequencySummary? {
+        let sleepIndices: [Int] = epochs.indices.filter { idx in
+            guard epochs[idx].sleepPosition != nil else { return false }
+            if let stages, idx < stages.count {
+                return stages[idx] != .awake
+            }
+            return true
+        }
+        guard sleepIndices.count >= 10 else { return nil }
+
+        let totalMinutes = sleepIndices.reduce(0.0) { $0 + epochs[$1].duration } / 60.0
+        let hours = max(0.25, totalMinutes / 60.0)
+
+        var confirmedPosture: SleepPosition?
+        var candidatePosture: SleepPosition?
+        var candidateCount = 0
+        var turns = 0
+
+        for idx in sleepIndices {
+            guard let pos = epochs[idx].sleepPosition else { continue }
+            guard let current = confirmedPosture else {
+                confirmedPosture = pos
+                continue
+            }
+            if pos == current {
+                candidatePosture = nil
+                candidateCount = 0
+            } else if pos == candidatePosture {
+                candidateCount += 1
+                if candidateCount >= 2 {
+                    turns += 1
+                    confirmedPosture = pos
+                    candidatePosture = nil
+                    candidateCount = 0
+                }
+            } else {
+                candidatePosture = pos
+                candidateCount = 1
+            }
+        }
+
+        let perHour = Double(turns) / hours
+        let label: String
+        if perHour < 1.5 {
+            label = "Sehr ruhig"
+        } else if perHour < 3.5 {
+            label = "Normal"
+        } else if perHour < 6.0 {
+            label = "Etwas unruhig"
+        } else {
+            label = "Häufiges Umlagern"
+        }
+
+        return TurnFrequencySummary(
+            totalTurns: turns,
+            sleepHours: hours,
+            turnsPerHour: perHour,
+            label: label
+        )
+    }
+
+    // MARK: 2. Schlafposition × Physiologie-Matrix
+
+    public static func computePositionPhysiologyMatrix(
+        epochs: [EpochSummary],
+        stages: [SleepStage]? = nil
+    ) -> [PositionPhysiologyRow] {
+        struct Bucket {
+            var minutes: Double = 0
+            var hrSum: Double = 0
+            var hrCount: Int = 0
+            var rmssdSum: Double = 0
+            var rmssdCount: Int = 0
+            var respSum: Double = 0
+            var respCount: Int = 0
+            var actSum: Double = 0
+            var actCount: Int = 0
+            var spikes: Int = 0
+        }
+
+        var buckets: [SleepPosition: Bucket] = [:]
+        var totalMinutes = 0.0
+
+        for idx in epochs.indices {
+            let ep = epochs[idx]
+            guard let pos = ep.sleepPosition else { continue }
+            if let stages, idx < stages.count, stages[idx] == .awake { continue }
+
+            var b = buckets[pos] ?? Bucket()
+            let mins = ep.duration / 60.0
+            b.minutes += mins
+            totalMinutes += mins
+
+            if let hr = ep.meanHR, hr.isFinite, hr > 25, hr < 220 {
+                b.hrSum += hr; b.hrCount += 1
+            }
+            if let r = ep.rmssd, r.isFinite, r > 0, r <= 200 {
+                b.rmssdSum += r; b.rmssdCount += 1
+            }
+            if let resp = ep.respirationRate, resp.isFinite, resp >= 4, resp <= 40 {
+                b.respSum += resp; b.respCount += 1
+            }
+            if let act = ep.activity, act.isFinite, act >= 0 {
+                b.actSum += act; b.actCount += 1
+                if act > 25.0 { b.spikes += 1 }
+            }
+            buckets[pos] = b
+        }
+
+        guard totalMinutes > 0 else { return [] }
+
+        return buckets.map { pos, b in
+            PositionPhysiologyRow(
+                position: pos,
+                minutes: b.minutes,
+                percent: (b.minutes / totalMinutes) * 100.0,
+                avgHR: b.hrCount > 0 ? (b.hrSum / Double(b.hrCount)) : nil,
+                avgRMSSD: b.rmssdCount > 0 ? (b.rmssdSum / Double(b.rmssdCount)) : nil,
+                avgRespiration: b.respCount > 0 ? (b.respSum / Double(b.respCount)) : nil,
+                avgActivityMG: b.actCount > 0 ? (b.actSum / Double(b.actCount)) : nil,
+                movementSpikes: b.spikes
+            )
+        }
+        .sorted { $0.minutes > $1.minutes }
+    }
+
+    // MARK: 3. Mikro-Arousal-Index
+
+    /// Detects autonomic micro-arousals inside non-awake sleep epochs:
+    /// an abrupt HR jump (`>= 8 bpm` above the local 5-epoch median) or a sharp movement spike
+    /// (`> 25 mg` accompanied by `>= 5 bpm` HR jump), debounced so contiguous spikes count once.
+    public static func computeMicroArousalIndex(
+        epochs: [EpochSummary],
+        stages: [SleepStage]?
+    ) -> MicroArousalSummary? {
+        guard epochs.count >= 12 else { return nil }
+
+        var sleepHRs: [Double] = []
+        sleepHRs.reserveCapacity(epochs.count)
+        var sleepMinutes = 0.0
+
+        for idx in epochs.indices {
+            let isAwake = (stages != nil && idx < stages!.count && stages![idx] == .awake)
+            if !isAwake {
+                sleepMinutes += epochs[idx].duration / 60.0
+            }
+        }
+        guard sleepMinutes >= 30.0 else { return nil }
+
+        var arousals = 0
+        var inArousal = false
+        var currentQuietStreakMin = 0.0
+        var longestQuietStreakMin = 0.0
+
+        for idx in epochs.indices {
+            let ep = epochs[idx]
+            let isAwake = (stages != nil && idx < stages!.count && stages![idx] == .awake)
+            if isAwake {
+                inArousal = false
+                currentQuietStreakMin = 0
+                continue
+            }
+
+            let durMin = ep.duration / 60.0
+            var triggered = false
+
+            if let hr = ep.meanHR, hr.isFinite, hr > 25, hr < 220 {
+                // Local baseline from up to 6 prior/neighboring valid epochs
+                var neigh: [Double] = []
+                let lo = max(0, idx - 6)
+                let hi = min(epochs.count - 1, idx + 2)
+                for j in lo...hi where j != idx {
+                    if let h = epochs[j].meanHR, h.isFinite, h > 25, h < 220 {
+                        neigh.append(h)
+                    }
+                }
+                if neigh.count >= 3 {
+                    neigh.sort()
+                    let localMed = neigh[neigh.count / 2]
+                    let delta = hr - localMed
+                    let hasMovement = (ep.activity ?? 0) > 25.0
+                    if delta >= 8.0 || (hasMovement && delta >= 5.0) {
+                        triggered = true
+                    }
+                }
+            }
+
+            if triggered {
+                if !inArousal {
+                    arousals += 1
+                    inArousal = true
+                }
+                currentQuietStreakMin = 0
+            } else {
+                inArousal = false
+                currentQuietStreakMin += durMin
+                if currentQuietStreakMin > longestQuietStreakMin {
+                    longestQuietStreakMin = currentQuietStreakMin
+                }
+            }
+        }
+
+        let perHour = Double(arousals) / (sleepMinutes / 60.0)
+        let label: String
+        if perHour < 5.0 {
+            label = "Sehr ruhig"
+        } else if perHour < 10.0 {
+            label = "Normal"
+        } else if perHour < 16.0 {
+            label = "Leicht unruhig"
+        } else {
+            label = "Erhöhte Fragmentierung"
+        }
+
+        return MicroArousalSummary(
+            totalArousals: arousals,
+            arousalsPerHour: perHour,
+            longestUndisturbedMinutes: longestQuietStreakMin,
+            label: label
+        )
+    }
+
+    // MARK: 4. Persönlicher „Schlafzyklus-Takt“
+
+    /// Measures inter-cycle durations between consecutive REM/deep sleep peaks (55...135 min)
+    /// across multiple stored nights and predicts ideal upcoming wake windows from `bedtime`.
+    public static func computePersonalCycleLength(
+        nightsStages: [[SleepStage]],
+        epochMinutes: Double = 0.5,
+        bedtime: Date = Date()
+    ) -> PersonalSleepCycleSummary {
+        var intervals: [Double] = []
+
+        for stages in nightsStages {
+            guard stages.count >= 120 else { continue }
+            // Find centers of REM blocks lasting >= 3 min (6 epochs); fall back to deep blocks
+            var blockCenters: [Double] = []
+            for target: SleepStage in [.rem, .deep] {
+                blockCenters.removeAll(keepingCapacity: true)
+                var i = 0
+                while i < stages.count {
+                    guard stages[i] == target else { i += 1; continue }
+                    let start = i
+                    while i < stages.count && stages[i] == target { i += 1 }
+                    let len = i - start
+                    if len >= 6 {
+                        blockCenters.append((Double(start + i) * 0.5) * epochMinutes)
+                    }
+                }
+                if blockCenters.count >= 2 {
+                    var added = 0
+                    for k in 1..<blockCenters.count {
+                        let gap = blockCenters[k] - blockCenters[k - 1]
+                        if gap >= 55.0 && gap <= 135.0 {
+                            intervals.append(gap)
+                            added += 1
+                        }
+                    }
+                    if added > 0 { break }
+                }
+            }
+        }
+
+        let isPersonalized = intervals.count >= 3
+        let cycleMin: Double
+        if isPersonalized {
+            let sorted = intervals.sorted()
+            cycleMin = sorted[sorted.count / 2]
+        } else {
+            cycleMin = 90.0
+        }
+
+        // Suggest 4, 5, and 6 cycles after a 15-minute sleep-onset buffer
+        let onset = bedtime.addingTimeInterval(15.0 * 60.0)
+        let wakeDates = [4, 5, 6].map { cycles in
+            onset.addingTimeInterval(Double(cycles) * cycleMin * 60.0)
+        }
+
+        return PersonalSleepCycleSummary(
+            cycleLengthMinutes: cycleMin,
+            measuredCyclesCount: intervals.count,
+            isPersonalized: isPersonalized,
+            suggestedWakeDates: wakeDates
+        )
+    }
+
+    // MARK: 5. Persönlicher „Belastungs-Echo“-Rechner (Lag 1–3 Nächte)
+
+    public struct EchoNightInput: Sendable {
+        public let date: Date
+        public let sleepScore: Int?
+        public let rmssd: Double?
+        public let restingHR: Double?
+
+        public init(date: Date, sleepScore: Int?, rmssd: Double?, restingHR: Double?) {
+            self.date = date
+            self.sleepScore = sleepScore
+            self.rmssd = rmssd
+            self.restingHR = restingHR
+        }
+    }
+
+    /// Computes lagged recovery impact of hard training days (+1, +2, +3 nights later)
+    /// relative to the user's rest-day nights (baseline).
+    public static func computeLoadEcho(
+        activities: [TrainingLoadAnalyzer.ActivityLoadInput],
+        nights: [EchoNightInput],
+        calendar: Calendar = .current
+    ) -> LoadEchoSummary {
+        var trimpByDay: [Date: Double] = [:]
+        for act in activities {
+            let d = calendar.startOfDay(for: act.date)
+            trimpByDay[d, default: 0] += act.trimp
+        }
+
+        var nightByDay: [Date: EchoNightInput] = [:]
+        for n in nights {
+            nightByDay[calendar.startOfDay(for: n.date)] = n
+        }
+
+        let positiveDays = trimpByDay.values.filter { $0 >= 15.0 }.sorted()
+        let threshold: Double = {
+            if positiveDays.count >= 4 {
+                let p65 = positiveDays[Int(Double(positiveDays.count - 1) * 0.65)]
+                return max(50.0, min(110.0, p65))
+            }
+            return 75.0
+        }()
+
+        // Baseline: nights whose preceding day had low load (< 20 TRIMP)
+        var baseRMSSDs: [Double] = []
+        var baseRHRs: [Double] = []
+        var baseScores: [Double] = []
+
+        for (day, night) in nightByDay {
+            let prevDay = calendar.date(byAdding: .day, value: -1, to: day).map { calendar.startOfDay(for: $0) }
+            let prevLoad = prevDay.flatMap { trimpByDay[$0] } ?? 0
+            if prevLoad < 20.0 {
+                if let r = night.rmssd, r.isFinite, r > 5 { baseRMSSDs.append(r) }
+                if let hr = night.restingHR, hr.isFinite, hr > 30 { baseRHRs.append(hr) }
+                if let sc = night.sleepScore { baseScores.append(Double(sc)) }
+            }
+        }
+
+        // Fall back to global average if user trains almost every day
+        if baseRMSSDs.isEmpty {
+            baseRMSSDs = nightByDay.values.compactMap { $0.rmssd }.filter { $0.isFinite && $0 > 5 }
+        }
+        if baseRHRs.isEmpty {
+            baseRHRs = nightByDay.values.compactMap { $0.restingHR }.filter { $0.isFinite && $0 > 30 }
+        }
+        if baseScores.isEmpty {
+            baseScores = nightByDay.values.compactMap { $0.sleepScore.map(Double.init) }
+        }
+
+        let baseRMSSD = baseRMSSDs.isEmpty ? nil : baseRMSSDs.reduce(0, +) / Double(baseRMSSDs.count)
+        let baseRHR = baseRHRs.isEmpty ? nil : baseRHRs.reduce(0, +) / Double(baseRHRs.count)
+        let baseScore = baseScores.isEmpty ? nil : baseScores.reduce(0, +) / Double(baseScores.count)
+
+        let hardDays = trimpByDay.filter { $0.value >= threshold }.map(\.key)
+        var lagResults: [LoadEchoLagResult] = []
+
+        for lag in 1...3 {
+            var dRMSSDs: [Double] = []
+            var dRHRs: [Double] = []
+            var dScores: [Double] = []
+
+            for hardDay in hardDays {
+                guard let targetDay = calendar.date(byAdding: .day, value: lag, to: hardDay).map({ calendar.startOfDay(for: $0) }),
+                      let night = nightByDay[targetDay] else { continue }
+                if let r = night.rmssd, let b = baseRMSSD { dRMSSDs.append(r - b) }
+                if let hr = night.restingHR, let b = baseRHR { dRHRs.append(hr - b) }
+                if let sc = night.sleepScore, let b = baseScore { dScores.append(Double(sc) - b) }
+            }
+
+            let count = max(dRMSSDs.count, max(dRHRs.count, dScores.count))
+            lagResults.append(LoadEchoLagResult(
+                lagNights: lag,
+                sampleCount: count,
+                avgDeltaRMSSD: dRMSSDs.isEmpty ? nil : dRMSSDs.reduce(0, +) / Double(dRMSSDs.count),
+                avgDeltaRestingHR: dRHRs.isEmpty ? nil : dRHRs.reduce(0, +) / Double(dRHRs.count),
+                avgDeltaSleepScore: dScores.isEmpty ? nil : dScores.reduce(0, +) / Double(dScores.count)
+            ))
+        }
+
+        // Peak impact = lag with most negative RMSSD delta (or highest positive RHR delta)
+        let ranked = lagResults.filter { $0.sampleCount >= 1 }
+        let peakLag: Int? = ranked.max { a, b in
+            let scoreA = -(a.avgDeltaRMSSD ?? 0) + (a.avgDeltaRestingHR ?? 0) * 1.8
+            let scoreB = -(b.avgDeltaRMSSD ?? 0) + (b.avgDeltaRestingHR ?? 0) * 1.8
+            return scoreA < scoreB
+        }?.lagNights
+
+        let headline: String
+        if let peak = peakLag, let res = lagResults.first(where: { $0.lagNights == peak }), res.sampleCount >= 1 {
+            if let dr = res.avgDeltaRMSSD, dr < -1.5 {
+                headline = String(format: "Nach harten Tagen (TRIMP ≥ %.0f) sinkt deine HRV am stärksten in Nacht %d (%.1f ms).", threshold, peak, dr)
+                    .replacingOccurrences(of: ".", with: ",")
+            } else if let dh = res.avgDeltaRestingHR, dh > 0.8 {
+                headline = String(format: "Nach harten Tagen (TRIMP ≥ %.0f) steigt dein Ruhepuls am stärksten in Nacht %d (+%.1f bpm).", threshold, peak, dh)
+                    .replacingOccurrences(of: ".", with: ",")
+            } else {
+                headline = "Du verkraftest harte Einheiten über alle 3 Folgenächte stabil."
+            }
+        } else {
+            headline = "Zeichne noch ein paar harte Einheiten und Folgenächte auf, um dein persönliches Belastungs-Echo zu sehen."
+        }
+
+        return LoadEchoSummary(
+            lags: lagResults,
+            peakImpactLag: peakLag,
+            hardDayThresholdTRIMP: threshold,
+            headline: headline
+        )
+    }
+}

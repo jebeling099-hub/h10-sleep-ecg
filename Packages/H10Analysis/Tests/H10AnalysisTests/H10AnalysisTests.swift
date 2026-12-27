@@ -2031,4 +2031,96 @@ final class H10AnalysisTests: XCTestCase {
         )
         XCTAssertFalse(decision.shouldTrigger, "No-contact epoch with zero HR/ACC data must not fire lightSleepTransition early")
     }
+
+    func testSleepDeepMetricsAndRunningPerformanceMetrics() {
+        let t0 = Date().timeIntervalSince1970 - 8 * 3600
+
+        // 1. Turns/h & Position Physiology Matrix
+        var sleepEpochs: [EpochSummary] = []
+        for i in 0..<120 {
+            let pos: SleepPosition = (i < 40) ? .back : (i < 80 ? .leftSide : .rightSide)
+            let hr: Double = (pos == .leftSide) ? 52.0 : 56.0
+            let rmssd: Double = (pos == .leftSide) ? 68.0 : 55.0
+            sleepEpochs.append(EpochSummary(
+                start: t0 + Double(i) * 30.0,
+                duration: 30.0,
+                meanHR: (i == 25 || i == 65) ? 68.0 : hr,
+                minHR: hr - 2,
+                rmssd: rmssd,
+                activity: (i == 25) ? 32.0 : 4.0,
+                respirationRate: 13.5,
+                vesCount: 0, svesCount: 0, artifactFraction: 0.0,
+                source: .stream, sleepPosition: pos
+            ))
+        }
+        let turns = SleepDeepMetrics.computeTurnsPerHour(epochs: sleepEpochs)
+        XCTAssertEqual(turns?.totalTurns, 2)
+        let matrix = SleepDeepMetrics.computePositionPhysiologyMatrix(epochs: sleepEpochs)
+        XCTAssertEqual(matrix.count, 3)
+        let leftRow = matrix.first(where: { $0.position == .leftSide })
+        XCTAssertNotNil(leftRow?.avgRMSSD)
+        XCTAssertGreaterThan(leftRow?.avgRMSSD ?? 0, 65.0)
+
+        // 2. Micro-Arousal-Index
+        let arousals = SleepDeepMetrics.computeMicroArousalIndex(epochs: sleepEpochs, stages: nil)
+        XCTAssertEqual(arousals?.totalArousals, 2)
+        XCTAssertGreaterThan(arousals?.longestUndisturbedMinutes ?? 0, 15.0)
+
+        // 3. Personal Sleep Cycle Length (~80 min between REM peaks)
+        var cycleStages = Array(repeating: SleepStage.light, count: 520)
+        for center in [120, 280, 440] { // 160 epochs * 0.5 min = 80 min
+            for j in (center - 6)..<(center + 6) { cycleStages[j] = .rem }
+        }
+        let cycle = SleepDeepMetrics.computePersonalCycleLength(nightsStages: [cycleStages, cycleStages])
+        XCTAssertTrue(cycle.isPersonalized)
+        XCTAssertEqual(cycle.cycleLengthMinutes, 80.0, accuracy: 2.0)
+        XCTAssertEqual(cycle.suggestedWakeDates.count, 3)
+
+        // 4. Load Echo (Lag 1-3 nights)
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let hardDay = cal.date(byAdding: .day, value: -5, to: today)!
+        let echoActs = [TrainingLoadAnalyzer.ActivityLoadInput(date: hardDay, trimp: 110)]
+        let echoNights: [SleepDeepMetrics.EchoNightInput] = (0..<10).compactMap { offset in
+            guard let d = cal.date(byAdding: .day, value: -offset, to: today) else { return nil }
+            let isLag2 = (cal.startOfDay(for: d) == cal.startOfDay(for: cal.date(byAdding: .day, value: 2, to: hardDay)!))
+            return .init(date: d, sleepScore: isLag2 ? 62 : 84, rmssd: isLag2 ? 42 : 66, restingHR: isLag2 ? 58 : 51)
+        }
+        let echo = SleepDeepMetrics.computeLoadEcho(activities: echoActs, nights: echoNights, calendar: cal)
+        XCTAssertEqual(echo.peakImpactLag, 2)
+
+        // 5. Optimal Cadence Finder
+        var dynSamples: [RunningPerformanceMetrics.DynamicsSample] = []
+        for _ in 0..<6 { dynSamples.append(.init(cadenceSPM: 165, bounceCm: 10.5, hr: 158)) }
+        for _ in 0..<6 { dynSamples.append(.init(cadenceSPM: 175, bounceCm: 7.4, hr: 148)) }
+        let opt = RunningPerformanceMetrics.findOptimalCadence(samples: dynSamples)
+        XCTAssertEqual(opt?.recommendedSPM, 175)
+
+        // 6. Locomotor-Respiratory Coupling (LRC)
+        let lrc = RunningPerformanceMetrics.computeLRC(
+            cadenceSamplesSPM: Array(repeating: 175, count: 6),
+            respSamplesBPM: Array(repeating: 35, count: 6)
+        )
+        XCTAssertEqual(lrc?.ratioLabel, "3:2")
+
+        // 7. Economy per km
+        let eco = RunningPerformanceMetrics.computeEconomyPerKm(inputs: [
+            .init(kmIndex: 1, paceSecondsPerKm: 300, avgHR: 145, avgCadenceSPM: 176, avgBounceCm: 7.0),
+            .init(kmIndex: 2, paceSecondsPerKm: 300, avgHR: 162, avgCadenceSPM: 164, avgBounceCm: 10.2)
+        ])
+        XCTAssertEqual(eco.count, 2)
+        XCTAssertGreaterThan(eco[0].economyScore, eco[1].economyScore)
+
+        // 8. Negative Split Pacer
+        let pacer = NegativeSplitPlan(targetDistanceKm: 10, targetDurationMinutes: 50, negativeSplitFactor: 0.04)
+        XCTAssertGreaterThan(pacer.targetPaceSecPerKm(atDistanceKm: 1.0), pacer.targetPaceSecPerKm(atDistanceKm: 9.0))
+        XCTAssertNotNil(pacer.liveFeedback(currentDistanceKm: 2.0, currentPaceSecPerKm: 270))
+
+        // 9. Weekly Goal Progress
+        let goal = RunningPerformanceMetrics.computeWeeklyGoalProgress(
+            workouts: [.init(date: Date(), distanceMeters: 15_000, zone2Seconds: 3600)],
+            config: WeeklyGoalConfig(metric: .distanceKm, targetValue: 30.0)
+        )
+        XCTAssertEqual(goal.progressFraction, 0.5, accuracy: 0.01)
+    }
 }
