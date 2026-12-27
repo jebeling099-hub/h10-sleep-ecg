@@ -259,15 +259,22 @@ public struct SleepAnalysisResult: Sendable, Codable, Equatable {
     /// 0...100
     public var score: Int
     public var scoreComponents: [ScoreComponent]
+    /// Optional calibrated per-epoch posterior confidence (`0.0 ... 1.0`) aligned 1:1 with `stages`.
+    public var stageConfidences: [Double]?
+    /// Optional mean model confidence (`0.0 ... 1.0`) across the night.
+    public var overallConfidence: Double?
     public init(sleepOnset: Timestamp?, wakeTime: Timestamp?, totalSleepMinutes: Double, sleepEfficiency: Double,
                 stages: [SleepStage], awakeMinutes: Double, lightMinutes: Double, deepMinutes: Double,
                 remMinutes: Double, restingHR: Double?, avgRMSSD: Double?, avgRespirationRate: Double?,
-                vesCount: Int, svesCount: Int, score: Int, scoreComponents: [ScoreComponent]) {
+                vesCount: Int, svesCount: Int, score: Int, scoreComponents: [ScoreComponent],
+                stageConfidences: [Double]? = nil, overallConfidence: Double? = nil) {
         self.sleepOnset = sleepOnset; self.wakeTime = wakeTime; self.totalSleepMinutes = totalSleepMinutes
         self.sleepEfficiency = sleepEfficiency; self.stages = stages; self.awakeMinutes = awakeMinutes
         self.lightMinutes = lightMinutes; self.deepMinutes = deepMinutes; self.remMinutes = remMinutes
         self.restingHR = restingHR; self.avgRMSSD = avgRMSSD; self.avgRespirationRate = avgRespirationRate
         self.vesCount = vesCount; self.svesCount = svesCount; self.score = score; self.scoreComponents = scoreComponents
+        self.stageConfidences = stageConfidences
+        self.overallConfidence = overallConfidence
     }
 }
 

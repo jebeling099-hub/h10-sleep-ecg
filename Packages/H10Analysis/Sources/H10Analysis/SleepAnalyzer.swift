@@ -193,6 +193,12 @@ public enum SleepAnalyzer {
         let respStdMed = respStdMedOpt ?? 1.0
         let respStdSigma = max(0.35, 1.4826 * (respStdMADOpt ?? 0.35))
 
+        // Within-night robust Median/MAD normalization for RMSSD variability (symmetric with HR & resp)
+        let sleepRMSSDStdVals = sleepIndices.compactMap { rmssdStdSeries[$0] }.filter { $0.isFinite }
+        let (rmssdStdMedOpt, rmssdStdMADOpt) = medianAndMAD(sleepRMSSDStdVals) ?? (nil, nil)
+        let rmssdStdMed = rmssdStdMedOpt ?? max(4.0, (medianRMSSD ?? 35.0) * 0.22)
+        let rmssdStdSigma = max(2.0, 1.4826 * (rmssdStdMADOpt ?? max(2.0, rmssdStdMed * 0.45)))
+
         // Non-linear HRV Poincaré SD1/SD2 complexity ratio per epoch (when rawRR is supplied)
         let poincareRatios: [Double?] = rawRR.isEmpty
             ? Array(repeating: nil, count: n)
@@ -240,9 +246,10 @@ public enum SleepAnalyzer {
                 deepCircadianBias = -3.2
             }
 
+            // Soft circadian prior (allows genuine strong early REM instead of hard prohibition)
             let remCircadianBias: Double
             if sinceOnset < 2700.0 {
-                remCircadianBias = -5.0 // no REM within first 45 min
+                remCircadianBias = -2.8
             } else if progress < 0.40 {
                 remCircadianBias = -0.3
             } else if progress < 0.70 {
@@ -307,10 +314,11 @@ public enum SleepAnalyzer {
                 }
             }
 
-            // (C) Relative log-RMSSD Z-score & stability (less harsh on normal night-to-night jitter)
+            // (C) Relative log-RMSSD Z-score & within-night Z-normalized stability
             if let r = cleanRMSSDPerEpoch[i], r > 1.0, let medR = medianRMSSD {
                 let zLnR = (log(r) - sleepLnRMed) / sleepLnRSigma
-                let rStable = (rmssdStd ?? 0) < max(9.5, medR * 0.36)
+                let zRStd = rmssdStd.map { ($0 - rmssdStdMed) / rmssdStdSigma } ?? 0.0
+                let rStable = zRStd <= 0.65 || (rmssdStd ?? 0) < max(9.5, medR * 0.36)
                 if (zLnR >= 0.35 || r >= medR * 1.08) && rStable {
                     deepScore += (progress < 0.38 ? 1.45 : 1.30)
                 } else if (zLnR >= -0.15 || r >= medR * 0.90) && rStable {
@@ -352,8 +360,10 @@ public enum SleepAnalyzer {
                 else if hStd >= 1.3 || zHStd >= 0.25 { remScore += 1.15 }
                 else if hStd < 0.9 && zHStd < -0.5 { remScore -= 1.15 }
             }
-            if let rStd = rmssdStd, let medR = medianRMSSD {
-                if rStd >= max(6.0, medR * 0.24) { remScore += 1.45 }
+            if let rStd = rmssdStd {
+                let zRStd = (rStd - rmssdStdMed) / rmssdStdSigma
+                if zRStd >= 0.55 { remScore += 1.45 }
+                else if zRStd >= 0.15 { remScore += 0.75 }
             }
             if let hr = ep.meanHR {
                 if hr >= sleepHRMed + 0.8 { remScore += 0.75 }
@@ -366,6 +376,13 @@ public enum SleepAnalyzer {
             if let sdRatio = poincareRatios[i], sdRatio < 0.28 {
                 // Sympathetic slow surges elevate SD2 relative to SD1 -> typical of REM
                 remScore += 0.55
+            }
+
+            // Artifact penalty: noisy epochs shrink extreme deep/rem log-likelihoods toward neutral light sleep
+            if ep.artifactFraction > 0.35 {
+                let noiseWeight = min(1.0, (ep.artifactFraction - 0.35) / 0.55)
+                deepScore -= 2.2 * noiseWeight
+                remScore -= 1.6 * noiseWeight
             }
 
             let lightScore = 2.15 + (still ? 0.45 : -0.2)
@@ -444,6 +461,24 @@ public enum SleepAnalyzer {
 
         // Strict deterministic Two-Pass post-smoothing (preserves micro-arousals & forbids deep<->rem)
         stages = postSmoothStages(stages, epochSeconds: epochDur)
+
+        // 5b. Calibrated per-epoch posterior confidence via numerically stable softmax over emissions,
+        //     damped by epoch artifact fraction (transparent certainty for every 30-s epoch).
+        let stateMapForConf: [SleepStage] = [.awake, .light, .deep, .rem]
+        var confidences = Array(repeating: 0.5, count: n)
+        for i in 0..<n {
+            let logits = emissions[i]
+            let maxLogit = logits.max() ?? 0.0
+            let exps = logits.map { exp(max(-30.0, $0 - maxLogit)) }
+            let sumExp = max(1e-9, exps.reduce(0.0, +))
+            let chosenIdx = stateMapForConf.firstIndex(of: stages[i]) ?? 1
+            let rawProb = exps[chosenIdx] / sumExp
+            let artFactor = max(0.15, 1.0 - max(0.0, min(1.0, workingEpochs[i].artifactFraction)) * 0.85)
+            confidences[i] = max(0.05, min(0.99, rawProb * artFactor))
+        }
+        let overallConf: Double? = confidences.isEmpty
+            ? nil
+            : (confidences.reduce(0.0, +) / Double(confidences.count))
 
         // 6. Aggregate durations and robust physiological averages (trimmed median RMSSD)
         var awakeMin = 0.0
@@ -533,16 +568,21 @@ public enum SleepAnalyzer {
         ]
         let totalScore = min(100, max(0, components.reduce(0) { $0 + $1.points }))
 
-        // Re-map stages back to caller's original epoch order if caller passed unsorted epochs
+        // Re-map stages & confidences back to caller's original epoch order if caller passed unsorted epochs
         let finalStages: [SleepStage]
+        let finalConfidences: [Double]
         if isSorted {
             finalStages = stages
+            finalConfidences = confidences
         } else {
             var remapped = Array(repeating: SleepStage.light, count: n)
+            var remappedConf = Array(repeating: 0.5, count: n)
             for (sortedPos, item) in indexed.enumerated() {
                 remapped[item.origIdx] = stages[sortedPos]
+                remappedConf[item.origIdx] = confidences[sortedPos]
             }
             finalStages = remapped
+            finalConfidences = remappedConf
         }
 
         return SleepAnalysisResult(
@@ -561,7 +601,9 @@ public enum SleepAnalyzer {
             vesCount: totalVES,
             svesCount: totalSVES,
             score: totalScore,
-            scoreComponents: components
+            scoreComponents: components,
+            stageConfidences: finalConfidences,
+            overallConfidence: overallConf
         )
     }
 

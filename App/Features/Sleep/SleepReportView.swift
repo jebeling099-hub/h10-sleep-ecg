@@ -812,6 +812,13 @@ struct SleepReportView: View {
             HStack {
                 Text("Hypnogramm")
                     .font(.headline)
+                if let conf = result.overallConfidence, conf.isFinite {
+                    let pct = Int((conf * 100.0).rounded())
+                    AppBadgePill(
+                        text: "Konfidenz \(pct) %",
+                        color: pct >= 70 ? .green : (pct >= 45 ? .orange : .red)
+                    )
+                }
                 Spacer()
                 if let pt = selectedPt {
                     Button {

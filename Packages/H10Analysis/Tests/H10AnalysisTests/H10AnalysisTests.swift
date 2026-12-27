@@ -2230,4 +2230,124 @@ final class H10AnalysisTests: XCTestCase {
         let noisyConf = noisyCycles.reduce(0.0) { $0 + $1.confidence } / Double(noisyCycles.count)
         XCTAssertLessThan(noisyConf, cleanConf - 0.04, "10% signal dropout must measurably reduce cycle confidence score")
     }
+
+    func testSleepClassifierScientificEvaluationSuite() {
+        let stageOrder: [SleepStage] = [.awake, .light, .deep, .rem]
+
+        struct EvalMetrics {
+            let matrix: [[Int]]
+            let accuracy: Double
+            let kappa: Double
+            let macroF1: Double
+        }
+
+        func evaluate(truth: [SleepStage], predicted: [SleepStage]) -> EvalMetrics {
+            var mat = Array(repeating: Array(repeating: 0, count: 4), count: 4)
+            let n = min(truth.count, predicted.count)
+            for i in 0..<n {
+                let r = stageOrder.firstIndex(of: truth[i]) ?? 1
+                let c = stageOrder.firstIndex(of: predicted[i]) ?? 1
+                mat[r][c] += 1
+            }
+            let total = Double(max(1, n))
+            var diag = 0.0
+            var expectedAgree = 0.0
+            var f1Sum = 0.0
+            var activeClasses = 0
+
+            for k in 0..<4 {
+                let tp = Double(mat[k][k])
+                let rowSum = Double(mat[k].reduce(0, +))
+                let colSum = Double((0..<4).reduce(0) { $0 + mat[$1][k] })
+                diag += tp
+                expectedAgree += (rowSum / total) * (colSum / total)
+                if rowSum > 0 || colSum > 0 {
+                    let denom = rowSum + colSum
+                    f1Sum += denom > 0 ? (2.0 * tp / denom) : 0.0
+                    activeClasses += 1
+                }
+            }
+
+            let acc = diag / total
+            let kappa = (1.0 - expectedAgree) > 1e-9 ? ((acc - expectedAgree) / (1.0 - expectedAgree)) : 0.0
+            let macroF1 = activeClasses > 0 ? (f1Sum / Double(activeClasses)) : 0.0
+            return EvalMetrics(matrix: mat, accuracy: acc, kappa: kappa, macroF1: macroF1)
+        }
+
+        func makeNight(hrOffset: Double = 0.0, artifactFraction: Double = 0.02) -> ([EpochSummary], [SleepStage]) {
+            let t0 = Date().timeIntervalSince1970 - 8 * 3600
+            var epochs: [EpochSummary] = []
+            var truth: [SleepStage] = []
+
+            func appendBlock(_ stage: SleepStage, minutes: Double, hrBase: Double, hrSwing: Double, rmssdBase: Double, respBase: Double, respSwing: Double, act: Double) {
+                let count = Int((minutes / 0.5).rounded())
+                for i in 0..<count {
+                    let idx = epochs.count
+                    let wave = sin(Double(i) * 1.1)
+                    epochs.append(EpochSummary(
+                        start: t0 + Double(idx) * 30.0,
+                        duration: 30.0,
+                        meanHR: hrBase + hrOffset + wave * hrSwing,
+                        minHR: hrBase + hrOffset - 1.5,
+                        rmssd: max(12.0, rmssdBase + wave * (stage == .rem ? 12.0 : 2.0)),
+                        activity: act,
+                        respirationRate: respBase + wave * respSwing,
+                        vesCount: 0, svesCount: 0,
+                        artifactFraction: artifactFraction,
+                        source: .stream
+                    ))
+                    truth.append(stage)
+                }
+            }
+
+            // Awake onset (20 min)
+            appendBlock(.awake, minutes: 20, hrBase: 76, hrSwing: 3.5, rmssdBase: 32, respBase: 16.5, respSwing: 1.5, act: 52)
+            // Cycle 1: deep-rich
+            appendBlock(.light, minutes: 20, hrBase: 58, hrSwing: 1.2, rmssdBase: 48, respBase: 14.0, respSwing: 0.6, act: 4)
+            appendBlock(.deep, minutes: 50, hrBase: 50, hrSwing: 0.4, rmssdBase: 74, respBase: 12.5, respSwing: 0.25, act: 2)
+            appendBlock(.light, minutes: 20, hrBase: 57, hrSwing: 1.2, rmssdBase: 48, respBase: 14.0, respSwing: 0.6, act: 4)
+            // Cycle 2: deep + REM
+            appendBlock(.deep, minutes: 35, hrBase: 50, hrSwing: 0.4, rmssdBase: 72, respBase: 12.6, respSwing: 0.25, act: 2)
+            appendBlock(.light, minutes: 30, hrBase: 58, hrSwing: 1.1, rmssdBase: 47, respBase: 14.2, respSwing: 0.6, act: 4)
+            appendBlock(.rem, minutes: 25, hrBase: 64, hrSwing: 4.5, rmssdBase: 44, respBase: 16.2, respSwing: 2.4, act: 4)
+            // Cycle 3 & 4: light + long REM
+            appendBlock(.light, minutes: 55, hrBase: 58, hrSwing: 1.1, rmssdBase: 49, respBase: 14.2, respSwing: 0.6, act: 4)
+            appendBlock(.rem, minutes: 35, hrBase: 65, hrSwing: 4.8, rmssdBase: 42, respBase: 16.5, respSwing: 2.6, act: 4)
+            appendBlock(.light, minutes: 55, hrBase: 58, hrSwing: 1.1, rmssdBase: 50, respBase: 14.0, respSwing: 0.6, act: 4)
+            appendBlock(.rem, minutes: 35, hrBase: 65, hrSwing: 4.6, rmssdBase: 43, respBase: 16.4, respSwing: 2.5, act: 4)
+            // Awake ending (15 min)
+            appendBlock(.awake, minutes: 15, hrBase: 78, hrSwing: 3.0, rmssdBase: 30, respBase: 17.0, respSwing: 1.5, act: 58)
+
+            return (epochs, truth)
+        }
+
+        // 1. Standard synthetic night: evaluate 4x4 matrix, Cohen's Kappa, Macro-F1 & no illegal deep<->rem jumps
+        let (stdEpochs, stdTruth) = makeNight(hrOffset: 0.0, artifactFraction: 0.02)
+        let stdResult = SleepAnalyzer.analyze(epochs: stdEpochs)
+        let stdMetrics = evaluate(truth: stdTruth, predicted: stdResult.stages)
+        XCTAssertEqual(stdResult.stageConfidences?.count, stdEpochs.count)
+        XCTAssertNotNil(stdResult.overallConfidence)
+        XCTAssertGreaterThan(stdMetrics.kappa, 0.55, "Standard synthetic night Cohen's Kappa should exceed 0.55 (got \(stdMetrics.kappa))")
+        XCTAssertGreaterThan(stdMetrics.macroF1, 0.60, "Standard synthetic night Macro-F1 should exceed 0.60 (got \(stdMetrics.macroF1))")
+
+        // Verify zero direct deep <-> rem transitions
+        for i in 1..<stdResult.stages.count {
+            let a = stdResult.stages[i - 1], b = stdResult.stages[i]
+            XCTAssertFalse((a == .deep && b == .rem) || (a == .rem && b == .deep), "Illegal direct deep<->rem transition at epoch \(i)")
+        }
+
+        // 2. +10 bpm elevated resting HR night: proves within-night Median/MAD normalization works!
+        let (hotEpochs, _) = makeNight(hrOffset: 10.0, artifactFraction: 0.02)
+        let hotResult = SleepAnalyzer.analyze(epochs: hotEpochs)
+        let invariance = evaluate(truth: stdResult.stages, predicted: hotResult.stages)
+        XCTAssertGreaterThan(invariance.kappa, 0.90, "+10 bpm HR shift must yield nearly identical staging (κ=\(invariance.kappa))")
+
+        // 3. Heavy sensor noise night: zero crash, lower confidence, and no artificial deep-sleep inflation
+        let (noisyEpochs, _) = makeNight(hrOffset: 0.0, artifactFraction: 0.65)
+        let noisyResult = SleepAnalyzer.analyze(epochs: noisyEpochs)
+        XCTAssertLessThan(noisyResult.overallConfidence ?? 1.0, (stdResult.overallConfidence ?? 0.0) - 0.25,
+                          "High-noise night must report substantially lower model confidence")
+        XCTAssertLessThanOrEqual(noisyResult.deepMinutes, stdResult.deepMinutes + 1.0,
+                                 "Heavy noise must not inflate deep sleep duration")
+    }
 }
