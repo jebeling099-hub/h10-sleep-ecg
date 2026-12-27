@@ -80,6 +80,7 @@ struct RootView: View {
             }
             .interactiveDismissDisabled(true)
         }
+        .animation(.easeInOut(duration: 0.2), value: AppThemeManager.shared.theme)
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 engine.resumeSmartAlarmAudioIfNeededOnForeground()
@@ -144,7 +145,7 @@ private struct DisclaimerSheet: View {
                 .ipadReadableContainer(maxWidth: 620)
                 .padding()
             }
-            .background(Color(.systemGroupedBackground))
+            .background(AppThemeManager.shared.screenBackground)
             .navigationTitle("Hinweis")
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom) {

@@ -151,7 +151,7 @@ struct HRVMetricDetailView: View {
                 }
                 .padding()
             }
-            .background(Color(.systemGroupedBackground))
+            .background(AppTheme.screenBackground)
             .navigationTitle(metric.fullTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -195,7 +195,7 @@ struct HRVMetricDetailView: View {
                 .foregroundStyle(.secondary)
         }
         .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
     }
 
     private var scaleCard: some View {
@@ -290,7 +290,7 @@ struct HRVMetricDetailView: View {
             .padding(.top, 4)
         }
         .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
     }
 
     private func formatTick(_ val: Double) -> String {
@@ -327,7 +327,7 @@ struct HRVMetricDetailView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
     }
 
     private var whatItMeasures: String {

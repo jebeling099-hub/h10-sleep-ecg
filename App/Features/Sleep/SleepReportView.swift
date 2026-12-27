@@ -19,6 +19,7 @@ struct SleepReportView: View {
     @State private var isDeleting = false
     @State private var cachedTitle: String = "Schlafbericht"
     @State private var selectedSleepDate: Date?
+    @State private var isReanalyzing = false
 
     private struct HypnoPoint: Identifiable {
         let id: Int
@@ -42,7 +43,7 @@ struct SleepReportView: View {
     var body: some View {
         Group {
             if isDeleting || record.isDeleted || record.modelContext == nil {
-                Color(.systemGroupedBackground)
+                AppTheme.screenBackground
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -82,7 +83,7 @@ struct SleepReportView: View {
                     .ipadReadableContainer()
                     .padding()
                 }
-                .background(Color(.systemGroupedBackground))
+                .background(AppTheme.screenBackground)
             }
         }
         .navigationTitle(cachedTitle)
@@ -90,13 +91,23 @@ struct SleepReportView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
-                    AppEngine.shared.reanalyzeSession(record)
-                    decodedResult = record.result
-                    decodedEpochs = record.epochs
+                    guard !isReanalyzing else { return }
+                    isReanalyzing = true
+                    Task {
+                        await AppEngine.shared.reanalyzeSessionAsync(record)
+                        decodedResult = record.result
+                        decodedEpochs = record.epochs
+                        isReanalyzing = false
+                    }
                 } label: {
-                    Label("Neu analysieren", systemImage: "arrow.clockwise")
+                    if isReanalyzing {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Label("Neu analysieren", systemImage: "arrow.clockwise")
+                    }
                 }
-                .disabled(decodedEpochs.isEmpty || isDeleting)
+                .disabled(decodedEpochs.isEmpty || isDeleting || isReanalyzing)
             }
             ToolbarItem(placement: .destructiveAction) {
                 Button(role: .destructive) {
@@ -295,7 +306,7 @@ struct SleepReportView: View {
                     let xPos = min(max(8, CGFloat(hammock.percentOfNight) * w), max(8, w - 8))
                     ZStack(alignment: .leading) {
                         Capsule()
-                            .fill(Color(.tertiarySystemGroupedBackground))
+                            .fill(AppTheme.tileBackground)
                             .frame(height: 10)
                         // Optimal hammock window (25%–62% of night)
                         Capsule()
@@ -388,7 +399,7 @@ struct SleepReportView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func statTile(title: String, value: String, icon: String, color: Color) -> some View {
@@ -401,7 +412,7 @@ struct SleepReportView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12))
     }
 
     // MARK: - Morning Validation Check-In
@@ -442,7 +453,7 @@ struct SleepReportView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                         .background(
-                            isSelected ? Color.indigo : Color(.tertiarySystemGroupedBackground),
+                            isSelected ? Color.indigo : AppTheme.tileBackground,
                             in: RoundedRectangle(cornerRadius: 10)
                         )
                         .foregroundStyle(isSelected ? .white : .primary)
@@ -471,7 +482,7 @@ struct SleepReportView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
                             .background(
-                                isSelected ? Color.indigo.opacity(0.22) : Color(.tertiarySystemGroupedBackground),
+                                isSelected ? Color.indigo.opacity(0.22) : AppTheme.tileBackground,
                                 in: RoundedRectangle(cornerRadius: 10)
                             )
                             .overlay(
@@ -544,7 +555,7 @@ struct SleepReportView: View {
                         Spacer()
                     }
                     .padding(8)
-                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 8))
                 }
             }
 
@@ -609,7 +620,7 @@ struct SleepReportView: View {
                             Spacer()
                         }
                         .padding(8)
-                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
 
@@ -861,7 +872,7 @@ struct SleepReportView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 70)
-                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
             } else {
                 Chart {
                     ForEach(points) { pt in
@@ -956,7 +967,7 @@ struct SleepReportView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -997,7 +1008,7 @@ private struct NightEventsSection: View {
                         } label: {
                             EventRowView(record: event)
                                 .padding(10)
-                                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
                         }
                         .buttonStyle(.plain)
                     }

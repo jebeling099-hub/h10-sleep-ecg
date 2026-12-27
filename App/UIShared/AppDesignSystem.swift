@@ -198,6 +198,9 @@ final class AppRouter {
 enum AppTheme {
     static var cardRadius: CGFloat { AppThemeManager.shared.cardRadius }
     static var tileRadius: CGFloat { AppThemeManager.shared.tileRadius }
+    static var screenBackground: Color { AppThemeManager.shared.screenBackground }
+    static var cardBackground: Color { AppThemeManager.shared.cardBackground }
+    static var tileBackground: Color { AppThemeManager.shared.tileBackground }
     static let ipadMaxWidth: CGFloat = 860
 
     static var sleepGradient: LinearGradient {

@@ -52,7 +52,7 @@ struct ECGQuickCheckSheet: View {
                 }
                 .padding()
             }
-            .background(Color(.systemGroupedBackground))
+            .background(AppTheme.screenBackground)
             .navigationTitle("30-s-EKG-Ruhecheck")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -98,7 +98,7 @@ struct ECGQuickCheckSheet: View {
             .font(.subheadline)
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
             if engine.connection != .connected {
                 Label("Bitte zuerst deinen Polar H10 verbinden.", systemImage: "exclamationmark.triangle.fill")
@@ -143,7 +143,7 @@ struct ECGQuickCheckSheet: View {
         }
         .frame(maxWidth: .infinity, minHeight: 260)
         .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
     }
 
     // MARK: - Recording
@@ -212,7 +212,7 @@ struct ECGQuickCheckSheet: View {
             .buttonStyle(.bordered)
         }
         .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
     }
 
     // MARK: - Completed
@@ -229,7 +229,7 @@ struct ECGQuickCheckSheet: View {
             }
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 10)], spacing: 10) {
                 tile("Ø Puls", summary.avgHR.map { "\(Int($0.rounded())) bpm" } ?? "–", .red)
@@ -300,7 +300,7 @@ struct ECGQuickCheckSheet: View {
                     .foregroundStyle(.secondary)
             }
             .padding()
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
 
             Button {
                 phase = .ready
@@ -327,7 +327,7 @@ struct ECGQuickCheckSheet: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     // MARK: - Logic

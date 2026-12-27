@@ -33,7 +33,7 @@ struct AIAnalysisSheet: View {
                     inputBar
                 }
             }
-            .background(Color(.systemGroupedBackground))
+            .background(AppTheme.screenBackground)
             .navigationTitle(context.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -123,7 +123,7 @@ struct AIAnalysisSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .padding(12)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 10))
                 }
 
                 Button {
@@ -179,7 +179,7 @@ struct AIAnalysisSheet: View {
                         }
                         .padding()
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 14))
                         .id("loading-indicator")
                     }
 
@@ -276,7 +276,7 @@ struct AIAnalysisSheet: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func messageBubble(_ msg: AIChatMessage) -> some View {
@@ -295,7 +295,7 @@ struct AIAnalysisSheet: View {
             }
             .padding(12)
             .background(
-                isUser ? Color.indigo : Color(.secondarySystemGroupedBackground),
+                isUser ? Color.indigo : AppTheme.cardBackground,
                 in: RoundedRectangle(cornerRadius: 14)
             )
             .foregroundStyle(isUser ? .white : .primary)
@@ -349,7 +349,7 @@ struct AIAnalysisSheet: View {
                 .lineLimit(1...4)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 18))
 
             Button {
                 let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)

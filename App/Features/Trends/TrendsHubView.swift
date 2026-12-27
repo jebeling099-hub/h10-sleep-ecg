@@ -280,7 +280,7 @@ struct TrendsHubView: View {
                             }
                         }
                         .padding(12)
-                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
+                        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
                     }
                 }
 
@@ -512,7 +512,7 @@ struct TrendsHubView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(13)
-                            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
+                            .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
                         }
                     }
                 }

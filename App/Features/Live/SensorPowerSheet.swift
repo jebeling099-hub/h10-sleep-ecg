@@ -164,10 +164,10 @@ struct SensorPowerSheet: View {
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+            .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
         }
         .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
     }
 
     // MARK: - Current Draw Card
@@ -209,7 +209,7 @@ struct SensorPowerSheet: View {
                     inactiveLabel: ecgStarting ? "Startet…" : "Gestoppt"
                 )
                 componentRow(
-                    title: "Beschleunigung (25 Hz ACC)",
+                    title: "Bewegung / Schlafpos. (25 Hz ACC)",
                     drawText: "0,35 mA",
                     isActive: accOn,
                     activeLabel: "Aktiv",
@@ -309,7 +309,7 @@ struct SensorPowerSheet: View {
             }
         }
         .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
     }
 
     // MARK: - Dual Battery History Card
@@ -403,6 +403,6 @@ struct SensorPowerSheet: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
     }
 }

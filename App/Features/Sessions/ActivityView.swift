@@ -282,7 +282,7 @@ struct ActivityView: View {
                         .font(.subheadline)
                         .foregroundStyle(engine.voiceCoachConfig.isEnabled ? .orange : .secondary)
                         .padding(6)
-                        .background(Color(.tertiarySystemGroupedBackground), in: Circle())
+                        .background(AppTheme.tileBackground, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Sprachansager konfigurieren")
@@ -390,7 +390,7 @@ struct ActivityView: View {
                     .controlSize(.regular)
                 }
                 .padding(10)
-                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 12))
             }
 
             Text(AppFormatters.timer(seconds: engine.activeActivityGPSEnabled ? engine.activeActivityMovingSeconds : engine.activeActivityDuration))
@@ -537,7 +537,7 @@ struct ActivityView: View {
                                 .padding(.vertical, 10)
                                 .foregroundStyle(selectedType == type ? .white : .primary)
                                 .background(
-                                    selectedType == type ? Color.orange : Color(.tertiarySystemGroupedBackground),
+                                    selectedType == type ? Color.orange : AppTheme.tileBackground,
                                     in: Capsule()
                                 )
                         }
@@ -642,7 +642,7 @@ struct ActivityView: View {
                 }
             }
             .padding(10)
-            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 12))
 
             Button {
                 engine.startActivity(
@@ -691,7 +691,7 @@ struct ActivityView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
-        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func formatPace(_ secPerKm: Double?) -> String {

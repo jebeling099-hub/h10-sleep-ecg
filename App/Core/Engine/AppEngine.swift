@@ -707,6 +707,38 @@ final class AppEngine {
         AppSyncManager.shared.syncIfConfigured(context: modelContainer.mainContext, silent: true)
     }
 
+    /// Non-blocking variant of `reanalyzeSession(_:)` that runs CPU-heavy SleepAnalyzer work off the MainActor.
+    func reanalyzeSessionAsync(_ session: SleepSessionRecord) async {
+        let epochs = session.epochs
+        guard !epochs.isEmpty else { return }
+        let rawRR = session.rawRR
+        let capturedAge = userAge
+        let history = historicalNights(before: session.startDate)
+        let sessionID = session.id
+
+        let analyzed = await Task.detached(priority: .userInitiated) { () -> ([EpochSummary], SleepAnalysisResult) in
+            let enriched = rawRR.isEmpty ? epochs : SleepAnalyzer.enrichEpochs(epochs, rawRR: rawRR)
+            let result = SleepAnalyzer.analyze(
+                epochs: enriched,
+                rawRR: rawRR,
+                userAge: capturedAge,
+                history: history
+            )
+            return (enriched, result)
+        }.value
+
+        session.epochs = analyzed.0
+        session.result = analyzed.1
+        session.score = analyzed.1.score
+        session.totalSleepMinutes = analyzed.1.totalSleepMinutes
+        session.vesCount = analyzed.1.vesCount
+        session.svesCount = analyzed.1.svesCount
+        session.afibSuspectedMinutes = computeAFibMinutes(forSessionID: sessionID)
+        try? modelContainer.mainContext.save()
+        refreshMeasuredRestingHR()
+        AppSyncManager.shared.syncIfConfigured(context: modelContainer.mainContext, silent: true)
+    }
+
     private static func hasCompleteLiveCoverage(epochs: [EpochSummary], elapsedSeconds: Double) -> Bool {
         guard elapsedSeconds >= 60.0, !epochs.isEmpty else { return false }
         let sorted = epochs.sorted { $0.start < $1.start }

@@ -86,6 +86,8 @@ struct SettingsView: View {
                 sideStoreSection
                 aboutSection
             }
+            .scrollContentBackground(.hidden)
+            .background(AppTheme.screenBackground)
             .onAppear {
                 hasGeminiKey = KeychainHelper.hasGeminiAPIKey
                 availableGeminiModels = GeminiModelStore.availableModels

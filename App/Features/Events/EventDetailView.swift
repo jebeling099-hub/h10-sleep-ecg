@@ -18,7 +18,7 @@ struct EventDetailView: View {
     var body: some View {
         Group {
             if isDeleting || record.isDeleted || record.modelContext == nil {
-                Color(.systemGroupedBackground)
+                AppTheme.screenBackground
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -30,7 +30,7 @@ struct EventDetailView: View {
                     .ipadReadableContainer()
                     .padding()
                 }
-                .background(Color(.systemGroupedBackground))
+                .background(AppTheme.screenBackground)
             }
         }
         .navigationTitle(cachedTitle)
@@ -152,7 +152,7 @@ struct EventDetailView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 100)
-                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 12))
             }
         }
         .appCard()
@@ -170,7 +170,7 @@ struct EventDetailView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
         }
     }
 

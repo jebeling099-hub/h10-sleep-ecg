@@ -21,7 +21,7 @@ struct SessionsView: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
                 .padding(.vertical, 10)
-                .background(Color(.systemGroupedBackground))
+                .background(AppTheme.screenBackground)
 
                 switch selectedSegment {
                 case .sleep:

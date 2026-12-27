@@ -280,7 +280,7 @@ struct EventsView: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+                            .background(AppTheme.tileBackground, in: Capsule())
                         }
                     }
                 }
@@ -351,7 +351,7 @@ struct EventRowView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
-                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 8))
             }
         }
         .padding(.vertical, 4)

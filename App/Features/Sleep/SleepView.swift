@@ -589,7 +589,7 @@ struct SleepView: View {
             }
         }
         .padding(12)
-        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var hintsBox: some View {
@@ -601,7 +601,7 @@ struct SleepView: View {
         .foregroundStyle(.secondary)
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
     }
 
     // MARK: - Helpers

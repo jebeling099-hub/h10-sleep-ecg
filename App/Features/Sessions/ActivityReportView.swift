@@ -61,7 +61,7 @@ struct ActivityReportView: View {
     var body: some View {
         Group {
             if isDeleting || record.isDeleted || record.modelContext == nil {
-                Color(.systemGroupedBackground)
+                AppTheme.screenBackground
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -106,7 +106,7 @@ struct ActivityReportView: View {
                     .ipadReadableContainer()
                     .padding()
                 }
-                .background(Color(.systemGroupedBackground))
+                .background(AppTheme.screenBackground)
             }
         }
         .navigationTitle(cachedTitle)
@@ -562,7 +562,7 @@ struct ActivityReportView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 12))
     }
 
     // MARK: - Interactive HR Curve (with Map Scrubbing)
@@ -602,7 +602,7 @@ struct ActivityReportView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 80)
-                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
             } else {
                 Chart {
                     ForEach(points) { pt in
@@ -699,7 +699,7 @@ struct ActivityReportView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 70)
-                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
                 } else {
                     let rVals = rmssdPoints.map(\.value)
                     let rMin = max(0, ((rVals.min() ?? 0) - 5).rounded(.down))
@@ -776,7 +776,7 @@ struct ActivityReportView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 70)
-                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
                 } else {
                     Chart {
                         RuleMark(y: .value("LT1", 0.75))
@@ -1082,7 +1082,7 @@ struct ActivityReportView: View {
             }
         }
         .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private var bestEffortsCard: some View {
@@ -1105,12 +1105,12 @@ struct ActivityReportView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
-                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
                 }
             }
         }
         .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private var lapsCard: some View {
@@ -1132,7 +1132,7 @@ struct ActivityReportView: View {
             }
         }
         .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
     }
 
     // MARK: - Zones, RPE & Shoe, Rhythm
@@ -1191,7 +1191,7 @@ struct ActivityReportView: View {
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
-                            .background(sel ? Color.orange : Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 9))
+                            .background(sel ? Color.orange : AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 9))
                             .foregroundStyle(sel ? .white : .primary)
                     }
                     .buttonStyle(.plain)
@@ -1239,7 +1239,7 @@ struct ActivityReportView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
-                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("SVES")
@@ -1251,7 +1251,7 @@ struct ActivityReportView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
-                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1373,7 +1373,7 @@ private struct ActivityEventsSection: View {
                         } label: {
                             EventRowView(record: event)
                                 .padding(10)
-                                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 12))
                         }
                         .buttonStyle(.plain)
                     }

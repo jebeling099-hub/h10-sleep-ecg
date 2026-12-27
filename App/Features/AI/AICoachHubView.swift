@@ -95,7 +95,7 @@ struct AICoachHubView: View {
                     coachWorkspaceView
                 }
             }
-            .background(Color(.systemGroupedBackground))
+            .background(AppTheme.screenBackground)
             .navigationTitle("KI-Coach")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -382,7 +382,7 @@ struct AICoachHubView: View {
             .background(
                 isUser
                     ? AnyShapeStyle(LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    : AnyShapeStyle(Color(.secondarySystemGroupedBackground)),
+                    : AnyShapeStyle(AppTheme.cardBackground),
                 in: RoundedRectangle(cornerRadius: 18, style: .continuous)
             )
             .overlay(
@@ -486,7 +486,7 @@ struct AICoachHubView: View {
                 .lineLimit(1...4)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .disabled(isLoading)
 
             Button {
@@ -555,7 +555,7 @@ struct AICoachHubView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .padding(12)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
                 Button {
@@ -953,7 +953,7 @@ private struct AIDataPickerSheet: View {
                     comparePickerList
                 }
             }
-            .background(Color(.systemGroupedBackground))
+            .background(AppTheme.screenBackground)
             .navigationTitle("Daten zur Analyse wählen")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -18,7 +18,6 @@ struct LiveView: View {
     @State private var pausedHR: Int?
     @State private var pausedRR: Double?
     @State private var pausedRMSSD: Double?
-    @State private var showPowerSheet = false
     @State private var showECGQuickCheck = false
 
     private let pointsPerMM: CGFloat = 4.0
@@ -45,10 +44,7 @@ struct LiveView: View {
             .toolbar {
                 AppToolbarUtilities()
             }
-            .background(Color(.systemGroupedBackground))
-            .sheet(isPresented: $showPowerSheet) {
-                SensorPowerSheet()
-            }
+            .background(AppTheme.screenBackground)
             .sheet(isPresented: $showECGQuickCheck) {
                 ECGQuickCheckSheet()
             }
@@ -79,7 +75,7 @@ struct LiveView: View {
 
                 if engine.preciseBatteryPercent != nil || engine.batteryLevel != nil || engine.sensorCurrentDrawMA > 0 {
                     Button {
-                        showPowerSheet = true
+                        AppRouter.shared.showPowerSheet = true
                     } label: {
                         powerStatusPill
                     }
@@ -165,7 +161,7 @@ struct LiveView: View {
         .font(.caption2.weight(.semibold).monospacedDigit())
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+        .background(AppTheme.tileBackground, in: Capsule())
     }
 
     // MARK: - Banners
@@ -218,7 +214,7 @@ struct LiveView: View {
                 }
             }
             .padding(12)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12))
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
                     .stroke(latest.type.color.opacity(0.35), lineWidth: 1)
@@ -316,7 +312,7 @@ struct LiveView: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 190)
                 .padding()
-                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 12))
             } else {
                 HStack {
                     Text("Verstärkung")
@@ -571,7 +567,7 @@ struct LiveView: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 }
             }
@@ -588,7 +584,7 @@ struct LiveView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)
-                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
         }

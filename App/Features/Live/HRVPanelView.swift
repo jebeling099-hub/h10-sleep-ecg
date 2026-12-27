@@ -89,7 +89,7 @@ struct HRVPanelView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
-            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
+            .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -202,6 +202,6 @@ struct HRVPanelView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, minHeight: 90)
-            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+            .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
     }
 }
