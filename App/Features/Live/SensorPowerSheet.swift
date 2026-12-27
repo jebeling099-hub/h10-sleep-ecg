@@ -8,6 +8,8 @@ struct SensorPowerSheet: View {
     private let batteryStore = BatteryHistoryStore.shared
     @State private var swapNoteInput: String = ""
     @State private var showSwapAlert: Bool = false
+    @State private var orphanCheckMessage: String?
+    @State private var isCheckingOrphan: Bool = false
 
     private var effectiveBatteryPercent: Double? {
         engine.preciseBatteryPercent ?? engine.batteryLevel.map { Double($0) }
@@ -219,6 +221,35 @@ struct SensorPowerSheet: View {
                     activeLabel: "Aktiv",
                     inactiveLabel: "Aus"
                 )
+            }
+
+            if isConnected {
+                Divider()
+                Button {
+                    isCheckingOrphan = true
+                    orphanCheckMessage = nil
+                    Task {
+                        let stopped = await engine.stopStuckH10RecordingNow()
+                        isCheckingOrphan = false
+                        orphanCheckMessage = stopped
+                            ? "Verwaiste interne H10-Aufnahme gefunden & gestoppt!"
+                            : "Keine hängende interne H10-Aufnahme aktiv – alles sauber."
+                    }
+                } label: {
+                    HStack {
+                        Label("Interne H10-Aufnahme prüfen & stoppen", systemImage: "stop.circle.fill")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        if isCheckingOrphan { ProgressView() }
+                    }
+                }
+                .disabled(isCheckingOrphan)
+
+                if let msg = orphanCheckMessage {
+                    Text(msg)
+                        .font(.caption2)
+                        .foregroundStyle(.green)
+                }
             }
         }
         .appCard()

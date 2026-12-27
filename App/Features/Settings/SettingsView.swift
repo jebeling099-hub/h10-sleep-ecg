@@ -272,6 +272,12 @@ struct SettingsView: View {
             Toggle("Automatisch trennen, wenn vom Gurt gelöst (20 s)", isOn: $engine.autoDisconnectOffStrap)
                 .tint(.orange)
 
+            Toggle("Beim App-Start automatisch verbinden", isOn: $engine.autoConnectOnLaunch)
+                .tint(.orange)
+
+            Toggle("H10-Internes RR-Backup im Schlaf (kostet extra Akku)", isOn: $engine.h10OfflineBackupEnabled)
+                .tint(.orange)
+
             if let notice = engine.autoDisconnectNotice {
                 Text(notice)
                     .font(.caption)

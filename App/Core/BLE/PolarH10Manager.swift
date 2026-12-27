@@ -77,7 +77,7 @@ final class PolarH10Manager: NSObject {
         api.powerStateObserver = self
         api.deviceInfoObserver = self
         api.deviceFeaturesObserver = self
-        api.automaticReconnection = true
+        api.automaticReconnection = false
         api.polarFilter(true)
     }
 
@@ -331,6 +331,34 @@ final class PolarH10Manager: NSObject {
         } catch {
             // Best-effort cleanup
         }
+    }
+
+    /// Checks whether an orphaned internal flash recording is still running on the H10
+    /// (e.g. if the strap was removed before tapping "Aufwachen") and stops it immediately.
+    /// An unstopped H10 internal recording prevents deep sleep and drains a CR2025 in ~30 hours.
+    @discardableResult
+    func stopOrphanedH10RecordingIfAny() async -> Bool {
+        guard let deviceId = getCurrentDeviceId(), getConnected() else { return false }
+        guard api.isFeatureReady(deviceId, feature: .feature_polar_h10_exercise_recording) else {
+            return false
+        }
+        do {
+            let status = try await api.requestRecordingStatus(deviceId)
+            if status.ongoing {
+                try? await api.stopRecording(deviceId)
+                do {
+                    for try await entry in api.listExercises(deviceId) {
+                        try? await api.removeExercise(deviceId, entry: entry)
+                    }
+                } catch {
+                    // Best-effort cleanup
+                }
+                return true
+            }
+        } catch {
+            // Best-effort status check
+        }
+        return false
     }
 
     // MARK: - Private Scanning & Streaming

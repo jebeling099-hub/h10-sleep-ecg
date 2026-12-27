@@ -59,6 +59,20 @@ final class AppEngine {
         }
     }
 
+    var autoConnectOnLaunch: Bool {
+        didSet {
+            guard autoConnectOnLaunch != oldValue else { return }
+            userDefaults.set(autoConnectOnLaunch, forKey: DefaultsKey.autoConnectOnLaunch)
+        }
+    }
+
+    var h10OfflineBackupEnabled: Bool {
+        didSet {
+            guard h10OfflineBackupEnabled != oldValue else { return }
+            userDefaults.set(h10OfflineBackupEnabled, forKey: DefaultsKey.h10OfflineBackupEnabled)
+        }
+    }
+
     var voiceCoachConfig: VoiceCoachConfig {
         didSet {
             guard voiceCoachConfig != oldValue else { return }
@@ -253,6 +267,8 @@ final class AppEngine {
         static let smartAlarmTargetTimestamp = "h10.smartAlarmTargetTimestamp"
         static let smartAlarmSnoozeUntilTimestamp = "h10.smartAlarmSnoozeUntilTimestamp"
         static let autoDisconnectOffStrap = "h10.autoDisconnectOffStrap"
+        static let autoConnectOnLaunch = "h10.autoConnectOnLaunch"
+        static let h10OfflineBackupEnabled = "h10.h10OfflineBackupEnabled"
         static let voiceCoachConfig = "h10.voiceCoachConfig"
     }
 
@@ -352,9 +368,11 @@ final class AppEngine {
         self.autoDisconnectOffStrap = UserDefaults.standard.object(forKey: DefaultsKey.autoDisconnectOffStrap) == nil
             ? true
             : UserDefaults.standard.bool(forKey: DefaultsKey.autoDisconnectOffStrap)
+        self.autoConnectOnLaunch = UserDefaults.standard.bool(forKey: DefaultsKey.autoConnectOnLaunch)
+        self.h10OfflineBackupEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.h10OfflineBackupEnabled)
         self.alertsEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.alertsEnabled)
         let initialECGEnabled: Bool = UserDefaults.standard.object(forKey: DefaultsKey.ecgStreamEnabled) == nil
-            ? true
+            ? false
             : UserDefaults.standard.bool(forKey: DefaultsKey.ecgStreamEnabled)
         self.isECGStreamEnabled = initialECGEnabled
         let savedAge = UserDefaults.standard.object(forKey: DefaultsKey.userAge) as? Int ?? 35
@@ -419,7 +437,7 @@ final class AppEngine {
             },
             onExerciseRecordingReady: { [weak self] in
                 Task { @MainActor [weak self] in
-                    self?.startH10RRRecordingIfNeeded()
+                    self?.handleExerciseRecordingFeatureReady()
                 }
             }
         ))
@@ -433,7 +451,8 @@ final class AppEngine {
         bleManager.setECGStreamingEnabled(initialECGEnabled)
         bleManager.reportInitialBluetoothState()
 
-        if let remembered = deviceId, !remembered.isEmpty {
+        if autoConnectOnLaunch || activeSession != nil,
+           let remembered = deviceId, !remembered.isEmpty {
             bleManager.connect(rememberedDeviceId: remembered)
         }
     }
@@ -500,11 +519,16 @@ final class AppEngine {
             disarmSmartAlarm()
         }
 
-        Task { [weak self] in
-            guard let self = self else { return }
-            let started = await self.bleManager.startH10RRRecording(exerciseId: exerciseId)
-            self.isOfflineBackupActive = started
-            self.recomputePowerMetrics()
+        if h10OfflineBackupEnabled {
+            Task { [weak self] in
+                guard let self = self else { return }
+                let started = await self.bleManager.startH10RRRecording(exerciseId: exerciseId)
+                self.isOfflineBackupActive = started
+                self.recomputePowerMetrics()
+            }
+        } else {
+            isOfflineBackupActive = false
+            recomputePowerMetrics()
         }
     }
 
@@ -535,12 +559,14 @@ final class AppEngine {
         )
 
         let backupRR: [RRInterval]
-        if hasCompleteLiveCoverage {
+        if !h10OfflineBackupEnabled && !isOfflineBackupActive {
             backupRR = []
-            let ble = self.bleManager
-            Task {
-                await ble?.stopAndDiscardH10RRRecording(expectedExerciseId: expectedExerciseId)
-            }
+            // Still ensure no orphaned H10 internal recording is left running on the pod
+            _ = await bleManager.stopOrphanedH10RecordingIfAny()
+        } else if hasCompleteLiveCoverage {
+            backupRR = []
+            // Await the fast (~0.3 s) stop+remove command BEFORE finishing so the H10 never stays stuck recording!
+            await bleManager.stopAndDiscardH10RRRecording(expectedExerciseId: expectedExerciseId)
         } else {
             backupRR = await bleManager.stopAndFetchH10RRRecording(
                 expectedExerciseId: expectedExerciseId,
@@ -2028,9 +2054,37 @@ final class AppEngine {
         }
     }
 
+    private func handleExerciseRecordingFeatureReady() {
+        guard connection == .connected else { return }
+        if activeSession != nil {
+            if h10OfflineBackupEnabled {
+                startH10RRRecordingIfNeeded()
+            }
+        } else {
+            // Immediately kill any orphaned H10 internal flash recording so it cannot drain the CR2025 in ~30 h!
+            Task { [weak self] in
+                guard let self = self else { return }
+                let stoppedOrphan = await self.bleManager.stopOrphanedH10RecordingIfAny()
+                self.isOfflineBackupActive = false
+                if stoppedOrphan {
+                    self.autoDisconnectNotice = "Verwaiste interne H10-Aufnahme automatisch gestoppt (Stromfresser behoben)."
+                }
+                self.recomputePowerMetrics()
+            }
+        }
+    }
+
+    func stopStuckH10RecordingNow() async -> Bool {
+        let stopped = await bleManager.stopOrphanedH10RecordingIfAny()
+        isOfflineBackupActive = false
+        recomputePowerMetrics()
+        return stopped
+    }
+
     private func startH10RRRecordingIfNeeded() {
         guard connection == .connected,
               activeSession != nil,
+              h10OfflineBackupEnabled,
               !isOfflineBackupActive,
               let exId = activeExerciseId else { return }
         Task { [weak self] in
@@ -2156,7 +2210,6 @@ final class AppEngine {
     private func checkStrapDetachedAutoDisconnect() {
         guard autoDisconnectOffStrap,
               connection == .connected,
-              activeSession == nil,
               activeActivity == nil,
               hrrStartDate == nil else {
             return
@@ -2167,18 +2220,25 @@ final class AppEngine {
             return
         }
 
+        // Idle/Live mode: disconnect after 20 s off-strap.
+        // Active sleep session: disconnect after 10 min continuous off-strap (e.g. unclipped in morning before tapping Wake).
+        let thresholdSec: TimeInterval = (activeSession == nil) ? 20.0 : 600.0
+        let silentThresholdSec: TimeInterval = (activeSession == nil) ? 25.0 : 600.0
+
         let detachedTooLong: Bool = {
-            if let detached = strapDetachedSince, now.timeIntervalSince(detached) >= 20.0 {
+            if let detached = strapDetachedSince, now.timeIntervalSince(detached) >= thresholdSec {
                 return true
             }
-            if let lastValid = lastValidStrapContactDate, now.timeIntervalSince(lastValid) >= 25.0 {
+            if let lastValid = lastValidStrapContactDate, now.timeIntervalSince(lastValid) >= silentThresholdSec {
                 return true
             }
             return false
         }()
 
         guard detachedTooLong else { return }
-        autoDisconnectNotice = "Polar H10 automatisch getrennt (vom Gurt gelöst) – schont die Batterie."
+        autoDisconnectNotice = activeSession == nil
+            ? "Polar H10 automatisch getrennt (vom Gurt gelöst) – schont die Batterie."
+            : "Polar H10 nach 10 Min. ohne Gurtkontakt automatisch getrennt (Batterieschutz)."
         bleManager.disconnect()
     }
 
