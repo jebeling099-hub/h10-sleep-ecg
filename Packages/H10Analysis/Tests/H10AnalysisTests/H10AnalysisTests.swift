@@ -1682,16 +1682,25 @@ final class H10AnalysisTests: XCTestCase {
         let poorRecentNights: [TrainingLoadAnalyzer.NightRecoveryInput] = (0..<30).compactMap { offset in
             guard let d = cal.date(byAdding: .day, value: -offset, to: today) else { return nil }
             if offset < 7 {
-                return .init(date: d, sleepScore: 42, totalSleepMinutes: 310, rmssd: 32, restingHR: 62)
+                return .init(date: d, sleepScore: 54, totalSleepMinutes: 365, rmssd: 50, restingHR: 56)
+            }
+            return .init(date: d, sleepScore: 85, totalSleepMinutes: 470, rmssd: 68, restingHR: 51)
+        }
+        let severeDeprivationNights: [TrainingLoadAnalyzer.NightRecoveryInput] = (0..<30).compactMap { offset in
+            guard let d = cal.date(byAdding: .day, value: -offset, to: today) else { return nil }
+            if offset < 7 {
+                return .init(date: d, sleepScore: 38, totalSleepMinutes: 290, rmssd: 28, restingHR: 64)
             }
             return .init(date: d, sleepScore: 85, totalSleepMinutes: 470, rmssd: 68, restingHR: 51)
         }
         let wellRecovered = TrainingLoadAnalyzer.analyze(activities: steadyInputs, nights: goodNights, days: 42, now: today, calendar: cal)
         let fatigued = TrainingLoadAnalyzer.analyze(activities: steadyInputs, nights: poorRecentNights, days: 42, now: today, calendar: cal)
+        let overloaded = TrainingLoadAnalyzer.analyze(activities: steadyInputs, nights: severeDeprivationNights, days: 42, now: today, calendar: cal)
         XCTAssertGreaterThan(fatigued.currentRecoveryAdjustedACWR, wellRecovered.currentRecoveryAdjustedACWR)
         XCTAssertGreaterThan(wellRecovered.dynamicUpperSweetSpot, fatigued.dynamicUpperSweetSpot)
         XCTAssertFalse(fatigued.isCalibrating)
         XCTAssertEqual(fatigued.recoveryLoadStatus, .hiddenFatigue)
+        XCTAssertEqual(overloaded.recoveryLoadStatus, .overloadRisk)
 
         // 2. Automatic LT1 from DFA-alpha1 & VO2max trend
         let samples1 = (0..<12).map { i in
