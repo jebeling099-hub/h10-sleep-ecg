@@ -1690,7 +1690,7 @@ final class AppEngine {
         scratch.reserveCapacity(12)
         for i in 0..<n {
             let v = rrMs[i]
-            if !v.isFinite || v < 245.0 || v > 2000.0 {
+            if !v.isFinite || v < RRFiltering.minPhysiologicalRRMs || v > RRFiltering.maxPhysiologicalRRMs {
                 valid[i] = false
             }
         }

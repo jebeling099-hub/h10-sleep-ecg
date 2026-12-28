@@ -306,7 +306,7 @@ public final class RealtimeAnalyzer {
         if hasECG {
             beatHistory.append(beat)
         }
-        if beat.cls == .normal, let rr = beat.rrMs, rr.isFinite, rr >= 250.0 && rr <= 2500.0 {
+        if beat.cls == .normal, let rr = beat.rrMs, rr.isFinite, rr >= RRFiltering.minPhysiologicalRRMs && rr <= RRFiltering.maxPhysiologicalRRMs {
             recentNormalRRs.append(rr)
             lastValidHRBeatTime = beat.t
         }

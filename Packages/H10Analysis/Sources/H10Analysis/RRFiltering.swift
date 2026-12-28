@@ -3,8 +3,15 @@ import Foundation
 /// Physically sound RR outlier flagging, pair-masked RMSSD calculation,
 /// and batch zero-phase (`filtfilt`) RSA respiration estimation with max-gap splitting.
 public enum RRFiltering {
+    /// Canonical physiological RR bounds shared across R-peak tracking, beat classification,
+    /// HRV, DFA-α1, arrhythmia detection, and sleep/backup filters.
+    /// Lower bound `245 ms` (~245 bpm) preserves maximal efforts up to 223+ bpm (~269 ms);
+    /// upper bound `2200 ms` (~27 bpm) preserves athletic resting bradycardia without keeping dropouts.
+    public static let minPhysiologicalRRMs: Double = 245.0
+    public static let maxPhysiologicalRRMs: Double = 2200.0
+
     /// Returns per-beat validity flags without shrinking the array:
-    /// 1. Bounds check (280...2200 ms)
+    /// 1. Bounds check (`minPhysiologicalRRMs...maxPhysiologicalRRMs`, i.e. 245...2200 ms)
     /// 2. Median deviation check (> 30% from local median)
     /// 3. Strictly adjacent physical neighbor jump check `(i-1, i)` — rejects whichever beat
     ///    is farther from the local median, never comparing across gaps.
@@ -18,7 +25,7 @@ public enum RRFiltering {
 
         for i in 0..<n {
             let v = rrs[i]
-            if v.isFinite && v >= 280.0 && v <= 2200.0 {
+            if v.isFinite && v >= Self.minPhysiologicalRRMs && v <= Self.maxPhysiologicalRRMs {
                 bounded.append(v)
             } else {
                 valid[i] = false

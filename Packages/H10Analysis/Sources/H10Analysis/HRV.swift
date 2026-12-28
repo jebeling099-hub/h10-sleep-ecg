@@ -70,7 +70,7 @@ struct HRVTracker {
         }
 
         // Only include clean NN intervals (both bounding beats normal, plausible physiological range)
-        if isNormal && lastBeatWasNormal, let rr = beat.rrMs, rr.isFinite, rr >= 250.0 && rr <= 2500.0 {
+        if isNormal && lastBeatWasNormal, let rr = beat.rrMs, rr.isFinite, rr >= RRFiltering.minPhysiologicalRRMs && rr <= RRFiltering.maxPhysiologicalRRMs {
             window300.append(Entry(seq: beatSeq, t: beat.t, nnMs: rr))
         }
         lastBeatWasNormal = isNormal

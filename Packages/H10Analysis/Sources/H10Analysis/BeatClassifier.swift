@@ -125,7 +125,7 @@ struct BeatClassifier {
 
         let qrsWidth = candidate.qrsWidthMs ?? normalQRSWidthMs
         let medianRR = localMedianRRMs
-        let plausibleRR = peak.rrMs.map { $0 >= 280.0 && $0 <= 2000.0 } ?? false
+        let plausibleRR = peak.rrMs.map { $0 >= RRFiltering.minPhysiologicalRRMs && $0 <= RRFiltering.maxPhysiologicalRRMs } ?? false
 
         // Learning phase: first 12 clean, low-noise beats build the normal QRS template & baseline RR
         if normalBeatCount < learningTarget {

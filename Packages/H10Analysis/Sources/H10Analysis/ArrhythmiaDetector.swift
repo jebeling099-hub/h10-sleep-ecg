@@ -137,7 +137,7 @@ struct ArrhythmiaDetector {
         }
 
         // Update 10-beat trimmed median HR from plausible RRs
-        if let rrMs = beat.rrMs, rrMs >= 250.0 && rrMs <= 2500.0 {
+        if let rrMs = beat.rrMs, rrMs >= RRFiltering.minPhysiologicalRRMs && rrMs <= RRFiltering.maxPhysiologicalRRMs {
             recentValidRRs.append(rrMs)
         }
         let currentHR = smoothedHR()
@@ -151,7 +151,7 @@ struct ArrhythmiaDetector {
         if let rrMs = beat.rrMs,
            (beat.cls == .normal || beat.cls == .sves),
            (lastBeatClass == .normal || lastBeatClass == .sves),
-           rrMs >= 250.0 && rrMs <= 2200.0 {
+           rrMs >= RRFiltering.minPhysiologicalRRMs && rrMs <= RRFiltering.maxPhysiologicalRRMs {
             afibRRs.append((t: beat.t, rrMs: rrMs))
             while let first = afibRRs.first, (beat.t - first.t) > config.afibWindowSeconds {
                 afibRRs.popFirst()

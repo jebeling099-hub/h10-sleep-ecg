@@ -57,7 +57,7 @@ public enum WorkoutAnalytics {
         for i in 0..<rawCount {
             let v = rrMs[i]
             // Allow down to 245 ms (~245 bpm) so maximal HR 223 bpm (~269 ms) is never clipped
-            if !v.isFinite || v < 245.0 || v > 2000.0 {
+            if !v.isFinite || v < RRFiltering.minPhysiologicalRRMs || v > RRFiltering.maxPhysiologicalRRMs {
                 valid[i] = false
             }
         }
@@ -132,7 +132,7 @@ public enum WorkoutAnalytics {
                             let h01 = -2.0 * t3 + 3.0 * t2
                             let h11 = t3 - t2
                             let interp = h00 * y1 + h10 * m1 + h01 * y2 + h11 * m2
-                            corrected[k] = min(2000.0, max(245.0, interp))
+                            corrected[k] = min(RRFiltering.maxPhysiologicalRRMs, max(RRFiltering.minPhysiologicalRRMs, interp))
                         }
                     } else {
                         for k in gapStart...gapEnd {

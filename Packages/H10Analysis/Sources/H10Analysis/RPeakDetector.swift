@@ -257,7 +257,7 @@ struct RPeakDetector {
         if let lastTime = lastBeatTime {
             let dtMs = (refined.t - lastTime) * 1000.0
             rrMs = dtMs > 0 ? dtMs : nil
-            if let rr = rrMs, rr >= 280.0 && rr <= 2000.0 {
+            if let rr = rrMs, rr >= RRFiltering.minPhysiologicalRRMs && rr <= RRFiltering.maxPhysiologicalRRMs {
                 recentRRs.append(rr)
             }
         } else {

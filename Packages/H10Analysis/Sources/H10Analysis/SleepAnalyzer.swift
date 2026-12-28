@@ -943,7 +943,7 @@ public enum SleepAnalyzer {
         epochs: [EpochSummary],
         rawRR: [RawSleepRR]
     ) -> [Double?] {
-        let sorted = rawRR.filter { $0.t.isFinite && $0.ms.isFinite && $0.ms >= 280.0 && $0.ms <= 2200.0 }
+        let sorted = rawRR.filter { $0.t.isFinite && $0.ms.isFinite && $0.ms >= RRFiltering.minPhysiologicalRRMs && $0.ms <= RRFiltering.maxPhysiologicalRRMs }
             .sorted { $0.t < $1.t }
         guard sorted.count >= 25 else { return Array(repeating: nil, count: epochs.count) }
 
