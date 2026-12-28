@@ -2484,11 +2484,11 @@ final class H10AnalysisTests: XCTestCase {
             TrainingLoadAnalyzer.ActivityLoadInput(date: day0, trimp: 95.0)
         ]
         let nights = [
-            SleepDeepMetrics.EchoNightInput(date: day0, rmssd: 60.0, restingHR: 52.0, sleepScore: 84),
-            SleepDeepMetrics.EchoNightInput(date: day1, rmssd: 48.0, restingHR: 56.0, sleepScore: 76),
+            SleepDeepMetrics.EchoNightInput(date: day0, sleepScore: 84, rmssd: 60.0, restingHR: 52.0),
+            SleepDeepMetrics.EchoNightInput(date: day1, sleepScore: 76, rmssd: 48.0, restingHR: 56.0),
             // Short afternoon nap on the same day with missing HRV/score must NOT clobber the main night
-            SleepDeepMetrics.EchoNightInput(date: napOnDay1, rmssd: nil, restingHR: nil, sleepScore: nil),
-            SleepDeepMetrics.EchoNightInput(date: day2, rmssd: 58.0, restingHR: 53.0, sleepScore: 82)
+            SleepDeepMetrics.EchoNightInput(date: napOnDay1, sleepScore: nil, rmssd: nil, restingHR: nil),
+            SleepDeepMetrics.EchoNightInput(date: day2, sleepScore: 82, rmssd: 58.0, restingHR: 53.0)
         ]
         let echo = SleepDeepMetrics.computeLoadEcho(activities: activities, nights: nights, calendar: cal)
         XCTAssertEqual(echo.hardDayCount, 1)
@@ -2519,14 +2519,18 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertLessThanOrEqual(shortResult.score, 100)
 
         // 3. Very long session (14 h = 1680 epochs) must not crash and must keep finite metrics
-        let longEpochs = (0..<1680).map { i in
-            EpochSummary(
+        let longEpochs: [EpochSummary] = (0..<1680).map { (i: Int) -> EpochSummary in
+            let awake = (i < 40 || i >= 1640)
+            let hr: Double = awake ? 74.0 : 56.0
+            let rmssd: Double = awake ? 26.0 : 52.0
+            let act: Double = awake ? 45.0 : 2.5
+            return EpochSummary(
                 start: shortStart + Double(i) * 30.0,
                 duration: 30.0,
-                meanHR: (i < 40 || i >= 1640) ? 74.0 : 56.0,
+                meanHR: hr,
                 minHR: 54.0,
-                rmssd: (i < 40 || i >= 1640) ? 26.0 : 52.0,
-                activity: (i < 40 || i >= 1640) ? 45.0 : 2.5,
+                rmssd: rmssd,
+                activity: act,
                 respirationRate: 13.5,
                 vesCount: 0,
                 svesCount: 0,
