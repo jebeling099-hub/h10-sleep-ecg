@@ -92,11 +92,14 @@ struct LiveView: View {
                     Text(engine.heartRate.map { "\($0)" } ?? "–")
                         .font(.system(size: 56, weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .contentTransition(.numericText())
                         .animation(.snappy(duration: 0.25), value: engine.heartRate)
                     Text("bpm")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
 
                 Spacer(minLength: 8)
@@ -109,6 +112,8 @@ struct LiveView: View {
                         Text(engine.signalQuality.displayName)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
 
                     HStack(spacing: 6) {

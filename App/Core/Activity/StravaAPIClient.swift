@@ -83,7 +83,9 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
             throw StravaError.notConfigured
         }
 
-        var comps = URLComponents(string: "https://www.strava.com/oauth/mobile/authorize")!
+        guard var comps = URLComponents(string: "https://www.strava.com/oauth/mobile/authorize") else {
+            throw StravaError.oauthFailed("Ungültige OAuth-Basis-URL")
+        }
         comps.queryItems = [
             URLQueryItem(name: "client_id", value: cid),
             URLQueryItem(name: "redirect_uri", value: Self.redirectURI),
@@ -112,7 +114,7 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
                 callbackURLScheme: Self.callbackScheme
             ) { [weak self] url, error in
                 let finishedSession = createdSession
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
                     if let self = self, self.authSession === finishedSession {
                         self.authSession = nil
                     }
@@ -176,7 +178,10 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
         }
 
         let boundary = "Boundary-\(UUID().uuidString)"
-        var request = URLRequest(url: URL(string: "https://www.strava.com/api/v3/uploads")!)
+        guard let uploadURL = URL(string: "https://www.strava.com/api/v3/uploads") else {
+            throw StravaError.uploadFailed("Ungültige Upload-URL")
+        }
+        var request = URLRequest(url: uploadURL)
         request.httpMethod = "POST"
         request.timeoutInterval = 45
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -316,7 +321,10 @@ final class StravaAPIClient: NSObject, ASWebAuthenticationPresentationContextPro
     }
 
     private func exchangeToken(body: [String: String]) async throws {
-        var request = URLRequest(url: URL(string: "https://www.strava.com/oauth/token")!)
+        guard let tokenURL = URL(string: "https://www.strava.com/oauth/token") else {
+            throw StravaError.oauthFailed("Ungültige Token-URL")
+        }
+        var request = URLRequest(url: tokenURL)
         request.httpMethod = "POST"
         request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

@@ -217,6 +217,8 @@ struct DFAThresholdTestSheet: View {
                 Text(AppFormatters.timer(seconds: Double(remainingSec)))
                     .font(.system(size: 44, weight: .bold, design: .rounded))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .frame(maxWidth: .infinity, alignment: .center)
 
                 ProgressView(value: Double(stepElapsedSec), total: Double(max(1, stepTotalSec)))
@@ -371,9 +373,9 @@ struct DFAThresholdTestSheet: View {
         samples: [WorkoutAnalytics.DFAThresholdSample],
         result: WorkoutAnalytics.DFAThresholdTestResult?
     ) -> some View {
-        let hrs = samples.map(\.heartRate)
-        let minHR = max(70.0, (hrs.min() ?? 100.0) - 8.0)
-        let maxHR = min(235.0, (hrs.max() ?? 180.0) + 8.0)
+        let hrs = samples.map(\.heartRate).filter(\.isFinite)
+        let minHR = min(215.0, max(70.0, (hrs.min() ?? 100.0) - 8.0))
+        let maxHR = min(235.0, max(minHR + 15.0, (hrs.max() ?? 180.0) + 8.0))
 
         return Chart {
             RuleMark(y: .value("LT1", 0.75))

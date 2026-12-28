@@ -28,7 +28,15 @@ struct RingBuffer<Element> {
     /// 0 is the oldest element, `count - 1` is the newest.
     subscript(index: Int) -> Element {
         precondition(index >= 0 && index < count, "RingBuffer index out of bounds")
-        return storage[(head + index) % capacity]!
+        guard let element = storage[(head + index) % capacity] else {
+            preconditionFailure("RingBuffer invariant violated at index \(index)")
+        }
+        return element
+    }
+
+    subscript(safe index: Int) -> Element? {
+        guard index >= 0 && index < count else { return nil }
+        return storage[(head + index) % capacity]
     }
 
     var first: Element? {
@@ -53,7 +61,9 @@ struct RingBuffer<Element> {
         var result: [Element] = []
         result.reserveCapacity(count)
         for i in 0..<count {
-            result.append(storage[(head + i) % capacity]!)
+            if let el = storage[(head + i) % capacity] {
+                result.append(el)
+            }
         }
         return result
     }
@@ -100,7 +110,15 @@ struct Deque<Element> {
 
     subscript(index: Int) -> Element {
         precondition(index >= 0 && index < count, "Deque index out of bounds")
-        return storage[head + index]!
+        guard let element = storage[head + index] else {
+            preconditionFailure("Deque invariant violated at index \(index)")
+        }
+        return element
+    }
+
+    subscript(safe index: Int) -> Element? {
+        guard index >= 0 && index < count else { return nil }
+        return storage[head + index]
     }
 
     func forEach(_ body: (Element) -> Void) {

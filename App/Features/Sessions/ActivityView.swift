@@ -518,23 +518,28 @@ struct ActivityView: View {
             Text(AppFormatters.timer(seconds: engine.activeActivityGPSEnabled ? engine.activeActivityMovingSeconds : engine.activeActivityDuration))
                 .font(.system(size: 36, weight: .bold, design: .rounded))
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .frame(maxWidth: .infinity, alignment: .center)
 
-            HStack(alignment: .firstTextBaseline, spacing: 16) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Image(systemName: "heart.fill")
                         .foregroundStyle(.red)
                     Text(engine.heartRate.map { "\($0)" } ?? "–")
                         .font(.system(size: 34, weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                     Text("bpm")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
 
-                Spacer()
+                Spacer(minLength: 6)
 
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     miniStat(label: "Ø", value: engine.activeActivityAvgHR.map { "\(Int($0.rounded()))" } ?? "–")
                     miniStat(label: "Max", value: engine.activeActivityMaxHR.map { "\($0)" } ?? "–")
                     if let dfa = engine.activeActivityCurrentDFAAlpha1 {
@@ -542,8 +547,12 @@ struct ActivityView: View {
                             Text(engine.activeActivityDFAIsStale ? "DFA-α1 (hält)" : "DFA-α1")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                             Text(String(format: "%.2f", dfa).replacingOccurrences(of: ".", with: ","))
                                 .font(.subheadline.weight(.semibold).monospacedDigit())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                                 .foregroundStyle(
                                     engine.activeActivityDFAIsStale
                                         ? Color.secondary

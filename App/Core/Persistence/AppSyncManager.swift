@@ -215,8 +215,8 @@ final class AppSyncManager {
             needsFollowUpSync = true
             return
         }
-        Task { @MainActor in
-            await performSync(context: context, silent: silent)
+        Task { @MainActor [weak self] in
+            await self?.performSync(context: context, silent: silent)
         }
     }
 
@@ -238,8 +238,8 @@ final class AppSyncManager {
             isSyncing = false
             if needsFollowUpSync {
                 needsFollowUpSync = false
-                Task { @MainActor in
-                    await self.performSync(context: context, silent: true)
+                Task { @MainActor [weak self] in
+                    await self?.performSync(context: context, silent: true)
                 }
             }
         }

@@ -386,18 +386,20 @@ struct AppMetricTile: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(color)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
 
             Text(value)
                 .font(.title3.weight(.bold).monospacedDigit())
                 .fontDesign(.rounded)
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .minimumScaleFactor(0.72)
 
             if let sub = subtitle, !sub.isEmpty {
                 Text(sub)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

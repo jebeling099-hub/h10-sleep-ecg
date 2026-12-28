@@ -23,13 +23,6 @@ struct SleepView: View {
     @State private var plannedBedtimeOffsetMin: Double = 0
     @State private var isEveningSimulatorExpanded = true
 
-    private static let alarmTimeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "de_DE")
-        f.dateFormat = "HH:mm"
-        return f
-    }()
-
     private var alarmTargetDateBinding: Binding<Date> {
         Binding(
             get: {
@@ -222,7 +215,7 @@ struct SleepView: View {
                             Text("\(cycles) Zyklen")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
-                            Text(Self.alarmTimeFormatter.string(from: date))
+                            Text(AppFormatters.time(date))
                                 .font(.subheadline.weight(.bold).monospacedDigit())
                                 .foregroundStyle(.primary)
                         }
@@ -231,7 +224,7 @@ struct SleepView: View {
                         .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius * 0.75, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Wecker auf \(cycles) Zyklen um \(Self.alarmTimeFormatter.string(from: date)) setzen")
+                    .accessibilityLabel("Wecker auf \(cycles) Zyklen um \(AppFormatters.time(date)) setzen")
                 }
             }
 
@@ -246,7 +239,7 @@ struct SleepView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text("\(Self.alarmTimeFormatter.string(from: plannedBedtime)) Uhr")
+                                Text("\(AppFormatters.time(plannedBedtime)) Uhr")
                                     .font(.title3.weight(.bold).monospacedDigit())
                                 Text("(\(offsetLabel))")
                                     .font(.caption.weight(.medium))
@@ -258,7 +251,7 @@ struct SleepView: View {
                             Text("Wecker")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
-                            Text("\(Self.alarmTimeFormatter.string(from: wakeTime)) Uhr")
+                            Text("\(AppFormatters.time(wakeTime)) Uhr")
                                 .font(.subheadline.weight(.semibold).monospacedDigit())
                         }
                     }
@@ -444,7 +437,7 @@ struct SleepView: View {
                         Label("Schlafaufzeichnung läuft", systemImage: "moon.zzz.fill")
                             .font(.headline)
                             .foregroundStyle(.indigo)
-                        Text("Gestartet um \(Self.alarmTimeFormatter.string(from: active.startDate)) Uhr")
+                        Text("Gestartet um \(AppFormatters.time(active.startDate)) Uhr")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -459,6 +452,8 @@ struct SleepView: View {
                     Text(AppFormatters.timer(seconds: elapsed))
                         .font(.system(size: 40, weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 4)
                 }
@@ -522,7 +517,7 @@ struct SleepView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "zzz")
                             .foregroundStyle(.orange)
-                        Text("Schlummert bis \(Self.alarmTimeFormatter.string(from: until))\(engine.smartAlarmConfig.smartSnoozeEnabled ? " · Smart-Snooze" : "")")
+                        Text("Schlummert bis \(AppFormatters.time(until))\(engine.smartAlarmConfig.smartSnoozeEnabled ? " · Smart-Snooze" : "")")
                             .font(.caption.weight(.medium))
                         Spacer()
                     }
@@ -533,7 +528,7 @@ struct SleepView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "alarm.fill")
                             .foregroundStyle(.indigo)
-                        Text("Weckfenster: \(Self.alarmTimeFormatter.string(from: winStart)) – \(Self.alarmTimeFormatter.string(from: target))")
+                        Text("Weckfenster: \(AppFormatters.time(winStart)) – \(AppFormatters.time(target))")
                             .font(.caption.weight(.medium).monospacedDigit())
                         Spacer()
                         Text(engine.smartAlarmConfig.sound.displayName)

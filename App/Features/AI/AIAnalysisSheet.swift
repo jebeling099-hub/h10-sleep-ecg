@@ -115,14 +115,16 @@ struct AIAnalysisSheet: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
 
-                Link(destination: URL(string: "https://aistudio.google.com/apikey")!) {
-                    Label("Kostenlosen API-Key in Google AI Studio erstellen", systemImage: "arrow.up.right.square")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                if let geminiURL = AppExternalLinks.geminiAPIKeyURL {
+                    Link(destination: geminiURL) {
+                        Label("Kostenlosen API-Key in Google AI Studio erstellen", systemImage: "arrow.up.right.square")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.indigo)
                 }
-                .buttonStyle(.bordered)
-                .tint(.indigo)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Gemini API-Key")

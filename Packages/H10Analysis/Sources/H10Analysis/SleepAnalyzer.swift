@@ -158,8 +158,8 @@ public enum SleepAnalyzer {
             wakeTime = nil
         }
 
-        let effectiveOnset = sleepOnset ?? workingEpochs[0].start
-        let effectiveWake = wakeTime ?? (workingEpochs.last!.start + workingEpochs.last!.duration)
+        let effectiveOnset = sleepOnset ?? workingEpochs.first?.start ?? 0.0
+        let effectiveWake = wakeTime ?? workingEpochs.last.map { $0.start + $0.duration } ?? effectiveOnset
         let sleepPeriodSec = max(1800.0, effectiveWake - effectiveOnset)
 
         // 3b. Walch et al. (2019) within-night relative baselines (robust median + MAD over sleep epochs)

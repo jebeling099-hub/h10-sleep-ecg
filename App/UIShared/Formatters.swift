@@ -117,6 +117,26 @@ enum AppFormatters {
         let clamped = max(0, min(1, fraction))
         return "\(Int((clamped * 100).rounded())) %"
     }
+
+    /// Returns a guaranteed finite, strictly ascending `ClosedRange<Double>` for Swift Charts axes.
+    static func safeChartDomain(lower: Double, upper: Double, minSpan: Double = 1.0, fallback: ClosedRange<Double> = 0.0...100.0) -> ClosedRange<Double> {
+        guard lower.isFinite, upper.isFinite else { return fallback }
+        let lo = min(lower, upper)
+        let hi = max(lower, upper)
+        let safeSpan = max(1e-6, minSpan)
+        return lo...max(hi, lo + safeSpan)
+    }
+}
+
+enum AppExternalLinks {
+    static let geminiAPIKeyURL: URL? = URL(string: "https://aistudio.google.com/apikey")
+    static let stravaAPISettingsURL: URL? = URL(string: "https://www.strava.com/settings/api")
+}
+
+extension Collection {
+    subscript(safe index: Index) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
 }
 
 enum DisclaimerCopy {

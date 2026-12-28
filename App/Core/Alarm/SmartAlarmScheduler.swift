@@ -23,7 +23,8 @@ final class SmartAlarmScheduler {
         scheduleGeneration &+= 1
         let generation = scheduleGeneration
 
-        scheduleTask = Task { @MainActor in
+        scheduleTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             let center = UNUserNotificationCenter.current()
             let settings = await center.notificationSettings()
             guard !Task.isCancelled, self.scheduleGeneration == generation else { return }

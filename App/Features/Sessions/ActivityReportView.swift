@@ -647,7 +647,7 @@ struct ActivityReportView: View {
         let points: [HRPoint] = decodedSamples.enumerated().map { idx, s in
             HRPoint(id: idx, date: Date(timeIntervalSince1970: s.t), hr: s.hr)
         }
-        let minHR = max(30, (points.map(\.hr).min() ?? 60) - 6)
+        let minHR = min(220, max(30, (points.map(\.hr).min() ?? 60) - 6))
         let maxHR = min(235, max(minHR + 15, (points.map(\.hr).max() ?? 160) + 6))
         let selHR: HRPoint? = scrubbedDate.flatMap { target in
             points.min(by: { abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target)) })
@@ -777,7 +777,7 @@ struct ActivityReportView: View {
                         .frame(maxWidth: .infinity, minHeight: 70)
                         .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
                 } else {
-                    let rVals = rmssdPoints.map(\.value)
+                    let rVals = rmssdPoints.map(\.value).filter(\.isFinite)
                     let rMin = max(0, ((rVals.min() ?? 0) - 5).rounded(.down))
                     let rMax = max(rMin + 10, ((rVals.max() ?? 60) + 5).rounded(.up))
                     Chart {
@@ -907,8 +907,9 @@ struct ActivityReportView: View {
             }
 
             if cadencePoints.count >= 2 {
-                let minCad = max(70.0, ((cadencePoints.map(\.value).min() ?? 120) - 10.0).rounded(.down))
-                let maxCad = min(240.0, ((cadencePoints.map(\.value).max() ?? 190) + 10.0).rounded(.up))
+                let cadVals = cadencePoints.map(\.value).filter(\.isFinite)
+                let minCad = min(220.0, max(70.0, ((cadVals.min() ?? 120) - 10.0).rounded(.down)))
+                let maxCad = min(240.0, max(minCad + 20.0, ((cadVals.max() ?? 190) + 10.0).rounded(.up)))
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {

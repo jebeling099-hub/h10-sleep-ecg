@@ -221,8 +221,7 @@ enum AppBackupManager {
         )
 
         let encoder = JSONEncoder()
-        let isoFractional = ISO8601DateFormatter()
-        isoFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoFractional = Self.isoFractionalFormatter
         encoder.dateEncodingStrategy = .custom { date, enc in
             var container = enc.singleValueContainer()
             try container.encode(isoFractional.string(from: date))
@@ -230,13 +229,29 @@ enum AppBackupManager {
         return try encoder.encode(payload)
     }
 
-    static func exportBackupFile(context: ModelContext) throws -> URL {
-        let data = try exportBackupData(context: context)
+    private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
 
+    private static let isoWholeFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static let backupFilenameFormatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "yyyy-MM-dd_HHmm"
-        let filename = "H10_Backup_\(df.string(from: Date())).json"
+        return df
+    }()
+
+    static func exportBackupFile(context: ModelContext) throws -> URL {
+        let data = try exportBackupData(context: context)
+
+        let filename = "H10_Backup_\(backupFilenameFormatter.string(from: Date())).json"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
         try data.write(to: url, options: .atomic)
         return url
@@ -248,10 +263,8 @@ enum AppBackupManager {
         overwriteSettings: Bool = false
     ) throws -> AppBackupRestoreReport {
         let decoder = JSONDecoder()
-        let isoFractional = ISO8601DateFormatter()
-        isoFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let isoWhole = ISO8601DateFormatter()
-        isoWhole.formatOptions = [.withInternetDateTime]
+        let isoFractional = Self.isoFractionalFormatter
+        let isoWhole = Self.isoWholeFormatter
         decoder.dateDecodingStrategy = .custom { dec in
             let container = try dec.singleValueContainer()
             let str = try container.decode(String.self)

@@ -834,9 +834,9 @@ struct TrendsHubView: View {
             } else {
                 // Dynamic even-hour Y-axis domain so bars aren't compressed by empty 18:00-22:00 space
                 // and late wake-ups (>10:00) or early bedtimes (<22:00) still have proper ticks & gridlines.
-                let minOnset = reg.points.map(\.onsetHoursFrom18).min() ?? 4.0
-                let maxWake = reg.points.map(\.wakeHoursFrom18).max() ?? 14.0
-                let minY = max(0.0, floor((minOnset - 0.5) / 2.0) * 2.0)
+                let minOnset = reg.points.map(\.onsetHoursFrom18).filter(\.isFinite).min() ?? 4.0
+                let maxWake = reg.points.map(\.wakeHoursFrom18).filter(\.isFinite).max() ?? 14.0
+                let minY = min(20.0, max(0.0, floor((minOnset - 0.5) / 2.0) * 2.0))
                 let maxY = min(24.0, max(minY + 4.0, ceil((maxWake + 0.5) / 2.0) * 2.0))
                 let yTicks = Array(stride(from: minY, through: maxY, by: 2.0))
                 let isLongWindow = sleepWindowDays >= 30

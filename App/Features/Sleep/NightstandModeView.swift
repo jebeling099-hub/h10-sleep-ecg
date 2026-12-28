@@ -18,13 +18,6 @@ struct NightstandModeView: View {
 
     let onRequestFinishNight: () -> Void
 
-    private static let clockFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "de_DE")
-        f.dateFormat = "HH:mm"
-        return f
-    }()
-
     var body: some View {
         let externalLampOnly = SmartLightController.shared.isEnabled && !SmartLightController.shared.config.alsoUseScreenSunrise
         let fade = (engine.smartAlarmConfig.sunriseEnabled && !externalLampOnly) ? engine.smartAlarmFadeProgress : 0.0
@@ -109,9 +102,12 @@ struct NightstandModeView: View {
 
                 // Large bedside clock
                 TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                    Text(Self.clockFormatter.string(from: context.date))
+                    Text(AppFormatters.time(context.date))
                         .font(.system(size: 92, weight: .light, design: .rounded))
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.55)
+                        .padding(.horizontal, 16)
                         .foregroundStyle(isBright ? Color.black.opacity(0.88) : Color.white.opacity(engine.isSmartAlarmRinging ? 0.95 : 0.65))
                 }
 

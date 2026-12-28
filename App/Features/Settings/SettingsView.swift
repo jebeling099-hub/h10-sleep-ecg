@@ -542,8 +542,10 @@ struct SettingsView: View {
                     .foregroundStyle(geminiStatusIsError ? .red : .green)
             }
 
-            Link(destination: URL(string: "https://aistudio.google.com/apikey")!) {
-                Label("Kostenlosen Key in Google AI Studio erstellen", systemImage: "arrow.up.right.square")
+            if let geminiURL = AppExternalLinks.geminiAPIKeyURL {
+                Link(destination: geminiURL) {
+                    Label("Kostenlosen Key in Google AI Studio erstellen", systemImage: "arrow.up.right.square")
+                }
             }
         } header: {
             Text("KI-Analyse (Google Gemini API)")
@@ -688,8 +690,10 @@ struct SettingsView: View {
                     .foregroundStyle(stravaStatusIsError ? .red : .green)
             }
 
-            Link(destination: URL(string: "https://www.strava.com/settings/api")!) {
-                Label("Kostenlose Strava API-App einrichten", systemImage: "arrow.up.right.square")
+            if let stravaURL = AppExternalLinks.stravaAPISettingsURL {
+                Link(destination: stravaURL) {
+                    Label("Kostenlose Strava API-App einrichten", systemImage: "arrow.up.right.square")
+                }
             }
         } header: {
             Text("Strava-Upload (API v3)")

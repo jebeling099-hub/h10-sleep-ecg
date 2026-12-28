@@ -198,8 +198,8 @@ final class SmartLightController {
         lastSendDate = Date()
         activeTask?.cancel()
         let snapshotConfig = config
-        activeTask = Task {
-            await sendLightState(config: snapshotConfig, on: true, progress: 0.05, transitionTime: 20)
+        activeTask = Task { [weak self] in
+            await self?.sendLightState(config: snapshotConfig, on: true, progress: 0.05, transitionTime: 20)
         }
     }
 
@@ -213,8 +213,8 @@ final class SmartLightController {
             // Smoothly dim to 30% brightness & warmest white (2000 K / 500 mired) after waking up
             activeTask?.cancel()
             let snapshotConfig = config
-            activeTask = Task {
-                await sendExplicitState(
+            activeTask = Task { [weak self] in
+                await self?.sendExplicitState(
                     config: snapshotConfig,
                     on: true,
                     brightnessPct: 30,
@@ -231,8 +231,8 @@ final class SmartLightController {
         resetRampTracking()
         activeTask?.cancel()
         let snapshotConfig = config
-        activeTask = Task {
-            await sendLightState(config: snapshotConfig, on: false, progress: 0.0, transitionTime: 10)
+        activeTask = Task { [weak self] in
+            await self?.sendLightState(config: snapshotConfig, on: false, progress: 0.0, transitionTime: 10)
         }
     }
 
