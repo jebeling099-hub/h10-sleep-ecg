@@ -315,6 +315,7 @@ final class AppEngine {
     @ObservationIgnored private var bleManager: PolarH10Manager!
 
     @ObservationIgnored private var sessionEpochs: [EpochSummary] = []
+    @ObservationIgnored private let maxSessionEpochs: Int = 4_800
     @ObservationIgnored private var sessionRawRR: [RawSleepRR] = []
     @ObservationIgnored private let maxSessionRawRR: Int = 60_000
     @ObservationIgnored private var lastEpochPersistDate: Date = .distantPast
@@ -2257,12 +2258,13 @@ final class AppEngine {
                 let remaining = maxSessionRawRR - sessionRawRR.count
                 sessionRawRR.append(contentsOf: snapshot.drainedNightRawRR.prefix(remaining))
             }
-            if !snapshot.drainedEpochs.isEmpty {
-                sessionEpochs.append(contentsOf: snapshot.drainedEpochs)
+            if !snapshot.drainedEpochs.isEmpty && sessionEpochs.count < maxSessionEpochs {
+                let remaining = maxSessionEpochs - sessionEpochs.count
+                sessionEpochs.append(contentsOf: snapshot.drainedEpochs.prefix(remaining))
             }
             if !snapshot.drainedEpochs.isEmpty || !snapshot.drainedNightRawRR.isEmpty {
                 let now = Date()
-                if now.timeIntervalSince(lastEpochPersistDate) >= 600.0 {
+                if now.timeIntervalSince(lastEpochPersistDate) >= 180.0 {
                     session.epochs = sessionEpochs
                     if !sessionRawRR.isEmpty {
                         session.rawRR = sessionRawRR
@@ -2276,14 +2278,14 @@ final class AppEngine {
         // Drop stale in-flight live telemetry after disconnect so cleared UI & closed LiveSessionRecord aren't resurrected
         guard connection == .connected else { return }
 
-        heartRate = snapshot.heartRate
-        hrv = snapshot.hrv
-        signalQuality = snapshot.signalQuality
-        respirationRate = snapshot.respirationRate
-        cadenceSPM = snapshot.cadenceSPM
-        verticalOscillationCm = snapshot.verticalOscillationCm
-        balanceLeftPercent = snapshot.balanceLeftPercent
-        ongoingConditions = snapshot.ongoingConditions
+        if heartRate != snapshot.heartRate { heartRate = snapshot.heartRate }
+        if hrv != snapshot.hrv { hrv = snapshot.hrv }
+        if signalQuality != snapshot.signalQuality { signalQuality = snapshot.signalQuality }
+        if respirationRate != snapshot.respirationRate { respirationRate = snapshot.respirationRate }
+        if cadenceSPM != snapshot.cadenceSPM { cadenceSPM = snapshot.cadenceSPM }
+        if verticalOscillationCm != snapshot.verticalOscillationCm { verticalOscillationCm = snapshot.verticalOscillationCm }
+        if balanceLeftPercent != snapshot.balanceLeftPercent { balanceLeftPercent = snapshot.balanceLeftPercent }
+        if ongoingConditions != snapshot.ongoingConditions { ongoingConditions = snapshot.ongoingConditions }
 
         if hrrStartDate != nil {
             tickHRRCooldown()
@@ -2486,6 +2488,7 @@ final class AppEngine {
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.flushPowerModelPersistence()
+                    self?.flushActiveSessionStateForBackground()
                 }
             }
         }
@@ -2507,6 +2510,39 @@ final class AppEngine {
         userDefaults.set(consumedSinceRawMAh, forKey: DefaultsKey.consumedSinceRawMAh)
         BatteryHistoryStore.shared.flush()
         lastPowerPersistDate = Date()
+    }
+
+    /// Immediately checkpoints in-progress sleep or activity telemetry when entering background
+    /// so an iOS suspension/kill cannot lose unsaved epochs, samples, or raw RR intervals.
+    private func flushActiveSessionStateForBackground() {
+        var didMutate = false
+        if let session = activeSession {
+            if !sessionEpochs.isEmpty {
+                session.epochs = sessionEpochs
+                didMutate = true
+            }
+            if !sessionRawRR.isEmpty {
+                session.rawRR = sessionRawRR
+                didMutate = true
+            }
+            lastEpochPersistDate = Date()
+        }
+        if let activity = activeActivity {
+            activity.durationSeconds = activeActivityDuration
+            activity.movingSeconds = activeActivityMovingSeconds
+            activity.distanceMeters = activeActivityDistanceMeters
+            activity.hrSamples = activityHRSamples
+            if !activityRawRR.isEmpty {
+                activity.rawRR = activityRawRR
+            }
+            activity.routePoints = activeActivityRoutePoints
+            activity.laps = activeActivityLaps
+            lastActivityPersistDate = Date()
+            didMutate = true
+        }
+        if didMutate {
+            try? modelContainer.mainContext.save()
+        }
     }
 
     // MARK: - Strap-Detach Auto-Disconnect Watchdog
@@ -2537,13 +2573,21 @@ final class AppEngine {
     }
 
     private func checkStrapDetachedAutoDisconnect() {
+        guard connection == .connected else { return }
+        let now = Date()
+
+        // Signal-dropout guard (> 60 s without valid HR/contact): clear frozen live HR without aborting active sessions
+        if let lastValid = lastValidStrapContactDate,
+           now.timeIntervalSince(lastValid) > 60.0 {
+            if heartRate != nil { heartRate = nil }
+            if signalQuality != .noContact { signalQuality = .noContact }
+        }
+
         guard autoDisconnectOffStrap,
-              connection == .connected,
               activeActivity == nil,
               hrrStartDate == nil else {
             return
         }
-        let now = Date()
         guard let connectedAt = connectedAtDate,
               now.timeIntervalSince(connectedAt) >= 15.0 else {
             return

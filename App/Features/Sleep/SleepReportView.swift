@@ -808,24 +808,30 @@ struct SleepReportView: View {
             return wakeAt
         }()
 
+        let selectedScrubBucket: Int? = selectedSleepDate.map { Int($0.timeIntervalSince1970 / 300.0) }
+
         return VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 6) {
                 Text("Hypnogramm")
                     .font(.headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 if let conf = result.overallConfidence, conf.isFinite {
                     let pct = Int((conf * 100.0).rounded())
                     AppBadgePill(
-                        text: "Konfidenz \(pct) %",
+                        text: "\(pct) %",
                         color: pct >= 70 ? .green : (pct >= 45 ? .orange : .red)
                     )
                 }
-                Spacer()
+                Spacer(minLength: 4)
                 if let pt = selectedPt {
                     Button {
                         selectedSleepDate = nil
                     } label: {
                         HStack(spacing: 4) {
-                            Text("\(AppFormatters.time(pt.date)) Uhr · \(pt.stage.displayName)")
+                            Text("\(AppFormatters.time(pt.date)) · \(pt.stage.displayName)")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                             Image(systemName: "xmark.circle.fill")
                         }
                         .font(.caption.weight(.semibold).monospacedDigit())
@@ -837,19 +843,22 @@ struct SleepReportView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Auswahl zurücksetzen")
                 } else {
-                    Text("Tippen & ziehen für Details")
+                    Text("Tippen & ziehen")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
+            .sensoryFeedback(.selection, trigger: selectedScrubBucket)
 
             if points.count < 2 {
                 Text("Nicht genügend Epochen für ein Hypnogramm.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
+                let plotHypnoPoints = AppFormatters.downsampleChartPoints(points, maxCount: 240)
                 Chart {
-                    ForEach(points) { pt in
+                    ForEach(plotHypnoPoints) { pt in
                         LineMark(
                             x: .value("Zeit", pt.date),
                             y: .value("Phase", pt.level)
@@ -946,7 +955,7 @@ struct SleepReportView: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
             }
         }
         .appCard()
@@ -994,6 +1003,7 @@ struct SleepReportView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .sensoryFeedback(.selection, trigger: selectedCurveMetric)
 
             metricChart(
                 title: activeConfig.title,
@@ -1002,6 +1012,7 @@ struct SleepReportView: View {
                 points: activeConfig.points,
                 height: 220
             )
+            .animation(.snappy(duration: 0.22), value: selectedCurveMetric)
 
             if selectedCurveMetric == .movement,
                movementPoints.count >= 2,
@@ -1037,10 +1048,12 @@ struct SleepReportView: View {
         }()
 
         return VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 6) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
-                Spacer()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 4)
                 if let pt = selectedPt {
                     let valStr = unit == "/min"
                         ? String(format: "%.1f", pt.value).replacingOccurrences(of: ".", with: ",")
@@ -1049,7 +1062,9 @@ struct SleepReportView: View {
                         selectedSleepDate = nil
                     } label: {
                         HStack(spacing: 4) {
-                            Text("\(AppFormatters.time(pt.date)) Uhr · \(valStr) \(unit)")
+                            Text("\(AppFormatters.time(pt.date)) · \(valStr) \(unit)")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                             Image(systemName: "xmark.circle.fill")
                         }
                         .font(.caption.weight(.semibold).monospacedDigit())
@@ -1070,8 +1085,9 @@ struct SleepReportView: View {
                     .frame(maxWidth: .infinity, minHeight: 120)
                     .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius))
             } else {
+                let plotMetricPoints = AppFormatters.downsampleChartPoints(points, maxCount: 240)
                 Chart {
-                    ForEach(points) { pt in
+                    ForEach(plotMetricPoints) { pt in
                         LineMark(
                             x: .value("Zeit", pt.date),
                             y: .value(unit, pt.value)
@@ -1163,7 +1179,7 @@ struct SleepReportView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
+        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
     }
 }
 
@@ -1204,7 +1220,7 @@ private struct NightEventsSection: View {
                         } label: {
                             EventRowView(record: event)
                                 .padding(10)
-                                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
+                                .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }

@@ -300,7 +300,7 @@ struct NightstandModeView: View {
             }
         } else if engine.isSmartAlarmSnoozing, let until = engine.smartAlarmSnoozeUntil {
             VStack(spacing: 4) {
-                Label("Schlummert bis \(Self.clockFormatter.string(from: until))", systemImage: "zzz")
+                Label("Schlummert bis \(AppFormatters.time(until))", systemImage: "zzz")
                     .font(.headline)
                     .foregroundStyle(.orange)
                 if engine.smartAlarmConfig.smartSnoozeEnabled {
@@ -312,7 +312,7 @@ struct NightstandModeView: View {
         } else if engine.isSmartAlarmArmed, let target = engine.smartAlarmTargetDate {
             let winStart = target.addingTimeInterval(-Double(engine.smartAlarmConfig.windowMinutes) * 60.0)
             Label(
-                "Weckfenster \(Self.clockFormatter.string(from: winStart)) – \(Self.clockFormatter.string(from: target))",
+                "Weckfenster \(AppFormatters.time(winStart)) – \(AppFormatters.time(target))",
                 systemImage: "alarm"
             )
             .font(.subheadline.monospacedDigit())

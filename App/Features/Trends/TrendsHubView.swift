@@ -811,15 +811,20 @@ struct TrendsHubView: View {
                     Text("\(reg.regularityScore)%")
                         .font(.subheadline.bold().monospacedDigit())
                         .fontDesign(.rounded)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
                 .frame(width: 58, height: 58)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Schlaf-Regelmäßigkeit")
                         .font(.headline)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     Text("Ø Einschlafen \(formatClock(minutes: reg.avgOnsetMinutesOfDay)) (±\(Int(reg.onsetStdMinutes.rounded())) min) · Ø Aufwachen \(formatClock(minutes: reg.avgWakeMinutesOfDay)) (±\(Int(reg.wakeStdMinutes.rounded())) min)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
             }

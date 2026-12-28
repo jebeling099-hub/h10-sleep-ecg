@@ -447,6 +447,7 @@ final class PolarH10Manager: NSObject {
     private func startHRStream(deviceId: String) {
         let task = Task { [weak self] in
             guard let self = self else { return }
+            var lastRRTimestamp: Double?
             while !Task.isCancelled && self.getConnected() {
                 do {
                     for try await hrData in self.api.startHrStreaming(deviceId) {
@@ -458,11 +459,19 @@ final class PolarH10Manager: NSObject {
                             if sample.rrAvailable && !sample.rrsMs.isEmpty {
                                 let totalSec = sample.rrsMs.reduce(0.0) { $0 + Double($1) / 1000.0 }
                                 var cursor = now - totalSec
+                                // Keep RR timestamps strictly monotonic across BLE packet jitter;
+                                // reset cursor cleanly after real gaps (> 5 s) or clock jumps.
+                                if let prev = lastRRTimestamp, cursor < prev, (prev - cursor) <= 5.0 {
+                                    cursor = prev
+                                }
                                 intervals.reserveCapacity(sample.rrsMs.count)
                                 for rrMs in sample.rrsMs where rrMs > 0 {
                                     let ms = Double(rrMs)
                                     cursor += ms / 1000.0
                                     intervals.append(RRInterval(t: cursor, ms: ms))
+                                }
+                                if let last = intervals.last {
+                                    lastRRTimestamp = last.t
                                 }
                             }
                             let contact = sample.contactStatusSupported ? sample.contactStatus : true

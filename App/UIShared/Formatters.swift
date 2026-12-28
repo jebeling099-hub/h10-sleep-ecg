@@ -126,6 +126,21 @@ enum AppFormatters {
         let safeSpan = max(1e-6, minSpan)
         return lo...max(hi, lo + safeSpan)
     }
+
+    /// Deterministically downsamples large chart series (e.g. 6,000+ workout samples or 1,000+ sleep epochs)
+    /// to at most `maxCount` evenly spaced points while always preserving the first and last point.
+    static func downsampleChartPoints<T>(_ points: [T], maxCount: Int = 240) -> [T] {
+        guard maxCount >= 2, points.count > maxCount else { return points }
+        var out: [T] = []
+        out.reserveCapacity(maxCount)
+        let lastIdx = points.count - 1
+        let step = Double(lastIdx) / Double(maxCount - 1)
+        for i in 0..<maxCount {
+            let idx = min(lastIdx, Int((Double(i) * step).rounded()))
+            out.append(points[idx])
+        }
+        return out
+    }
 }
 
 enum AppExternalLinks {

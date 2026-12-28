@@ -662,7 +662,19 @@ public enum SleepDeepMetrics {
 
         var nightByDay: [Date: EchoNightInput] = [:]
         for n in nights {
-            nightByDay[calendar.startOfDay(for: n.date)] = n
+            let day = calendar.startOfDay(for: n.date)
+            if let existing = nightByDay[day] {
+                // Keep the primary night when multiple sessions share a calendar day (e.g. nap + night sleep)
+                let existingRichness = (existing.rmssd != nil ? 2 : 0) + (existing.restingHR != nil ? 1 : 0) + (existing.sleepScore != nil ? 1 : 0)
+                let newRichness = (n.rmssd != nil ? 2 : 0) + (n.restingHR != nil ? 1 : 0) + (n.sleepScore != nil ? 1 : 0)
+                let existingScore = existing.sleepScore ?? -1
+                let newScore = n.sleepScore ?? -1
+                if newRichness > existingRichness || (newRichness == existingRichness && newScore > existingScore) {
+                    nightByDay[day] = n
+                }
+            } else {
+                nightByDay[day] = n
+            }
         }
 
         let positiveDays = trimpByDay.values.filter { $0 >= 15.0 }.sorted()

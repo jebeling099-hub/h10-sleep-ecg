@@ -653,35 +653,44 @@ struct ActivityReportView: View {
             points.min(by: { abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target)) })
         }
 
+        let scrubBucket: Int? = scrubbedDate.map { Int($0.timeIntervalSince1970 / 60.0) }
+
         return VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 6) {
                 Text("Herzfrequenz-Verlauf")
                     .font(.headline)
-                Spacer()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 4)
                 if let pt = selHR {
                     let relMin = max(0, Int((pt.date.timeIntervalSince(record.startDate) / 60.0).rounded()))
-                    Text("\(AppFormatters.time(pt.date)) (\(relMin) min) · \(pt.hr) bpm")
+                    Text("\(AppFormatters.time(pt.date)) (\(relMin)m) · \(pt.hr) bpm")
                         .font(.caption.weight(.semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(Color.red.opacity(0.16), in: Capsule())
                         .foregroundStyle(.red)
                 } else {
-                    Text("Tippen & ziehen für Details")
+                    Text("Tippen & ziehen")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
+            .sensoryFeedback(.selection, trigger: scrubBucket)
 
             if points.count < 2 {
                 Text("Keine Verlaufsdaten verfügbar.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 80)
-                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
+                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
             } else {
+                let plotPoints = AppFormatters.downsampleChartPoints(points, maxCount: 240)
                 Chart {
-                    ForEach(points) { pt in
+                    ForEach(plotPoints) { pt in
                         LineMark(x: .value("Zeit", pt.date), y: .value("HF (bpm)", pt.hr))
                             .foregroundStyle(.red)
                             .lineStyle(StrokeStyle(lineWidth: 2))
@@ -756,13 +765,17 @@ struct ActivityReportView: View {
 
         return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
+                HStack(spacing: 6) {
                     Text("HRV / RMSSD-Verlauf (ms)")
                         .font(.headline)
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 4)
                     if let pt = selRMSSD {
                         Text("\(AppFormatters.time(pt.date)) · \(Int(pt.value.rounded())) ms")
                             .font(.caption.weight(.semibold).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
                             .background(Color.green.opacity(0.16), in: Capsule())
@@ -775,13 +788,14 @@ struct ActivityReportView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 70)
-                        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
+                        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
                 } else {
                     let rVals = rmssdPoints.map(\.value).filter(\.isFinite)
                     let rMin = max(0, ((rVals.min() ?? 0) - 5).rounded(.down))
                     let rMax = max(rMin + 10, ((rVals.max() ?? 60) + 5).rounded(.up))
+                    let plotRMSSD = AppFormatters.downsampleChartPoints(rmssdPoints, maxCount: 240)
                     Chart {
-                        ForEach(rmssdPoints) { pt in
+                        ForEach(plotRMSSD) { pt in
                             LineMark(x: .value("Zeit", pt.date), y: .value("RMSSD (ms)", pt.value))
                                 .foregroundStyle(.green)
                                 .lineStyle(StrokeStyle(lineWidth: 1.8))
@@ -829,13 +843,17 @@ struct ActivityReportView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
+                HStack(spacing: 6) {
                     Text("DFA-α1-Verlauf (Schwelle)")
                         .font(.headline)
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 4)
                     if let pt = selDFA {
                         Text("\(AppFormatters.time(pt.date)) · \(String(format: "%.2f", pt.value).replacingOccurrences(of: ".", with: ","))")
                             .font(.caption.weight(.semibold).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
                             .background(Color.indigo.opacity(0.16), in: Capsule())
@@ -844,6 +862,8 @@ struct ActivityReportView: View {
                         Text("0,75 = LT1 · 0,50 = LT2")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                 }
 
@@ -852,8 +872,9 @@ struct ActivityReportView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 70)
-                        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: 10))
+                        .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
                 } else {
+                    let plotDFA = AppFormatters.downsampleChartPoints(dfaPoints, maxCount: 240)
                     Chart {
                         RuleMark(y: .value("LT1", 0.75))
                             .foregroundStyle(.green.opacity(0.65))
@@ -861,7 +882,7 @@ struct ActivityReportView: View {
                         RuleMark(y: .value("LT2", 0.50))
                             .foregroundStyle(.orange.opacity(0.65))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                        ForEach(dfaPoints) { pt in
+                        ForEach(plotDFA) { pt in
                             LineMark(x: .value("Zeit", pt.date), y: .value("DFA-α1", pt.value))
                                 .foregroundStyle(.indigo)
                                 .lineStyle(StrokeStyle(lineWidth: 2))
@@ -929,8 +950,9 @@ struct ActivityReportView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    let plotCadence = AppFormatters.downsampleChartPoints(cadencePoints, maxCount: 240)
                     Chart {
-                        ForEach(cadencePoints) { pt in
+                        ForEach(plotCadence) { pt in
                             LineMark(x: .value("Zeit", pt.date), y: .value("Kadenz", pt.value))
                                 .foregroundStyle(.orange)
                                 .lineStyle(StrokeStyle(lineWidth: 1.8))

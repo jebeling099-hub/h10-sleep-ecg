@@ -2470,4 +2470,73 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertEqual(dirtyRes?.alpha1 ?? 0, cleanRes?.alpha1 ?? -1, accuracy: 0.08,
                        "2 isolated missed-beat artifacts must be spline-interpolated with stable alpha1")
     }
+
+    func testDeepHardeningEdgeCases() {
+        // 1. Multi-session same-day collision in computeLoadEcho (nap without RMSSD must not overwrite main night)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Europe/Berlin") ?? .current
+        let day0 = cal.date(from: DateComponents(year: 2026, month: 3, day: 28, hour: 7, minute: 0))!
+        let day1 = cal.date(from: DateComponents(year: 2026, month: 3, day: 29, hour: 7, minute: 0))! // DST spring-forward day (23 h)
+        let day2 = cal.date(from: DateComponents(year: 2026, month: 3, day: 30, hour: 7, minute: 0))!
+        let napOnDay1 = cal.date(from: DateComponents(year: 2026, month: 3, day: 29, hour: 15, minute: 0))!
+
+        let activities = [
+            TrainingLoadAnalyzer.ActivityLoadInput(date: day0, trimp: 95.0)
+        ]
+        let nights = [
+            SleepDeepMetrics.EchoNightInput(date: day0, rmssd: 60.0, restingHR: 52.0, sleepScore: 84),
+            SleepDeepMetrics.EchoNightInput(date: day1, rmssd: 48.0, restingHR: 56.0, sleepScore: 76),
+            // Short afternoon nap on the same day with missing HRV/score must NOT clobber the main night
+            SleepDeepMetrics.EchoNightInput(date: napOnDay1, rmssd: nil, restingHR: nil, sleepScore: nil),
+            SleepDeepMetrics.EchoNightInput(date: day2, rmssd: 58.0, restingHR: 53.0, sleepScore: 82)
+        ]
+        let echo = SleepDeepMetrics.computeLoadEcho(activities: activities, nights: nights, calendar: cal)
+        XCTAssertEqual(echo.hardDayCount, 1)
+        XCTAssertEqual(echo.lags.count, 3)
+        XCTAssertEqual(echo.lags[0].sampleCount, 1, "DST day + nap collision must still preserve main night at +1 lag")
+
+        // 2. Very short session (5 min = 10 epochs) must not crash and must return finite values
+        let shortStart: Timestamp = 1_774_740_000.0
+        let shortEpochs = (0..<10).map { i in
+            EpochSummary(
+                start: shortStart + Double(i) * 30.0,
+                duration: 30.0,
+                meanHR: 62.0,
+                minHR: 60.0,
+                rmssd: 42.0,
+                activity: 4.0,
+                respirationRate: 14.0,
+                vesCount: 0,
+                svesCount: 0,
+                artifactFraction: 0.0,
+                source: .stream
+            )
+        }
+        let shortResult = SleepAnalyzer.analyze(epochs: shortEpochs)
+        XCTAssertEqual(shortResult.stages.count, 10)
+        XCTAssertTrue(shortResult.totalSleepMinutes.isFinite)
+        XCTAssertGreaterThanOrEqual(shortResult.score, 0)
+        XCTAssertLessThanOrEqual(shortResult.score, 100)
+
+        // 3. Very long session (14 h = 1680 epochs) must not crash and must keep finite metrics
+        let longEpochs = (0..<1680).map { i in
+            EpochSummary(
+                start: shortStart + Double(i) * 30.0,
+                duration: 30.0,
+                meanHR: (i < 40 || i >= 1640) ? 74.0 : 56.0,
+                minHR: 54.0,
+                rmssd: (i < 40 || i >= 1640) ? 26.0 : 52.0,
+                activity: (i < 40 || i >= 1640) ? 45.0 : 2.5,
+                respirationRate: 13.5,
+                vesCount: 0,
+                svesCount: 0,
+                artifactFraction: 0.0,
+                source: .stream
+            )
+        }
+        let longResult = SleepAnalyzer.analyze(epochs: longEpochs)
+        XCTAssertEqual(longResult.stages.count, 1680)
+        XCTAssertTrue(longResult.totalSleepMinutes.isFinite)
+        XCTAssertGreaterThan(longResult.totalSleepMinutes, 600.0)
+    }
 }

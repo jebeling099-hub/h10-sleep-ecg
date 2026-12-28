@@ -458,12 +458,15 @@ struct SleepView: View {
                         .padding(.vertical, 4)
                 }
 
-                HStack {
+                HStack(spacing: 8) {
                     Label(engine.connection.displayName, systemImage: engine.connection.iconName)
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 4)
                     if let hr = engine.heartRate {
                         Label("\(hr) bpm", systemImage: "heart.fill")
                             .foregroundStyle(.red)
+                            .lineLimit(1)
                     }
                 }
                 .font(.caption)
@@ -512,7 +515,7 @@ struct SleepView: View {
                         }
                     }
                     .padding(12)
-                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
                 } else if engine.isSmartAlarmSnoozing, let until = engine.smartAlarmSnoozeUntil {
                     HStack(spacing: 8) {
                         Image(systemName: "zzz")
@@ -522,7 +525,7 @@ struct SleepView: View {
                         Spacer()
                     }
                     .padding(10)
-                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
                 } else if engine.isSmartAlarmArmed, let target = engine.smartAlarmTargetDate {
                     let winStart = target.addingTimeInterval(-Double(engine.smartAlarmConfig.windowMinutes) * 60.0)
                     HStack(spacing: 8) {
@@ -536,7 +539,7 @@ struct SleepView: View {
                             .foregroundStyle(.secondary)
                     }
                     .padding(10)
-                    .background(Color.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Color.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
                 }
 
                 Button {
