@@ -2589,15 +2589,20 @@ final class H10AnalysisTests: XCTestCase {
 
         // 2. Plausibility & quality validation for DFA-a1 test proposals
         func makeResult(lt1: Int?, lt2: Int?, r2: Double = 0.85, art: Double = 0.015, count: Int = 8) -> WorkoutAnalytics.DFAThresholdTestResult {
-            let samples = (0..<count).map { i in
-                WorkoutAnalytics.DFAThresholdSample(
-                    timestamp: 1_774_800_000 + Double(i * 30),
+            var samples: [WorkoutAnalytics.DFAThresholdSample] = []
+            samples.reserveCapacity(count)
+            for i in 0..<count {
+                let ts: Double = 1_774_800_000.0 + Double(i * 30)
+                let hr: Double = 130.0 + Double(i * 8)
+                let dfa: Double = 0.95 - Double(i) * 0.07
+                samples.append(WorkoutAnalytics.DFAThresholdSample(
+                    timestamp: ts,
                     stepIndex: i + 1,
-                    heartRate: 130.0 + Double(i * 8),
-                    dfaAlpha1: 0.95 - Double(i) * 0.07,
+                    heartRate: hr,
+                    dfaAlpha1: dfa,
                     artifactFraction: art,
                     rSquared: 0.92
-                )
+                ))
             }
             return WorkoutAnalytics.DFAThresholdTestResult(
                 date: Date(timeIntervalSince1970: 1_774_800_000),
