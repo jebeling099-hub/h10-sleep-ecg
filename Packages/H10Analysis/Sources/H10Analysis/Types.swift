@@ -689,7 +689,7 @@ public struct ThresholdZoneProposal: Sendable, Codable, Equatable, Identifiable 
     }
 }
 
-public enum ThresholdValidationError: String, Sendable, Equatable {
+public enum ThresholdValidationError: String, Error, Sendable, Equatable {
     case missingThresholds
     case belowRestingHR
     case invalidOrder
