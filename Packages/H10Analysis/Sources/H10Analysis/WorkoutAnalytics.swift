@@ -659,8 +659,11 @@ public enum WorkoutAnalytics {
         totalDurationSeconds: Double,
         configuration: HRZoneConfiguration
     ) -> ActivityZoneBreakdown? {
-        guard !samples.isEmpty, configuration.maxHR > 80.0 else { return nil }
-        let sorted = samples.sorted { $0.t < $1.t }
+        guard !samples.isEmpty, configuration.maxHR.isFinite, configuration.maxHR > 80.0 else { return nil }
+        let sorted = samples
+            .filter { $0.t.isFinite && $0.hr > 30 && $0.hr <= 255 }
+            .sorted { $0.t < $1.t }
+        guard !sorted.isEmpty else { return nil }
         var z: [HeartRateZone: Double] = [:]
 
         if sorted.count == 1 {
@@ -668,13 +671,8 @@ public enum WorkoutAnalytics {
             z[zone] = max(0, totalDurationSeconds)
         } else {
             var measuredSum = 0.0
-            for i in 0..<sorted.count {
-                let dt: Double
-                if i + 1 < sorted.count {
-                    dt = min(15.0, max(0.0, sorted[i + 1].t - sorted[i].t))
-                } else {
-                    dt = min(15.0, max(0.0, sorted[i].t - sorted[i - 1].t))
-                }
+            for i in 0..<(sorted.count - 1) {
+                let dt = min(15.0, max(0.0, sorted[i + 1].t - sorted[i].t))
                 guard dt > 0 else { continue }
                 let zone = HeartRateZone.zone(forHeartRate: Double(sorted[i].hr), configuration: configuration)
                 z[zone, default: 0] += dt
@@ -682,7 +680,7 @@ public enum WorkoutAnalytics {
             }
             if measuredSum > 0, totalDurationSeconds > 0 {
                 let scale = totalDurationSeconds / measuredSum
-                if scale > 0.5 && scale < 2.0 {
+                if scale >= 0.5 && scale <= 2.0 {
                     for key in HeartRateZone.allCases {
                         z[key] = (z[key] ?? 0) * scale
                     }

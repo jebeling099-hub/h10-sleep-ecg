@@ -875,22 +875,26 @@ struct SettingsView: View {
             if engine.hrZoneModelMode == .percentageMaxHR {
                 Toggle("Karvonen-Zonen (mit Ruhepuls)", isOn: $engine.useKarvonenZones)
                     .tint(.orange)
+            }
 
-                if engine.useKarvonenZones {
-                    HStack {
-                        Text("Aktiver Ruhepuls")
-                        Spacer()
-                        let src = engine.measuredNocturnalRestingHR != nil ? "14-T-Nacht-Median" : "Manuell"
-                        Text("\(Int(engine.effectiveRestingHR.rounded())) bpm (\(src))")
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-
-                    if engine.measuredNocturnalRestingHR == nil {
-                        Stepper("Manueller Ruhepuls: \(engine.manualRestingHR) bpm", value: $engine.manualRestingHR, in: 35...100)
-                    }
+            if (engine.hrZoneModelMode == .percentageMaxHR && engine.useKarvonenZones)
+                || engine.hrZoneModelMode == .physiologicalLT
+                || engine.hrZoneModelMode == .manualLT {
+                HStack {
+                    Text("Aktiver Ruhepuls")
+                    Spacer()
+                    let src = engine.measuredNocturnalRestingHR != nil ? "14-T-Nacht-Median" : "Manuell"
+                    Text("\(Int(engine.effectiveRestingHR.rounded())) bpm (\(src))")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
-            } else if engine.hrZoneModelMode == .physiologicalLT {
+
+                if engine.measuredNocturnalRestingHR == nil {
+                    Stepper("Manueller Ruhepuls: \(engine.manualRestingHR) bpm", value: $engine.manualRestingHR, in: 35...100)
+                }
+            }
+
+            if engine.hrZoneModelMode == .physiologicalLT {
                 if let anchors = engine.activeThresholdAnchors {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {

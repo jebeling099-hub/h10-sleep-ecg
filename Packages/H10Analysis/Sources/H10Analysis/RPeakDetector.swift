@@ -65,9 +65,9 @@ struct RPeakDetector {
         self.derivative = FivePointDerivative()
         let mwiWin = max(1, Int(round(0.150 * self.sampleRate)))
         self.mwiFilter = MovingAverageFilter(windowSize: mwiWin)
-        // Store ~2.8 seconds of clean raw samples so Pan-Tompkins search-back (up to 2.2 s)
+        // Store ~4.0 seconds of clean raw samples so Pan-Tompkins search-back (including bradycardia < 45 bpm)
         // always finds raw samples for refinement and ±100 ms QRS extraction.
-        let bufCap = max(128, Int(ceil(2.8 * self.sampleRate)))
+        let bufCap = max(128, Int(ceil(4.0 * self.sampleRate)))
         self.rawBuffer = RingBuffer<BufferedSample>(capacity: bufCap)
         self.recentRRs = RingBuffer<Double>(capacity: 8)
     }
@@ -136,10 +136,12 @@ struct RPeakDetector {
         }
         prevMwi = mwi
 
-        // Search-back if we have gone > 1.66 * rrAverage without a beat
+        // Search-back if we have gone > 1.66 * rrAverage without a beat.
+        // Scale upper bound dynamically so athletic resting bradycardia (< 45 bpm) still runs search-back.
         if let lastTime = lastBeatTime, let rrAvg = averageRRSeconds() {
             let elapsed = sample.t - lastTime
-            if elapsed > max(1.66 * rrAvg, 0.8) && elapsed < 2.2 {
+            let maxElapsed = min(3.6, max(2.2, 2.0 * rrAvg))
+            if elapsed > max(1.66 * rrAvg, 0.8) && elapsed < maxElapsed {
                 if let sbBeat = performSearchBack() {
                     detected.append(sbBeat)
                 }
@@ -147,18 +149,25 @@ struct RPeakDetector {
         }
 
         // Prevent permanent R-peak detector deadlock if an extreme transient drove spki far above
-        // physiological QRS amplitude: once > 4.0 s elapse without any accepted beat, gently decay spki.
-        if hasInitialized, let lastTime = lastBeatTime, (sample.t - lastTime) > 4.0 {
-            let lastDecay = lastThresholdDecayTime ?? lastTime
-            if (sample.t - lastDecay) >= 1.0 {
-                spki = max(minMwiThreshold * 4.0, spki * 0.5)
-                npki = min(npki, spki * 0.25)
-                lastThresholdDecayTime = sample.t
+        // physiological QRS amplitude (or after a backward clock jump).
+        if hasInitialized, let lastTime = lastBeatTime {
+            let elapsed = sample.t - lastTime
+            if elapsed < -0.5 {
+                lastBeatTime = sample.t
+                lastBeatSampleIdx = sampleIndex
+                lastThresholdDecayTime = nil
+            } else if elapsed > 4.0 {
+                let lastDecay = lastThresholdDecayTime ?? lastTime
+                if (sample.t - lastDecay) >= 1.0 {
+                    spki = max(minMwiThreshold * 4.0, spki * 0.5)
+                    npki = min(npki, spki * 0.25)
+                    lastThresholdDecayTime = sample.t
+                }
             }
         }
 
-        // Prune old subthreshold peaks (> 2.5 s old)
-        let maxAgeSamples = Int64(2.5 * sampleRate)
+        // Prune old subthreshold peaks (> 4.0 s old)
+        let maxAgeSamples = Int64(4.0 * sampleRate)
         while let first = subthresholdPeaks.first, (sampleIndex - first.mwiSampleIndex) > maxAgeSamples {
             subthresholdPeaks.popFirst()
         }
@@ -183,14 +192,25 @@ struct RPeakDetector {
         if mwiVal >= thresholdI1 {
             // Check refractory and T-wave discrimination before accepting
             if let refined = refinePeak(around: mwiSampleIndex) {
+                let refractorySamples = Int64(round(refractorySeconds * sampleRate))
+                if let lastIdx = lastBeatSampleIdx, (refined.index - lastIdx) < refractorySamples {
+                    return nil
+                }
                 if let lastTime = lastBeatTime {
                     let dt = refined.t - lastTime
-                    if dt < refractorySeconds {
+                    if dt >= 0 && dt < refractorySeconds {
                         return nil
                     }
-                    // T-wave discrimination: short interval with small MWI compared to SPKI
-                    if dt < 0.320 && mwiVal < 0.35 * spki {
-                        npki = 0.125 * mwiVal + 0.875 * npki
+                    // Adaptive T-wave discrimination: disable at very high HR (rrAvg < 0.40 s, e.g. 150–223 bpm)
+                    // so valid exercise beats are never halved; keep rejected >= 240 ms candidates for search-back.
+                    let rrAvg = averageRRSeconds() ?? 0.8
+                    let tWaveWindow = min(0.320, 0.65 * rrAvg)
+                    if rrAvg >= 0.40 && dt >= 0 && dt < tWaveWindow && mwiVal < 0.35 * spki {
+                        if dt >= 0.240 && mwiVal >= minMwiThreshold * 0.5 {
+                            subthresholdPeaks.append(SubthresholdPeak(mwiVal: mwiVal, mwiSampleIndex: mwiSampleIndex))
+                        } else {
+                            npki = 0.125 * mwiVal + 0.875 * npki
+                        }
                         return nil
                     }
                 }

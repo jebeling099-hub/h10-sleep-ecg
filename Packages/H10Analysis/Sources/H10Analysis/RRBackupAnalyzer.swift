@@ -51,8 +51,11 @@ public enum RRBackupAnalyzer {
             ))
         }
 
+        let safeEpochSeconds = (epochSeconds.isFinite && epochSeconds >= 1.0) ? epochSeconds : 30.0
         for interval in sorted {
-            let bucket = max(0, Int(floor((interval.t - baseTime) / epochSeconds)))
+            let rawBucket = floor((interval.t - baseTime) / safeEpochSeconds)
+            guard rawBucket.isFinite, rawBucket >= 0, rawBucket < Double(Int.max) else { continue }
+            let bucket = Int(rawBucket)
             if bucket != currentBucket {
                 flushBucket(currentBucket)
                 rawBucketRRs.removeAll(keepingCapacity: true)

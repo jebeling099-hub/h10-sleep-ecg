@@ -80,7 +80,7 @@ struct AICoachHubView: View {
     @FocusState private var isComposerFocused: Bool
 
     private var completedSleeps: [SleepSessionRecord] {
-        sleepSessions.filter { $0.endDate != nil && $0.result != nil }
+        sleepSessions.filter { $0.endDate != nil && $0.resultData != nil }
     }
 
     private var completedActivities: [ActivitySessionRecord] {
@@ -375,6 +375,8 @@ struct AICoachHubView: View {
                 .foregroundStyle(.secondary)
 
             Button {
+                guard !isLoading else { return }
+                isLoading = true
                 activeSendTask?.cancel()
                 activeSendTask = Task { await runInitialAnalysis() }
             } label: {
@@ -385,6 +387,7 @@ struct AICoachHubView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.indigo)
+            .disabled(isLoading)
         }
         .appCard()
     }
@@ -784,20 +787,25 @@ struct AICoachHubView: View {
         AICoachChatStore.clear()
         rebuildContextForCurrentTarget(loadSaved: false)
         if startAnalysis {
+            isLoading = true
             activeSendTask = Task { await runInitialAnalysis() }
         }
     }
 
     private func runInitialAnalysis() async {
-        guard !isLoading else { return }
         rebuildContextForCurrentTarget(loadSaved: false)
-        guard let ctx = activeContext else { return }
+        guard let ctx = activeContext else {
+            isLoading = false
+            return
+        }
+        isLoading = true
         messages = [AIChatMessage(role: .user, text: ctx.initialPrompt)]
         await performSend(persistAsRecordAnalysis: true)
     }
 
     private func sendFollowUp(_ text: String) {
         guard !isLoading else { return }
+        isLoading = true
         if activeContext == nil {
             rebuildContextForCurrentTarget(loadSaved: false)
         }
@@ -813,6 +821,7 @@ struct AICoachHubView: View {
 
     private func retryLastTurn() {
         guard !isLoading else { return }
+        isLoading = true
         activeSendTask?.cancel()
         if messages.isEmpty {
             activeSendTask = Task { await runInitialAnalysis() }

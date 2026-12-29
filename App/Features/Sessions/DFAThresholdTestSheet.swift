@@ -31,6 +31,7 @@ struct DFAThresholdTestSheet: View {
     @State private var statusNote: String?
     @State private var proposalRejectionReason: String?
     @State private var proposalActionMessage: String?
+    @State private var showCancelConfirmation: Bool = false
 
     @State private var timer: Timer?
     @State private var testStartDate: Date?
@@ -66,19 +67,38 @@ struct DFAThresholdTestSheet: View {
             .background(AppThemeManager.shared.screenBackground)
             .navigationTitle("DFA-α1 Schwellentest")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(phase == .running)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(phase == .running ? "Abbrechen" : "Schließen") {
-                        stopTimer()
-                        dismiss()
+                        if phase == .running {
+                            showCancelConfirmation = true
+                        } else {
+                            stopTimer()
+                            dismiss()
+                        }
                     }
                 }
+            }
+            .alert("Schwellentest abbrechen?", isPresented: $showCancelConfirmation) {
+                Button("Weiter testen", role: .cancel) {}
+                Button("Abbrechen", role: .destructive) {
+                    stopTimer()
+                    UIApplication.shared.isIdleTimerDisabled = false
+                    dismiss()
+                }
+            } message: {
+                Text("Die bisher gesammelten Messpunkte dieses Tests gehen verloren.")
             }
             .onAppear {
                 loadSavedResult()
             }
             .onDisappear {
                 stopTimer()
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
+            .onChange(of: phase) { _, newPhase in
+                UIApplication.shared.isIdleTimerDisabled = (newPhase == .running)
             }
         }
     }

@@ -356,19 +356,18 @@ public enum WahooFitnessAnalyzer {
             )
         }
 
+        // Hard safety guard (max 3,650 days = 10 years) BEFORE reserving capacity for malformed ancient timestamps
+        let earliestAllowed = calendar.date(byAdding: .day, value: -3650, to: today).map { calendar.startOfDay(for: $0) } ?? startDay
+        let effectiveStart = max(startDay, earliestAllowed)
+
         var fitness = safeFitnessSeed
         var fatigue = safeFatigueSeed
         var timeline: [DailyFitnessPoint] = []
-        let approxDays = max(1, (calendar.dateComponents([.day], from: startDay, to: today).day ?? 0) + 1)
+        let approxDays = min(3660, max(1, (calendar.dateComponents([.day], from: effectiveStart, to: today).day ?? 0) + 1))
         timeline.reserveCapacity(approxDays)
 
-        var cursor = startDay
+        var cursor = effectiveStart
         var idx = 0
-        // Hard safety guard (max 3,650 days = 10 years) against malformed ancient timestamps
-        let earliestAllowed = calendar.date(byAdding: .day, value: -3650, to: today).map { calendar.startOfDay(for: $0) } ?? startDay
-        if cursor < earliestAllowed {
-            cursor = earliestAllowed
-        }
 
         while cursor <= today {
             let day = calendar.startOfDay(for: cursor)

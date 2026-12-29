@@ -59,15 +59,27 @@ public enum SleepAnalyzer {
         let epochDur = percentile(workingEpochs.map { max(1.0, $0.duration) }.sorted(), p: 0.50) ?? 30.0
 
         // 1. Night baselines & RMSSD outlier sanitization (discard > cap, never clamp)
-        let cleanHRs = workingEpochs.compactMap { $0.artifactFraction <= 0.5 ? $0.meanHR : nil }.sorted()
-        let allHRs = cleanHRs.isEmpty ? workingEpochs.compactMap { $0.meanHR }.sorted() : cleanHRs
+        let cleanHRs = workingEpochs.compactMap { ep -> Double? in
+            guard ep.artifactFraction <= 0.5, let hr = ep.meanHR, hr.isFinite, hr > 20.0, hr < 250.0 else { return nil }
+            return hr
+        }.sorted()
+        let allHRs = cleanHRs.isEmpty
+            ? workingEpochs.compactMap { ep -> Double? in
+                guard let hr = ep.meanHR, hr.isFinite, hr > 20.0, hr < 250.0 else { return nil }
+                return hr
+            }.sorted()
+            : cleanHRs
         let restingHR = percentile(allHRs, p: 0.10)
         let medianHR = percentile(allHRs, p: 0.50)
 
-        let rawCleanRMSSDs = workingEpochs.compactMap {
-            ($0.artifactFraction <= 0.5 && ($0.rmssd ?? 999) <= 180.0) ? $0.rmssd : nil
+        let rawCleanRMSSDs = workingEpochs.compactMap { ep -> Double? in
+            guard ep.artifactFraction <= 0.5, let r = ep.rmssd, r.isFinite, r > 0.0, r <= 180.0 else { return nil }
+            return r
         }.sorted()
-        let fallbackRMSSDs = workingEpochs.compactMap { ($0.rmssd ?? 999) <= 180.0 ? $0.rmssd : nil }.sorted()
+        let fallbackRMSSDs = workingEpochs.compactMap { ep -> Double? in
+            guard let r = ep.rmssd, r.isFinite, r > 0.0, r <= 180.0 else { return nil }
+            return r
+        }.sorted()
         let baseRMSSDs = rawCleanRMSSDs.isEmpty ? fallbackRMSSDs : rawCleanRMSSDs
         let medianRMSSD = percentile(baseRMSSDs, p: 0.50)
         let rmssdCap = min(180.0, max(95.0, (medianRMSSD ?? 40.0) * 2.8))
@@ -1008,7 +1020,7 @@ public enum SleepAnalyzer {
         var vals: [Double] = []
         vals.reserveCapacity(high - low + 1)
         for i in low...high {
-            if let v = extract(epochs[i]) {
+            if let v = extract(epochs[i]), v.isFinite {
                 vals.append(v)
             }
         }
@@ -1021,7 +1033,7 @@ public enum SleepAnalyzer {
         var vals: [Double] = []
         vals.reserveCapacity(high - low + 1)
         for i in low...high {
-            if let v = values[i] {
+            if let v = values[i], v.isFinite {
                 vals.append(v)
             }
         }

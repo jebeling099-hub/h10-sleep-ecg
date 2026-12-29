@@ -207,23 +207,26 @@ struct ECGQuickCheckSheet: View {
                 }
             }
 
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
-                let samples = engine.ecgWindow(seconds: 6.0)
-                let endT = samples.last?.t ?? Date().timeIntervalSince1970
-                let startT = endT - 6.0
-                ECGPaperCanvas(
-                    samples: samples,
-                    beats: engine.recentBeats.filter { $0.t >= startT && $0.t <= endT },
-                    startTime: startT,
-                    durationSeconds: 6.0,
-                    gain: gain,
-                    pointsPerMM: 4.0,
-                    horizontalZoom: 1.0,
-                    showRRIntervals: true
-                )
-                .frame(height: 190)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+            GeometryReader { geo in
+                let windowSeconds = max(1.5, Double(max(120.0, geo.size.width) / 4.0) / ECGPaperCanvas.mmPerSecond)
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
+                    let samples = engine.ecgWindow(seconds: windowSeconds)
+                    let endT = samples.last?.t ?? Date().timeIntervalSince1970
+                    let startT = endT - windowSeconds
+                    ECGPaperCanvas(
+                        samples: samples,
+                        beats: engine.recentBeats.filter { $0.t >= startT && $0.t <= endT },
+                        startTime: startT,
+                        durationSeconds: windowSeconds,
+                        gain: gain,
+                        pointsPerMM: 4.0,
+                        horizontalZoom: 1.0,
+                        showRRIntervals: true
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
+                }
             }
+            .frame(height: 190)
 
             Button("Abbrechen", role: .destructive) {
                 cleanup()

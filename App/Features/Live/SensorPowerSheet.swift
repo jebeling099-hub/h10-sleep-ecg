@@ -397,6 +397,8 @@ struct SensorPowerSheet: View {
                             } label: {
                                 Image(systemName: "trash")
                                     .font(.caption)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Eintrag löschen")

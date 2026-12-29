@@ -19,6 +19,8 @@ struct SleepReportView: View {
     @State private var saveErrorMessage: String?
     @State private var isDeleting = false
     @State private var cachedTitle: String = "Schlafbericht"
+    @State private var cachedInsights: SleepNightInsights?
+    @State private var cachedHammock: SleepHammockResult?
     @State private var selectedSleepDate: Date?
     @State private var selectedCurveMetric: OvernightCurveMetric = .heartRate
     @State private var animatedScore: Int = 0
@@ -75,8 +77,8 @@ struct SleepReportView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if let result = decodedResult {
-                            let insights = buildInsights(for: result)
-                            let hammock = SleepHammockAnalyzer.analyze(result: result, epochs: decodedEpochs)
+                            let insights = cachedInsights ?? buildInsights(for: result)
+                            let hammock = cachedHammock
 
                             // Schicht 1: Überblick (Score & Kernkennzahlen)
                             scoreCard(result: result, insights: insights)
@@ -124,12 +126,20 @@ struct SleepReportView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
-                    guard !isReanalyzing else { return }
+                    guard !isReanalyzing, !isDeleting else { return }
                     isReanalyzing = true
                     Task {
                         await AppEngine.shared.reanalyzeSessionAsync(record)
+                        guard !isDeleting, !record.isDeleted, record.modelContext != nil else {
+                            isReanalyzing = false
+                            return
+                        }
                         decodedResult = record.result
                         decodedEpochs = record.epochs
+                        if let res = decodedResult {
+                            cachedInsights = buildInsights(for: res)
+                            cachedHammock = SleepHammockAnalyzer.analyze(result: res, epochs: decodedEpochs)
+                        }
                         isReanalyzing = false
                     }
                 } label: {
@@ -148,7 +158,7 @@ struct SleepReportView: View {
                 } label: {
                     Label("Löschen", systemImage: "trash")
                 }
-                .disabled(isDeleting)
+                .disabled(isDeleting || isReanalyzing)
             }
         }
         .alert("Nacht löschen?", isPresented: $showDeleteConfirmation) {
@@ -193,6 +203,10 @@ struct SleepReportView: View {
                 decodedEpochs = record.epochs
                 subjectiveRecovery = record.subjectiveRecovery
                 selectedTags = record.contextTags
+                if let res = decodedResult {
+                    cachedInsights = buildInsights(for: res)
+                    cachedHammock = SleepHammockAnalyzer.analyze(result: res, epochs: decodedEpochs)
+                }
                 didLoad = true
             }
             if let score = decodedResult?.score {
@@ -209,12 +223,13 @@ struct SleepReportView: View {
         let priorHistory: [HistoricalNightMetrics] = allSessions
             .filter { $0.id != record.id && $0.startDate < record.startDate && $0.endDate != nil && $0.totalSleepMinutes >= 240.0 }
             .prefix(30)
-            .map { rec in
-                HistoricalNightMetrics(
+            .compactMap { rec in
+                let res = rec.result
+                return HistoricalNightMetrics(
                     date: rec.startDate.timeIntervalSince1970,
                     totalSleepMinutes: rec.totalSleepMinutes,
-                    restingHR: rec.result?.restingHR,
-                    avgRMSSD: rec.result?.avgRMSSD
+                    restingHR: res?.restingHR,
+                    avgRMSSD: res?.avgRMSSD
                 )
             }
         return SleepInsightsGenerator.generate(

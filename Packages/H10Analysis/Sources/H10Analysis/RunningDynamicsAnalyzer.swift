@@ -62,11 +62,25 @@ public struct RunningDynamicsAnalyzer: Sendable {
         let filtered = vertBP.process(vertMS2)
         windowBuffer.append(filtered)
 
-        // Lateral (left-right) dynamic acceleration along axis orthogonal to gravity in chest plane
-        let latX = -gz
-        let latZ = gx
-        let latNorm = (latX * latX + latZ * latZ).squareRoot()
-        let latMG: Double = latNorm > 50.0 ? ((dynX * latX + dynZ * latZ) / latNorm) : dynY
+        // Lateral (left-right) dynamic acceleration along Polar H10 Y-axis orthogonalized against gravity.
+        // In upright running on the chest strap, X is vertical (g), Z is forward/backward, and Y is left/right.
+        let gxu = gx / gNorm
+        let gyu = gy / gNorm
+        let gzu = gz / gNorm
+        // Project (0, 1, 0) onto the plane orthogonal to ĝ: e_lat = (0,1,0) - gyu * ĝ
+        let lyRaw = 1.0 - gyu * gyu
+        let lxRaw = -gyu * gxu
+        let lzRaw = -gyu * gzu
+        let latNorm = (lxRaw * lxRaw + lyRaw * lyRaw + lzRaw * lzRaw).squareRoot()
+        let latMG: Double
+        if latNorm > 0.25 {
+            latMG = (dynX * lxRaw + dynY * lyRaw + dynZ * lzRaw) / latNorm
+        } else {
+            // Strap mounted sideways (gravity ≈ ±Y): fall back to ĝ × (1, 0, 0) = (0, gzu, -gyu)
+            let fx = 0.0, fy = gzu, fz = -gyu
+            let fNorm = (fy * fy + fz * fz).squareRoot()
+            latMG = fNorm > 0.25 ? (dynX * fx + dynY * fy + dynZ * fz) / fNorm : 0.0
+        }
         latWindowBuffer.append(latMG)
 
         samplesSinceEval += 1

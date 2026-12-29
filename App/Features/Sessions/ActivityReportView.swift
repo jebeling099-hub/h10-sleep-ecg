@@ -88,7 +88,7 @@ struct ActivityReportView: View {
                         if !decodedRoute.isEmpty {
                             routeMapCard
                             stravaAndGPXCard
-                        } else {
+                        } else if record.activityType == .indoorCycling || record.activityType == .cycling {
                             indoorExportAndDistanceCard
                         }
                         statsGrid
@@ -153,7 +153,7 @@ struct ActivityReportView: View {
                 } label: {
                     Label("Löschen", systemImage: "trash")
                 }
-                .disabled(isDeleting)
+                .disabled(isDeleting || isRecalculating)
             }
         }
         .alert("Aktivität löschen?", isPresented: $showDeleteConfirmation) {
@@ -1065,9 +1065,11 @@ struct ActivityReportView: View {
 
     private var elevationAndSpeedCard: some View {
         let step = max(1, decodedRoute.count / 180)
-        let chartPts: [RouteChartPoint] = stride(from: 0, to: decodedRoute.count, by: step).enumerated().map { idx, rIdx in
+        let chartPts: [RouteChartPoint] = stride(from: 0, to: decodedRoute.count, by: step).enumerated().compactMap { idx, rIdx in
             let pt = decodedRoute[rIdx]
-            return RouteChartPoint(id: idx, date: Date(timeIntervalSince1970: pt.t), alt: pt.alt, speedKmh: pt.speed * 3.6)
+            guard pt.t.isFinite, pt.alt.isFinite, pt.speed.isFinite else { return nil }
+            let speedKmh = max(0.0, pt.speed * 3.6)
+            return RouteChartPoint(id: idx, date: Date(timeIntervalSince1970: pt.t), alt: pt.alt, speedKmh: speedKmh)
         }
 
         return VStack(alignment: .leading, spacing: 14) {

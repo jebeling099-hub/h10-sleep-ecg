@@ -19,7 +19,7 @@ enum RouteSegmentBuilder {
     static func build(
         routePoints: [RoutePoint],
         maxHR: Double,
-        restingHR: Double,
+        restingHR: Double? = nil,
         zoneConfiguration: HRZoneConfiguration? = nil,
         colorMode: RouteColorMode
     ) -> [ColoredRouteSegment] {
@@ -169,7 +169,8 @@ struct ActivityReportMapView: View {
         return RouteSegmentBuilder.build(
             routePoints: routePoints,
             maxHR: maxHR,
-            restingHR: AppEngine.shared.zoneRestingHR ?? 58.0,
+            restingHR: AppEngine.shared.zoneRestingHR,
+            zoneConfiguration: AppEngine.shared.activeZoneConfiguration,
             colorMode: colorMode
         )
     }

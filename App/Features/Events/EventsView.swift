@@ -294,15 +294,17 @@ struct EventsView: View {
     }
 }
 
-/// Reusable event row with mini ECG paper preview thumbnail from `record.snippet`.
+/// Reusable event row with mini ECG paper preview thumbnail decoded off the main thread.
 struct EventRowView: View {
     let record: RhythmEventRecord
+    @State private var decodedSnippet: ECGSnippet?
+    @State private var hasLoadedSnippet = false
 
     var body: some View {
         let eventType = record.type
         let color = eventType?.color ?? .secondary
         let icon = eventType?.iconName ?? "waveform.path.ecg"
-        let snippet = record.snippet
+        let hasSnippetData = record.snippetData != nil
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
@@ -337,13 +339,17 @@ struct EventRowView: View {
                 }
             }
 
-            if let snippet, !snippet.samplesUV.isEmpty {
+            if let snippet = decodedSnippet, !snippet.samplesUV.isEmpty {
                 ECGMiniStripView(
                     snippet: snippet,
                     centerTimestamp: record.start.timeIntervalSince1970,
                     windowSeconds: 4.0,
                     height: 76
                 )
+            } else if hasSnippetData && !hasLoadedSnippet {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(AppTheme.tileBackground)
+                    .frame(height: 76)
             } else {
                 HStack(spacing: 6) {
                     Image(systemName: "waveform.path")
@@ -359,5 +365,18 @@ struct EventRowView: View {
             }
         }
         .padding(.vertical, 4)
+        .task(id: record.id) {
+            guard let data = record.snippetData else {
+                decodedSnippet = nil
+                hasLoadedSnippet = true
+                return
+            }
+            let decoded = await Task.detached(priority: .userInitiated) {
+                try? JSONDecoder().decode(ECGSnippet.self, from: data)
+            }.value
+            guard !Task.isCancelled else { return }
+            decodedSnippet = decoded
+            hasLoadedSnippet = true
+        }
     }
 }

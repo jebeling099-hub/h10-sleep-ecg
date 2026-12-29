@@ -538,7 +538,7 @@ public enum ThresholdAndVO2Analyzer {
         for w in workouts {
             var matchedThisWorkout = false
             for s in w.samples {
-                guard let dfa = s.dfaAlpha1, dfa.isFinite, s.hr >= 95 && s.hr <= 220 else { continue }
+                guard let dfa = s.dfaAlpha1, dfa.isFinite, s.hr >= 95 && s.hr <= 245 else { continue }
                 let distLT1 = abs(dfa - 0.75)
                 if distLT1 <= 0.08 {
                     let weight = max(0.2, 1.0 - (distLT1 / 0.09))
@@ -557,7 +557,12 @@ public enum ThresholdAndVO2Analyzer {
         }
 
         let lt1BPM: Int? = lt1HRs.count >= 5 ? Int(weightedMedian(lt1HRs).rounded()) : nil
-        let lt2BPM: Int? = lt2HRs.count >= 5 ? Int(weightedMedian(lt2HRs).rounded()) : nil
+        let rawLT2BPM: Int? = lt2HRs.count >= 5 ? Int(weightedMedian(lt2HRs).rounded()) : nil
+        let lt2BPM: Int? = {
+            guard let lt2 = rawLT2BPM, maxHR.isFinite, Double(lt2) < maxHR else { return nil }
+            if let lt1 = lt1BPM, lt2 <= lt1 { return nil }
+            return lt2
+        }()
 
         // 2. VO2max & Running Economy (meters per heartbeat) trend across outdoor GPS runs
         let sortedRuns = workouts
@@ -566,7 +571,7 @@ public enum ThresholdAndVO2Analyzer {
 
         var vo2Points: [VO2TrendPoint] = []
         for run in sortedRuns {
-            guard let avgHR = run.avgHR, avgHR > clampedRHR + 20.0 else { continue }
+            guard let avgHR = run.avgHR, avgHR.isFinite, avgHR > clampedRHR + 20.0, avgHR <= 250.0 else { continue }
             let speedMPerMin = run.distanceMeters / (run.movingSeconds / 60.0)
             guard speedMPerMin >= 80.0 && speedMPerMin <= 400.0 else { continue } // ~12:30 to 2:30 /km
 
@@ -832,39 +837,39 @@ public enum SleepRegularityAnalyzer {
     }
 
     public static func analyze(nights: [NightScheduleInput], calendar: Calendar = .current) -> SleepRegularitySummary? {
-        guard nights.count >= 2 else { return nil }
-        let sorted = nights.sorted { $0.date < $1.date }
+        // Exclude short naps / aborted recordings (< 180 min) so they cannot distort bedtime regularity
+        let validNights = nights
+            .filter { $0.wake.timeIntervalSince($0.onset) >= 180.0 * 60.0 }
+            .sorted { $0.date < $1.date }
+        guard validNights.count >= 2 else { return nil }
 
-        var onsetMins: [Double] = []
-        var wakeMins: [Double] = []
+        var onsetMinsRaw: [Double] = []
+        var wakeMinsRaw: [Double] = []
         var pts: [SleepSchedulePoint] = []
 
-        for n in sorted {
-            let oMin = minutesSince18(for: n.onset, calendar: calendar)
-            var wMin = minutesSince18(for: n.wake, calendar: calendar)
-            if wMin <= oMin { wMin += 1440.0 }
-            onsetMins.append(oMin)
-            wakeMins.append(wMin)
+        for n in validNights {
+            let oClock = clockMinutesOfDay(for: n.onset, calendar: calendar)
+            let wClock = clockMinutesOfDay(for: n.wake, calendar: calendar)
+            onsetMinsRaw.append(oClock)
+            wakeMinsRaw.append(wClock)
+
+            let o18 = minutesSince18(for: n.onset, calendar: calendar)
+            let durMin = min(960.0, max(1.0, n.wake.timeIntervalSince(n.onset) / 60.0))
             pts.append(SleepSchedulePoint(
                 id: n.id,
                 date: n.date,
-                onsetHoursFrom18: oMin / 60.0,
-                wakeHoursFrom18: wMin / 60.0
+                onsetHoursFrom18: o18 / 60.0,
+                wakeHoursFrom18: (o18 + durMin) / 60.0
             ))
         }
 
-        let meanO = onsetMins.reduce(0, +) / Double(onsetMins.count)
-        let meanW = wakeMins.reduce(0, +) / Double(wakeMins.count)
-        let stdO = stdDev(onsetMins, mean: meanO)
-        let stdW = stdDev(wakeMins, mean: meanW)
+        let (avgOnsetClock, stdO) = circularMeanAndSD(onsetMinsRaw)
+        let (avgWakeClock, stdW) = circularMeanAndSD(wakeMinsRaw)
         let combinedStd = 0.5 * (stdO + stdW)
 
         // Score 100 at <= 15 min SD, linearly down to 20 at 120 min SD
         let rawScore = 100.0 - max(0.0, (combinedStd - 15.0) / 105.0) * 80.0
         let score = min(100, max(10, Int(rawScore.rounded())))
-
-        let avgOnsetClock = (Int(meanO.rounded()) + 18 * 60) % 1440
-        let avgWakeClock = (Int(meanW.rounded()) + 18 * 60) % 1440
 
         return SleepRegularitySummary(
             regularityScore: score,
@@ -874,6 +879,33 @@ public enum SleepRegularityAnalyzer {
             avgWakeMinutesOfDay: avgWakeClock,
             points: pts
         )
+    }
+
+    private static func clockMinutesOfDay(for date: Date, calendar: Calendar) -> Double {
+        let c = calendar.dateComponents([.hour, .minute], from: date)
+        return Double((c.hour ?? 0) * 60 + (c.minute ?? 0))
+    }
+
+    private static func circularMeanAndSD(_ minutes: [Double]) -> (meanClockMin: Int, sdMin: Double) {
+        guard !minutes.isEmpty else { return (0, 0) }
+        var sumSin = 0.0
+        var sumCos = 0.0
+        for m in minutes {
+            let angle = (m / 1440.0) * 2.0 * .pi
+            sumSin += sin(angle)
+            sumCos += cos(angle)
+        }
+        var meanAngle = atan2(sumSin, sumCos)
+        if meanAngle < 0 { meanAngle += 2.0 * .pi }
+        let meanMin = (meanAngle / (2.0 * .pi)) * 1440.0
+        let unwrapped = minutes.map { m -> Double in
+            var d = m - meanMin
+            if d > 720.0 { d -= 1440.0 }
+            if d < -720.0 { d += 1440.0 }
+            return meanMin + d
+        }
+        let sd = stdDev(unwrapped, mean: meanMin)
+        return (Int(meanMin.rounded()) % 1440, sd)
     }
 
     private static func minutesSince18(for date: Date, calendar: Calendar) -> Double {

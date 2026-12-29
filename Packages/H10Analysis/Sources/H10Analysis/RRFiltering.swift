@@ -199,7 +199,7 @@ public enum RSARespirationEstimator {
             return Array(repeating: nil, count: epochs.count)
         }
 
-        let sorted = rawRR.sorted { $0.t < $1.t }
+        let sorted = rawRR.filter { $0.t.isFinite && $0.ms.isFinite }.sorted { $0.t < $1.t }
 
         // 1. Validate RR in ~60 s local blocks so slow HR drift across the night doesn't trip the 30% median gate
         var validPoints: [(t: Timestamp, ms: Double)] = []
@@ -304,7 +304,9 @@ public enum RSARespirationEstimator {
         var results: [Double?] = Array(repeating: nil, count: epochs.count)
         guard !filteredSegments.isEmpty else { return results }
 
-        let epochOrder = epochs.indices.sorted { epochs[$0].start < epochs[$1].start }
+        let epochOrder = epochs.indices
+            .filter { epochs[$0].start.isFinite && epochs[$0].duration.isFinite && epochs[$0].duration > 0 }
+            .sorted { epochs[$0].start < epochs[$1].start }
         var segIdx = 0
         for eIdx in epochOrder {
             let ep = epochs[eIdx]

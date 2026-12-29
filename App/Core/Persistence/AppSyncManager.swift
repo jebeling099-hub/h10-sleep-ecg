@@ -272,25 +272,38 @@ final class AppSyncManager {
             let ownFileName = "\(filePrefix)\(thisDeviceID).json"
             let prefix = filePrefix
 
-            // 1. Read peer device snapshots off the MainActor via NSFileCoordinator
+            // 1. Read peer device snapshots off the MainActor via NSFileCoordinator (including .icloud placeholders)
             let peerPayloads = try await Task.detached(priority: .utility) { () -> [Data] in
                 let fm = FileManager.default
                 let contents = try fm.contentsOfDirectory(
                     at: folderURL,
                     includingPropertiesForKeys: [.contentModificationDateKey],
-                    options: [.skipsHiddenFiles]
+                    options: []
                 )
                 var loaded: [Data] = []
-                for fileURL in contents {
-                    let name = fileURL.lastPathComponent
-                    guard name.hasPrefix(prefix),
-                          name.hasSuffix(".json"),
-                          name != ownFileName else { continue }
+                var seenURLs = Set<URL>()
+                for rawURL in contents {
+                    let rawName = rawURL.lastPathComponent
+                    let targetURL: URL
+                    let effectiveName: String
+                    if rawName.hasPrefix(".\(prefix)") && rawName.hasSuffix(".json.icloud") {
+                        let stripped = String(rawName.dropFirst(1).dropLast(".icloud".count))
+                        effectiveName = stripped
+                        targetURL = folderURL.appendingPathComponent(stripped)
+                        try? fm.startDownloadingUbiquitousItem(at: targetURL)
+                    } else {
+                        effectiveName = rawName
+                        targetURL = rawURL
+                    }
+                    guard effectiveName.hasPrefix(prefix),
+                          effectiveName.hasSuffix(".json"),
+                          effectiveName != ownFileName,
+                          seenURLs.insert(targetURL).inserted else { continue }
 
                     var readError: NSError?
                     var fileData: Data?
                     let coordinator = NSFileCoordinator()
-                    coordinator.coordinate(readingItemAt: fileURL, options: [], error: &readError) { coordURL in
+                    coordinator.coordinate(readingItemAt: targetURL, options: [], error: &readError) { coordURL in
                         fileData = try? Data(contentsOf: coordURL)
                     }
                     if let err = readError {

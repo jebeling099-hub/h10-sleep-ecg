@@ -112,13 +112,22 @@ final class SleepSessionRecord {
     }
 
     var result: SleepAnalysisResult? {
-        get { resultData.flatMap { try? jsonDecoder.decode(SleepAnalysisResult.self, from: $0) } }
-        set { resultData = newValue.flatMap { try? jsonEncoder.encode($0) } }
+        get { resultData.flatMap { try? JSONDecoder().decode(SleepAnalysisResult.self, from: $0) } }
+        set {
+            guard let newValue else { resultData = nil; return }
+            if let encoded = try? JSONEncoder().encode(newValue) {
+                resultData = encoded
+            }
+        }
     }
 
     var epochs: [EpochSummary] {
-        get { epochsData.flatMap { try? jsonDecoder.decode([EpochSummary].self, from: $0) } ?? [] }
-        set { epochsData = try? jsonEncoder.encode(newValue) }
+        get { epochsData.flatMap { try? JSONDecoder().decode([EpochSummary].self, from: $0) } ?? [] }
+        set {
+            if let encoded = try? JSONEncoder().encode(newValue) {
+                epochsData = encoded
+            }
+        }
     }
 
     var rawRR: [RawSleepRR] {
@@ -238,8 +247,12 @@ final class ActivitySessionRecord {
     }
 
     var hrSamples: [ActivityHRSample] {
-        get { hrSamplesData.flatMap { try? jsonDecoder.decode([ActivityHRSample].self, from: $0) } ?? [] }
-        set { hrSamplesData = try? jsonEncoder.encode(newValue) }
+        get { hrSamplesData.flatMap { try? JSONDecoder().decode([ActivityHRSample].self, from: $0) } ?? [] }
+        set {
+            if let encoded = try? JSONEncoder().encode(newValue) {
+                hrSamplesData = encoded
+            }
+        }
     }
 
     var routePoints: [RoutePoint] {
@@ -248,8 +261,12 @@ final class ActivitySessionRecord {
     }
 
     var laps: [ActivityLap] {
-        get { lapsData.flatMap { try? jsonDecoder.decode([ActivityLap].self, from: $0) } ?? [] }
-        set { lapsData = try? jsonEncoder.encode(newValue) }
+        get { lapsData.flatMap { try? JSONDecoder().decode([ActivityLap].self, from: $0) } ?? [] }
+        set {
+            if let encoded = try? JSONEncoder().encode(newValue) {
+                lapsData = encoded
+            }
+        }
     }
 
     var rawRR: [RawSleepRR] {

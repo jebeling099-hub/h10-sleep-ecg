@@ -122,12 +122,19 @@ struct SleepView: View {
     }
 
     private var personalCycleCard: some View {
-        let completed = sessions.filter { $0.endDate != nil && $0.result != nil }
-        let cycleInputs: [SleepDeepMetrics.NightCycleInput] = completed
-            .prefix(20)
+        let completed = sessions.filter { $0.endDate != nil && $0.resultData != nil }
+        let decodedPairs: [(record: SleepSessionRecord, result: SleepAnalysisResult)] = completed
+            .prefix(30)
             .compactMap { rec in
-                guard let stages = rec.result?.stages, !stages.isEmpty else { return nil }
-                let epochs = rec.epochs
+                guard let res = rec.result else { return nil }
+                return (rec, res)
+            }
+        let cycleInputs: [SleepDeepMetrics.NightCycleInput] = decodedPairs
+            .prefix(20)
+            .compactMap { pair in
+                let stages = pair.result.stages
+                guard !stages.isEmpty else { return nil }
+                let epochs = pair.record.epochs
                 let artifacts = (epochs.count == stages.count) ? epochs.map(\.artifactFraction) : nil
                 return SleepDeepMetrics.NightCycleInput(stages: stages, artifactFractions: artifacts, epochMinutes: 0.5)
             }
@@ -139,12 +146,19 @@ struct SleepView: View {
             bedtime: plannedBedtime
         )
 
-        // Determine planned wake time (next occurrence of Smart Alarm target time, or default 07:00)
+        // Determine planned wake time (respecting weekend schedule on Fri/Sat nights -> Sat/Sun mornings)
+        let wakeDateIsWeekend: Bool = {
+            let cal = Calendar.current
+            let tomorrow = cal.date(byAdding: .day, value: 1, to: plannedBedtime) ?? plannedBedtime.addingTimeInterval(86_400)
+            let targetDay = cal.component(.hour, from: plannedBedtime) >= 16 ? tomorrow : plannedBedtime
+            let weekday = cal.component(.weekday, from: targetDay)
+            return engine.smartAlarmConfig.weekendScheduleEnabled && (weekday == 1 || weekday == 7)
+        }()
         let wakeTime: Date = {
             let cal = Calendar.current
             var comps = cal.dateComponents([.year, .month, .day], from: plannedBedtime)
-            comps.hour = engine.smartAlarmConfig.targetHour
-            comps.minute = engine.smartAlarmConfig.targetMinute
+            comps.hour = wakeDateIsWeekend ? engine.smartAlarmConfig.weekendHour : engine.smartAlarmConfig.targetHour
+            comps.minute = wakeDateIsWeekend ? engine.smartAlarmConfig.weekendMinute : engine.smartAlarmConfig.targetMinute
             let candidate = cal.date(from: comps) ?? plannedBedtime.addingTimeInterval(8 * 3600)
             return candidate > plannedBedtime.addingTimeInterval(2 * 3600)
                 ? candidate
@@ -157,12 +171,12 @@ struct SleepView: View {
             .filter { $0.endDate != nil && $0.startDate >= todayStart }
             .reduce(0.0) { $0 + ($1.trimpScore ?? 0) }
 
-        let history: [SleepDeepMetrics.EveningHistoryNight] = completed.prefix(30).map { rec in
+        let history: [SleepDeepMetrics.EveningHistoryNight] = decodedPairs.map { pair in
             SleepDeepMetrics.EveningHistoryNight(
-                totalSleepMinutes: rec.totalSleepMinutes,
-                restingHR: rec.result?.restingHR,
-                rmssd: rec.result?.avgRMSSD,
-                sleepScore: rec.score
+                totalSleepMinutes: pair.record.totalSleepMinutes,
+                restingHR: pair.result.restingHR,
+                rmssd: pair.result.avgRMSSD,
+                sleepScore: pair.record.score
             )
         }
 
@@ -207,8 +221,13 @@ struct SleepView: View {
                     let cycles = idx + 4
                     Button {
                         let comps = Calendar.current.dateComponents([.hour, .minute], from: date)
-                        engine.smartAlarmConfig.targetHour = comps.hour ?? 7
-                        engine.smartAlarmConfig.targetMinute = comps.minute ?? 0
+                        if wakeDateIsWeekend {
+                            engine.smartAlarmConfig.weekendHour = comps.hour ?? 8
+                            engine.smartAlarmConfig.weekendMinute = comps.minute ?? 0
+                        } else {
+                            engine.smartAlarmConfig.targetHour = comps.hour ?? 7
+                            engine.smartAlarmConfig.targetMinute = comps.minute ?? 0
+                        }
                         sleepToggleHapticTrigger += 1
                     } label: {
                         VStack(spacing: 2) {

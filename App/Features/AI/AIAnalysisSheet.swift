@@ -399,12 +399,15 @@ struct AIAnalysisSheet: View {
     }
 
     private func restartAnalysis() {
+        guard !isLoading else { return }
+        isLoading = true
         activeTask?.cancel()
         activeTask = Task { await runInitialAnalysis() }
     }
 
     private func sendFollowUp(_ text: String) {
         guard !isLoading else { return }
+        isLoading = true
         loadedFromSaved = false
         // Replace trailing unanswered user turn after an error so we never send [user, user]
         if errorMessage != nil, messages.last?.role == .user {
@@ -417,6 +420,7 @@ struct AIAnalysisSheet: View {
 
     private func retryLastTurn() {
         guard !isLoading else { return }
+        isLoading = true
         activeTask?.cancel()
         if messages.isEmpty {
             activeTask = Task { await runInitialAnalysis() }

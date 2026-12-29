@@ -24,7 +24,9 @@ struct ArtifactDetector {
 
     // Motion from accelerometer (milli-g)
     private var currentMovementMG: Double = 0
+    private var lastMovementUpdateTime: Timestamp?
     private var lastStrongMovementTime: Timestamp?
+    var isActivityActive: Bool = false
 
     // Recent beat quality tracking (last 10 s)
     private var recentBeatFlags = Deque<(t: Timestamp, isArtifact: Bool)>()
@@ -51,7 +53,9 @@ struct ArtifactDetector {
 
     mutating func updateMovement(mg: Double, at t: Timestamp) {
         currentMovementMG = mg
-        if mg > 250.0 {
+        lastMovementUpdateTime = t
+        let moveThreshold = isActivityActive ? 1500.0 : 250.0
+        if mg > moveThreshold {
             lastStrongMovementTime = t
         }
     }
@@ -96,10 +100,14 @@ struct ArtifactDetector {
         let severeHFNoise = currentHfRMS > 300.0 || (currentHfRMS > 150.0 && currentSignalRMS > 1.0 && (currentHfRMS / currentSignalRMS) > 0.65)
         let moderateHFNoise = currentHfRMS > 120.0 && currentSignalRMS > 1.0 && (currentHfRMS / currentSignalRMS) > 0.40
 
-        // 4. Recent saturation or strong ACC movement (bounded abs delta so backward clock sync cannot stick)
+        // 4. Recent saturation or strong ACC movement (bounded abs delta so backward clock sync cannot stick;
+        //    stale ACC values > 1.5 s expire automatically so a paused ACC stream cannot deadlock ECG).
+        let effectiveMoveMG = lastMovementUpdateTime.map { abs(t - $0) <= 1.5 ? currentMovementMG : 0.0 } ?? 0.0
+        let strongMoveThreshold = isActivityActive ? 1500.0 : 250.0
+        let moderateMoveThreshold = isActivityActive ? 1000.0 : 100.0
         let recentSat = lastSaturationTime.map { abs(t - $0) <= 0.25 } ?? false
-        let recentStrongMove = (currentMovementMG > 250.0) || (lastStrongMovementTime.map { abs(t - $0) <= 0.5 } ?? false)
-        let moderateMove = currentMovementMG > 100.0
+        let recentStrongMove = (effectiveMoveMG > strongMoveThreshold) || (!isActivityActive && (lastStrongMovementTime.map { abs(t - $0) <= 0.5 } ?? false))
+        let moderateMove = effectiveMoveMG > moderateMoveThreshold
 
         isCurrentlyArtifact = isNoContact || saturated || recentSat || severeHFNoise || recentStrongMove
 
@@ -136,7 +144,12 @@ struct ArtifactDetector {
         let implausibleAmp = absAmp >= saturationThresholdUV || absAmp < 40
         let implausibleShortRR = rrMs.map { $0 < 200.0 } ?? false
         let recentSat = lastSaturationTime.map { abs(t - $0) <= 0.30 } ?? false
-        let recentStrongMove = (currentMovementMG > 250.0) || (lastStrongMovementTime.map { abs(t - $0) <= 0.60 } ?? false)
+        let effectiveMoveMG = lastMovementUpdateTime.map { abs(t - $0) <= 1.5 ? currentMovementMG : 0.0 } ?? 0.0
+        // During exercise, chest-strap ACC naturally exceeds 400–1000+ mg every stride.
+        // Never discard clean ECG beats solely because of running motion; rely on ECG quality checks instead.
+        let recentStrongMove: Bool = isActivityActive
+            ? false
+            : ((effectiveMoveMG > 250.0) || (lastStrongMovementTime.map { abs(t - $0) <= 0.60 } ?? false))
         let flatlineSeconds = Double(flatlineSamples) / sampleRate
         let isNoContact = flatlineSeconds >= flatlineThresholdSeconds
         let severeHF = currentHfRMS > 300.0 || (currentHfRMS > 150.0 && currentSignalRMS > 1.0 && (currentHfRMS / currentSignalRMS) > 0.65)
@@ -161,6 +174,7 @@ struct ArtifactDetector {
         currentHfRMS = 0
         currentSignalRMS = 0
         currentMovementMG = 0
+        lastMovementUpdateTime = nil
         lastStrongMovementTime = nil
         recentBeatFlags.removeAll()
         signalQuality = .noContact

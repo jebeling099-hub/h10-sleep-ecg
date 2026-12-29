@@ -312,9 +312,9 @@ private final class TabPagerViewController: UIViewController, UIScrollViewDelega
         var previousLeading = contentView.leadingAnchor
         for rootView in tabViews {
             let host = UIHostingController(rootView: rootView)
-            // Reserve space at the bottom of each inner ScrollView so the last card stops cleanly above
-            // the lowered floating glass-pill tab bar while content still glides visibly behind it during scroll.
-            host.additionalSafeAreaInsets.bottom = 64
+            // Reserve full space for the floating glass-pill tab bar (including 0-pt safe-area devices
+            // such as iPhone SE) so bottom content stops cleanly above it while scrolling behind it.
+            host.additionalSafeAreaInsets.bottom = 84
             host.view.translatesAutoresizingMaskIntoConstraints = false
             host.view.backgroundColor = .clear
             addChild(host)

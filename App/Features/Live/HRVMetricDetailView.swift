@@ -177,7 +177,7 @@ struct HRVMetricDetailView: View {
                     let band = activeBand(for: val)
                     Text(metric == .meanHR ? band.label : "\(band.label) (Alter \(userAge))")
                         .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(band.color == .yellow ? Color.black : Color.white)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(band.color, in: Capsule())

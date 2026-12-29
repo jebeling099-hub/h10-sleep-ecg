@@ -24,6 +24,16 @@ struct AppBackupPayload: Codable {
     let deletedActivityIDs: [UUID]?
     let deletedEventIDs: [UUID]?
     let deletedShoeIDs: [UUID]?
+    /// Optional physiological zone & threshold settings (v2+, fully backwards-compatible).
+    let hrZoneModelModeRaw: String?
+    let manualLT1BPM: Int?
+    let manualLT2BPM: Int?
+    let activeThresholdAnchors: ThresholdAnchors?
+    let thresholdHistory: [ThresholdAnchors]?
+    let smartAlarmConfigData: Data?
+    let voiceCoachConfigData: Data?
+    let weeklyGoalConfigData: Data?
+    let settingsModifiedAt: Date?
 
     struct ShoeDTO: Codable {
         let id: UUID
@@ -93,6 +103,7 @@ struct AppBackupPayload: Codable {
         let hrSamplesData: Data?
         let routeData: Data?
         let lapsData: Data?
+        let rawRRData: Data?
         let savedAIAnalysis: String?
         let savedAIAnalysisDate: Date?
     }
@@ -200,6 +211,7 @@ enum AppBackupManager {
                     trimpScore: $0.trimpScore, rpeRating: $0.rpeRating, shoeName: $0.shoeName,
                     notes: $0.notes, stravaUploadID: $0.stravaUploadID,
                     hrSamplesData: $0.hrSamplesData, routeData: $0.routeData, lapsData: $0.lapsData,
+                    rawRRData: $0.rawRRData,
                     savedAIAnalysis: $0.savedAIAnalysis, savedAIAnalysisDate: $0.savedAIAnalysisDate
                 )
             },
@@ -217,7 +229,18 @@ enum AppBackupManager {
             deletedSleepIDs: Array(sync.deletedSleepIDs),
             deletedActivityIDs: Array(sync.deletedActivityIDs),
             deletedEventIDs: Array(sync.deletedEventIDs),
-            deletedShoeIDs: Array(sync.deletedShoeIDs)
+            deletedShoeIDs: Array(sync.deletedShoeIDs),
+            hrZoneModelModeRaw: engine.hrZoneModelMode.rawValue,
+            manualLT1BPM: engine.manualLT1BPM,
+            manualLT2BPM: engine.manualLT2BPM,
+            activeThresholdAnchors: engine.activeThresholdAnchors,
+            thresholdHistory: engine.thresholdHistory,
+            smartAlarmConfigData: try? JSONEncoder().encode(engine.smartAlarmConfig),
+            voiceCoachConfigData: try? JSONEncoder().encode(engine.voiceCoachConfig),
+            weeklyGoalConfigData: UserDefaults.standard.data(forKey: "h10.weeklyGoalConfig"),
+            settingsModifiedAt: (UserDefaults.standard.double(forKey: lastSettingsImportDateKey) > 0)
+                ? Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: lastSettingsImportDateKey))
+                : Date()
         )
 
         let encoder = JSONEncoder()
@@ -336,6 +359,18 @@ enum AppBackupManager {
         var impSleeps = 0
         for s in payload.sleepSessions where !tombSleeps.contains(s.id) {
             if let existing = existingSleepMap[s.id] {
+                if existing.endDate == nil, let incomingEnd = s.endDate {
+                    existing.endDate = incomingEnd
+                    existing.score = s.score ?? existing.score
+                    existing.totalSleepMinutes = s.totalSleepMinutes > 0 ? s.totalSleepMinutes : existing.totalSleepMinutes
+                    existing.vesCount = max(existing.vesCount, s.vesCount)
+                    existing.svesCount = max(existing.svesCount, s.svesCount)
+                    existing.afibSuspectedMinutes = max(existing.afibSuspectedMinutes, s.afibSuspectedMinutes)
+                    existing.usedBackupRR = existing.usedBackupRR || s.usedBackupRR
+                    if existing.resultData == nil { existing.resultData = s.resultData }
+                    if existing.epochsData == nil { existing.epochsData = s.epochsData }
+                    if existing.rawRRData == nil { existing.rawRRData = s.rawRRData }
+                }
                 if (existing.contextTagsRaw?.isEmpty ?? true), let incomingTags = s.contextTagsRaw, !incomingTags.isEmpty {
                     existing.contextTagsRaw = incomingTags
                 }
@@ -375,6 +410,9 @@ enum AppBackupManager {
         var impActs = 0
         for a in payload.activities where !tombActs.contains(a.id) {
             if let existing = existingActMap[a.id] {
+                if existing.rawRRData == nil, let v = a.rawRRData {
+                    existing.rawRRData = v
+                }
                 if existing.hrr1MinDrop == nil, let v = a.hrr1MinDrop {
                     existing.hrr1MinDrop = v
                 }
@@ -426,6 +464,7 @@ enum AppBackupManager {
             rec.hrSamplesData = a.hrSamplesData
             rec.routeData = a.routeData
             rec.lapsData = a.lapsData
+            rec.rawRRData = a.rawRRData
             rec.savedAIAnalysis = a.savedAIAnalysis
             rec.savedAIAnalysisDate = a.savedAIAnalysisDate
             existingActMap[a.id] = rec
@@ -487,18 +526,39 @@ enum AppBackupManager {
         }
 
         // Apply profile & zone preferences only AFTER SwiftData commit succeeds,
-        // and only when explicitly overwriting or when the payload is newer than the last settings import.
+        // and only when explicitly overwriting or when the incoming settings timestamp is strictly newer
+        // than the local timestamp (prevents stale peers from overwriting a newer customMaxHR = 223).
         let engine = AppEngine.shared
         let defaults = UserDefaults.standard
         let lastImportTs = defaults.double(forKey: lastSettingsImportDateKey)
         let lastImportDate = lastImportTs > 0 ? Date(timeIntervalSince1970: lastImportTs) : .distantPast
-        if overwriteSettings || payload.exportedAt > lastImportDate {
+        let incomingSettingsDate = payload.settingsModifiedAt ?? payload.exportedAt
+        if overwriteSettings || incomingSettingsDate > lastImportDate {
             engine.userAge = payload.userAge
             engine.useCustomMaxHR = payload.useCustomMaxHR
             engine.customMaxHR = payload.customMaxHR
             engine.useKarvonenZones = payload.useKarvonenZones
             engine.manualRestingHR = payload.manualRestingHR
-            defaults.set(payload.exportedAt.timeIntervalSince1970, forKey: lastSettingsImportDateKey)
+            if let modeRaw = payload.hrZoneModelModeRaw, let mode = HRZoneModelMode(rawValue: modeRaw) {
+                engine.hrZoneModelMode = mode
+            }
+            if let lt1 = payload.manualLT1BPM { engine.manualLT1BPM = lt1 }
+            if let lt2 = payload.manualLT2BPM { engine.manualLT2BPM = lt2 }
+            engine.restoreThresholdState(anchors: payload.activeThresholdAnchors, history: payload.thresholdHistory)
+            if overwriteSettings {
+                if let alarmData = payload.smartAlarmConfigData,
+                   let alarm = try? JSONDecoder().decode(SmartAlarmConfig.self, from: alarmData) {
+                    engine.smartAlarmConfig = alarm
+                }
+                if let voiceData = payload.voiceCoachConfigData,
+                   let voice = try? JSONDecoder().decode(VoiceCoachConfig.self, from: voiceData) {
+                    engine.voiceCoachConfig = voice
+                }
+                if let goalData = payload.weeklyGoalConfigData {
+                    defaults.set(goalData, forKey: "h10.weeklyGoalConfig")
+                }
+            }
+            defaults.set(incomingSettingsDate.timeIntervalSince1970, forKey: lastSettingsImportDateKey)
         }
         engine.refreshAfterBackupRestore()
 

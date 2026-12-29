@@ -921,7 +921,9 @@ struct ActivityView: View {
                     Text(AppFormatters.timer(seconds: secs))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .frame(width: 46, alignment: .trailing)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(minWidth: 58, alignment: .trailing)
                 }
             }
         }

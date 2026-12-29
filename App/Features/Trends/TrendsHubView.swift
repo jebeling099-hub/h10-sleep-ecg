@@ -41,15 +41,15 @@ struct TrendsHubView: View {
     @State private var cachedActivitySummaries: [ActivitySummaryAnalyzer.WorkoutSummaryInput] = []
 
     private var analyticsCacheKey: String {
-        let sleepPart = "\(sleepSessions.count)-\(sleepSessions.first?.id.uuidString ?? "none")-\(sleepSessions.first?.score ?? -1)"
-        let activityPart = "\(activities.count)-\(activities.first?.id.uuidString ?? "none")-\(activities.first?.endDate?.timeIntervalSince1970 ?? 0)"
+        let sleepPart = "\(sleepSessions.count)-\(sleepSessions.first?.id.uuidString ?? "none")-\(sleepSessions.first?.endDate?.timeIntervalSince1970 ?? 0)-\(sleepSessions.first?.score ?? -1)"
+        let activityPart = "\(activities.count)-\(activities.first?.id.uuidString ?? "none")-\(activities.first?.endDate?.timeIntervalSince1970 ?? 0)-\(Int((activities.first?.distanceMeters ?? 0).rounded()))-\(Int((activities.first?.trimpScore ?? 0).rounded()))"
         let zoneCfg = engine.activeZoneConfiguration
-        let lt2Part = "\(zoneCfg.mode.rawValue)-\(zoneCfg.validatedActiveAnchors?.lt2 ?? 0)-\(zoneCfg.useKarvonenInPercentageMode)"
-        return "\(sleepPart)|\(activityPart)|\(engine.userAge)|\(Int(engine.estimatedMaxHR.rounded()))|\(Int(engine.effectiveRestingHR.rounded()))|\(lt2Part)"
+        let ltPart = "\(zoneCfg.mode.rawValue)-\(zoneCfg.validatedActiveAnchors?.lt1 ?? 0)-\(zoneCfg.validatedActiveAnchors?.lt2 ?? 0)-\(zoneCfg.useKarvonenInPercentageMode)"
+        return "\(sleepPart)|\(activityPart)|\(engine.userAge)|\(Int(engine.estimatedMaxHR.rounded()))|\(Int(engine.effectiveRestingHR.rounded()))|\(ltPart)"
     }
 
     private var completedSleeps: [SleepSessionRecord] {
-        sleepSessions.filter { $0.endDate != nil && $0.result != nil }
+        sleepSessions.filter { $0.endDate != nil && $0.resultData != nil }
     }
 
     private var completedActivities: [ActivitySessionRecord] {
@@ -120,19 +120,21 @@ struct TrendsHubView: View {
                 }
 
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 12)], spacing: 12) {
+                    let activeAnchors = engine.activeZoneConfiguration.validatedActiveAnchors
                     AppMetricTile(
                         title: "Fitnessscore (CTL)",
                         value: "\(Int(fitnessSummary.currentFitness.rounded()))",
                         icon: "bolt.heart.fill",
                         color: .blue,
-                        subtitle: "\(fitnessSummary.status.displayName) · \(fitDelta)"
+                        subtitle: "hrTSS · \(fitnessSummary.status.displayName) · \(fitDelta)"
                     )
                     AppMetricTile(
                         title: "Aerobe Schwelle (LT1)",
-                        value: thresholdVO2.lt1HeartRateBPM.map { "\($0) bpm" } ?? "–",
+                        value: (activeAnchors?.lt1 ?? thresholdVO2.lt1HeartRateBPM).map { "\($0) bpm" } ?? "–",
                         icon: "gauge.with.dots.needle.33percent",
                         color: .green,
-                        subtitle: thresholdVO2.lt1SampleCount > 0 ? "aus \(thresholdVO2.lt1ActivityCount) Einheiten" : "DFA-α1 ≈ 0,75"
+                        subtitle: activeAnchors.map { "Aus Zonen-Profil (LT2 \($0.lt2) bpm)" }
+                            ?? (thresholdVO2.lt1SampleCount > 0 ? "aus \(thresholdVO2.lt1ActivityCount) Einheiten" : "DFA-α1 ≈ 0,75")
                     )
                     AppMetricTile(
                         title: "VO2max (Trend)",
@@ -308,7 +310,7 @@ struct TrendsHubView: View {
                     subtitle: hasRecovery ? String(format: "klassisch %.0f", load.currentATL) : nil
                 )
                 AppMetricTile(
-                    title: "Chronisch (42 T)",
+                    title: "Chronisch (42 T · TRIMP)",
                     value: String(format: "%.0f", load.currentCTL),
                     icon: "chart.line.uptrend.xyaxis",
                     color: .teal

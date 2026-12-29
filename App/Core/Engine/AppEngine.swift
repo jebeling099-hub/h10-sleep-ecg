@@ -114,7 +114,7 @@ final class AppEngine {
             persistSmartAlarmConfig(smartAlarmConfig)
             if activeSession != nil {
                 if smartAlarmConfig.isEnabled {
-                    if !isSmartAlarmRinging {
+                    if !isSmartAlarmRinging && !isSmartAlarmSnoozing {
                         armSmartAlarm(from: Date())
                     }
                 } else {
@@ -511,6 +511,7 @@ final class AppEngine {
     @ObservationIgnored private var lastPowerPersistDate: Date = .distantPast
     @ObservationIgnored private var lastBatteryRefreshDate: Date = .distantPast
     @ObservationIgnored private var backgroundObserver: NSObjectProtocol?
+    @ObservationIgnored private var h10BackupStartTask: Task<Void, Never>?
     @ObservationIgnored private let cr2025NominalCapacityMAh: Double = 165.0
 
     // MARK: - Init
@@ -666,6 +667,15 @@ final class AppEngine {
         syncSleepACCStreaming()
         bleManager.reportInitialBluetoothState()
 
+        alarmAudio.onAudioFailure = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.isSmartAlarmRinging else { return }
+                self.alarmScheduler.scheduleBackupAlarms(for: Date().addingTimeInterval(30.0))
+                if let reason = self.smartAlarmTriggerReason {
+                    self.alarmScheduler.fireImmediateWakeNotification(reason: reason)
+                }
+            }
+        }
         if autoConnectOnLaunch || activeSession != nil,
            let remembered = deviceId, !remembered.isEmpty {
             bleManager.connect(rememberedDeviceId: remembered)
@@ -711,6 +721,9 @@ final class AppEngine {
 
     func startNight() {
         guard activeSession == nil, activeActivity == nil, !isFinishingSession else { return }
+        if isSmartAlarmDemoActive {
+            stopSmartAlarmDemo()
+        }
         closeActiveLiveSession()
 
         let now = Date()
@@ -744,9 +757,20 @@ final class AppEngine {
         }
 
         if h10OfflineBackupEnabled {
-            Task { [weak self] in
+            h10BackupStartTask?.cancel()
+            let taskExerciseId = exerciseId
+            h10BackupStartTask = Task { [weak self] in
                 guard let self = self else { return }
-                let started = await self.bleManager.startH10RRRecording(exerciseId: exerciseId)
+                let started = await self.bleManager.startH10RRRecording(exerciseId: taskExerciseId)
+                // Guard against fast startNight -> stopNight races so no orphaned H10 recording remains active.
+                guard !Task.isCancelled,
+                      self.activeSession != nil,
+                      self.activeExerciseId == taskExerciseId else {
+                    if started {
+                        await self.bleManager.stopAndDiscardH10RRRecording(expectedExerciseId: taskExerciseId)
+                    }
+                    return
+                }
                 self.isOfflineBackupActive = started
                 self.recomputePowerMetrics()
             }
@@ -761,6 +785,8 @@ final class AppEngine {
         isFinishingSession = true
         defer { isFinishingSession = false }
 
+        h10BackupStartTask?.cancel()
+        h10BackupStartTask = nil
         disarmSmartAlarm()
 
         let sessionID = session.id
@@ -847,7 +873,12 @@ final class AppEngine {
         session.afibSuspectedMinutes = afibMinutes
         session.usedBackupRR = usedBackup
 
-        try? modelContainer.mainContext.save()
+        do {
+            try modelContainer.mainContext.save()
+        } catch {
+            storageErrorMessage = "Schlafsession konnte nicht gespeichert werden: \(error.localizedDescription)"
+            return nil
+        }
         refreshMeasuredRestingHR()
 
         activeSession = nil
@@ -926,7 +957,12 @@ final class AppEngine {
         session.vesCount = analyzed.1.vesCount
         session.svesCount = analyzed.1.svesCount
         session.afibSuspectedMinutes = computeAFibMinutes(forSessionID: sessionID)
-        try? modelContainer.mainContext.save()
+        do {
+            try modelContainer.mainContext.save()
+        } catch {
+            storageErrorMessage = "Schlafsession konnte nicht gespeichert werden: \(error.localizedDescription)"
+            return nil
+        }
         refreshMeasuredRestingHR()
         AppSyncManager.shared.syncIfConfigured(context: modelContainer.mainContext, silent: true)
     }
@@ -1149,6 +1185,7 @@ final class AppEngine {
         alarmScheduler.cancelBackupAlarms()
         isSmartAlarmArmed = false
         isSmartAlarmRinging = false
+        isSmartAlarmDemoActive = false
         smartAlarmSoundActive = false
         isSmartAlarmSnoozing = false
         smartAlarmSnoozeUntil = nil
@@ -1248,21 +1285,25 @@ final class AppEngine {
 
     private func triggerSmartAlarm(reason: SmartAlarmTriggerReason) {
         let now = Date()
+        let wasSnoozeRelapse = isSmartAlarmSnoozing
+        let existingFade = smartAlarmFadeProgress
+        let lightDuration = Double(max(1, smartAlarmConfig.lightRampMinutes) * 60)
         isSmartAlarmRinging = true
         smartAlarmSoundActive = false
         isSmartAlarmSnoozing = false
         smartAlarmSnoozeUntil = nil
         alarmSnoozeStartedAt = nil
-        alarmRingStartedAt = now
+        // Backdate alarmRingStartedAt by any pre-sunrise progress already reached so lamp/screen never drop from 35% -> 2%
+        alarmRingStartedAt = now.addingTimeInterval(-existingFade * lightDuration)
         smartAlarmTriggerReason = reason
-        smartAlarmFadeProgress = max(smartAlarmFadeProgress, 0.02)
+        smartAlarmFadeProgress = max(existingFade, 0.02)
         if smartAlarmConfig.sunriseEnabled {
             SmartLightController.shared.applySunriseProgress(smartAlarmFadeProgress, force: true)
         }
 
         userDefaults.removeObject(forKey: DefaultsKey.smartAlarmSnoozeUntilTimestamp)
 
-        let soundThreshold = smartAlarmConfig.sunriseEnabled
+        let soundThreshold = (smartAlarmConfig.sunriseEnabled && !wasSnoozeRelapse)
             ? min(1.0, max(0.0, Double(smartAlarmConfig.soundDelayPercent) / 100.0))
             : 0.0
         if smartAlarmFadeProgress >= soundThreshold {
@@ -1612,7 +1653,12 @@ final class AppEngine {
             }
         }
 
-        try? modelContainer.mainContext.save()
+        do {
+            try modelContainer.mainContext.save()
+        } catch {
+            storageErrorMessage = "Aktivität konnte nicht gespeichert werden: \(error.localizedDescription)"
+            return nil
+        }
 
         let finishedID = activity.id
         let latestFreshSampleHR: Int? = activityHRSamples.last.flatMap { sample in
@@ -2688,6 +2734,29 @@ final class AppEngine {
             activity.durationSeconds = activeActivityDuration
             activity.movingSeconds = activeActivityMovingSeconds
             activity.distanceMeters = activeActivityDistanceMeters
+            activity.elevationGainMeters = activeActivityElevationGain
+            activity.elevationLossMeters = activeActivityElevationLoss
+            activity.avgHR = activeActivityAvgHR
+            activity.maxHR = activeActivityMaxHR
+            activity.minHR = activeActivityMinHR
+            activity.avgRMSSD = activityRMSSDCount > 0 ? (activityRMSSDSum / Double(activityRMSSDCount)) : nil
+            activity.vesCount = activeActivityVESCount
+            activity.svesCount = activeActivitySVESCount
+            activity.zone1Seconds = activeActivityZoneSeconds[.zone1, default: 0]
+            activity.zone2Seconds = activeActivityZoneSeconds[.zone2, default: 0]
+            activity.zone3Seconds = activeActivityZoneSeconds[.zone3, default: 0]
+            activity.zone4Seconds = activeActivityZoneSeconds[.zone4, default: 0]
+            activity.zone5Seconds = activeActivityZoneSeconds[.zone5, default: 0]
+            activity.avgDFAAlpha1 = activityDFACount > 0 ? (activityDFASum / Double(activityDFACount)) : nil
+            activity.avgCadenceSPM = activityCadenceCount > 0 ? (activityCadenceSum / Double(activityCadenceCount)) : nil
+            activity.avgVerticalOscillationCm = activityBounceCount > 0 ? (activityBounceSum / Double(activityBounceCount)) : nil
+            activity.trimpScore = WorkoutAnalytics.computeEdwardsTRIMP(
+                zone1Sec: activity.zone1Seconds,
+                zone2Sec: activity.zone2Seconds,
+                zone3Sec: activity.zone3Seconds,
+                zone4Sec: activity.zone4Seconds,
+                zone5Sec: activity.zone5Seconds
+            )
             activity.hrSamples = activityHRSamples
             if !activityRawRR.isEmpty {
                 activity.rawRR = activityRawRR
@@ -2698,7 +2767,17 @@ final class AppEngine {
             didMutate = true
         }
         if didMutate {
-            try? modelContainer.mainContext.save()
+            let bgTask = UIApplication.shared.beginBackgroundTask(withName: "h10.flushSessionState")
+            defer {
+                if bgTask != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTask)
+                }
+            }
+            do {
+                try modelContainer.mainContext.save()
+            } catch {
+                storageErrorMessage = "Hintergrund-Zwischenspeicherung fehlgeschlagen: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -2951,6 +3030,27 @@ final class AppEngine {
         loadTodayCounts()
     }
 
+    func restoreThresholdState(anchors: ThresholdAnchors?, history: [ThresholdAnchors]?) {
+        if let anchors {
+            activeThresholdAnchors = anchors
+            if let data = try? JSONEncoder().encode(anchors) {
+                userDefaults.set(data, forKey: DefaultsKey.activeThresholdAnchors)
+            }
+        }
+        if let history, !history.isEmpty {
+            var merged = thresholdHistory
+            let existingDates = Set(merged.map { $0.measuredAt })
+            for item in history where !existingDates.contains(item.measuredAt) {
+                merged.append(item)
+            }
+            merged.sort { $0.measuredAt > $1.measuredAt }
+            thresholdHistory = merged
+            if let data = try? JSONEncoder().encode(merged) {
+                userDefaults.set(data, forKey: DefaultsKey.thresholdHistory)
+            }
+        }
+    }
+
     private func closeStaleUnfinishedActivities() {
         let descriptor = FetchDescriptor<ActivitySessionRecord>(
             predicate: #Predicate { $0.endDate == nil },
@@ -2971,6 +3071,23 @@ final class AppEngine {
                 continue
             }
             record.endDate = record.startDate.addingTimeInterval(max(record.durationSeconds, 1))
+            let validHRs = record.hrSamples.map(\.hr).filter { $0 > 30 && $0 <= 255 }
+            if !validHRs.isEmpty {
+                if record.avgHR == nil {
+                    record.avgHR = Double(validHRs.reduce(0, +)) / Double(validHRs.count)
+                }
+                if record.maxHR == nil {
+                    record.maxHR = validHRs.max()
+                }
+                if record.minHR == nil {
+                    record.minHR = validHRs.min()
+                }
+            }
+            if record.cardiacDriftPercent == nil && record.hrSamples.count >= 10 {
+                let hrSeries = record.hrSamples.map { (t: $0.t, hr: Double($0.hr)) }
+                let spdSeries = record.routePoints.map { (t: $0.t, speed: $0.speed) }
+                record.cardiacDriftPercent = WorkoutAnalytics.computeCardiacDrift(hrSamples: hrSeries, speedSamples: spdSeries)
+            }
             if record.trimpScore == nil {
                 let zTotal = record.zone1Seconds + record.zone2Seconds + record.zone3Seconds + record.zone4Seconds + record.zone5Seconds
                 if zTotal > 0 {

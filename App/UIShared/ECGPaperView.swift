@@ -367,6 +367,7 @@ struct ZoomableECGSnippetView: View {
 
     @State private var zoomScale: CGFloat = 1.0
     @GestureState private var gestureMagnification: CGFloat = 1.0
+    private let tiles: [StripTile]
 
     init(
         samples: [ECGSample],
@@ -388,6 +389,7 @@ struct ZoomableECGSnippetView: View {
         self.pointsPerMM = pointsPerMM
         self.showPausedBadge = showPausedBadge
         self.initialScrollToEnd = initialScrollToEnd
+        self.tiles = Self.buildTiles(samples: samples, beats: beats, startTime: startTime, durationSeconds: durationSeconds)
     }
 
     init(
@@ -447,9 +449,9 @@ struct ZoomableECGSnippetView: View {
         return startIdx < lo ? Array(items[startIdx..<lo]) : []
     }
 
-    /// Split long strips into 5-second tiles so individual SwiftUI `Canvas` Metal textures
-    /// stay well under iOS's 16,384 px hardware limit even at 3.0× zoom on @3x displays.
-    private var tiles: [StripTile] {
+    /// Split long strips into 5-second tiles once at initialization so pinch-to-zoom at 60–120 Hz
+    /// never re-sorts beats or re-allocates tile slices.
+    private static func buildTiles(samples: [ECGSample], beats: [Beat], startTime: Timestamp, durationSeconds: Double) -> [StripTile] {
         let totalDur = max(1.0, durationSeconds)
         let tileDur = 5.0
         let tileCount = max(1, Int(ceil(totalDur / tileDur)))

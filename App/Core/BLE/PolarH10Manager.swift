@@ -919,6 +919,7 @@ final class PolarH10Manager: NSObject {
                 if let deviceId = self.getCurrentDeviceId() {
                     try? self.api.disconnectFromDevice(deviceId)
                 }
+                self.setFlags(wantsConnection: false, userInitiatedDisconnect: false)
                 self.setPendingInitialConnect(false)
                 self.callbacks.onECGStatus("Verbindungs-Zeitüberschreitung (20 s) – bitte erneut versuchen.")
                 self.callbacks.onConnectionStateChange(.idle)
@@ -1174,6 +1175,8 @@ extension PolarH10Manager: PolarBleApiObserver {
         setScanTask(nil)
         setConnectWatchdogTask(nil)
         setPendingInitialConnect(false)
+        setFlags(wantsConnection: true, userInitiatedDisconnect: false)
+        api.automaticReconnection = getAutoReconnectAllowed()
         setCurrentDevice(id: identifier.deviceId, name: identifier.name)
         setConnected(true)
         resetClockOffsets()
@@ -1229,7 +1232,10 @@ extension PolarH10Manager: PolarBleApiPowerStateObserver {
                 callbacks.onConnectionStateChange(shouldReconnect() ? .reconnecting : .connecting)
                 do {
                     try api.connectToDevice(deviceId)
-                    startConnectWatchdog(timeoutSeconds: 20.0)
+                    // Never arm the 20 s abort watchdog during an active night/workout reconnect session
+                    if !shouldReconnect() {
+                        startConnectWatchdog(timeoutSeconds: 20.0)
+                    }
                 } catch {
                     startScanningForH10()
                 }

@@ -472,7 +472,7 @@ public enum HeartRateZone: Int, Sendable, Codable, CaseIterable, Identifiable {
         guard lt1 >= 60, lt2 > lt1, (lt2 - lt1) >= 10 else { return false }
         guard Double(lt2) < maxHR else { return false }
         if let rhr = restingHR, rhr.isFinite, rhr >= 25.0 {
-            guard Double(lt1) > rhr else { return false }
+            guard Int(rhr.rounded()) + 2 <= lt1 else { return false }
         }
         return true
     }
@@ -493,12 +493,12 @@ public enum HeartRateZone: Int, Sendable, Codable, CaseIterable, Identifiable {
             return nil
         }
         let maxInt = max(lt2 + 1, Int(maxHR.rounded()))
-        let z1Floor = max(30, Int((restingHR ?? 35.0).rounded()))
+        let z1Floor = min(lt1 - 2, max(30, Int((restingHR ?? 35.0).rounded())))
 
         // 88% of LT1 is the lower bound of Zone 2; Zone 1 ends strictly 1 bpm below it.
         let rawZ2Low = Int((0.88 * Double(lt1)).rounded())
         let z2Low = min(lt1 - 1, max(z1Floor + 1, rawZ2Low))
-        let z1High = max(z1Floor, z2Low - 1)
+        let z1High = min(lt1 - 1, max(z1Floor, z2Low - 1))
 
         // Zone 3 ends at LT1 + 0.60 * (LT2 - LT1), leaving at least 1 bpm for Zone 4 up to LT2.
         let rawZ3High = Int((Double(lt1) + 0.60 * Double(lt2 - lt1)).rounded())
@@ -833,7 +833,7 @@ public enum SleepRRCodec {
 
         guard raw.count >= headerSize,
               Array(raw.prefix(4)) == magic,
-              raw[4] == version else {
+              raw.dropFirst(4).first == version else {
             return []
         }
 

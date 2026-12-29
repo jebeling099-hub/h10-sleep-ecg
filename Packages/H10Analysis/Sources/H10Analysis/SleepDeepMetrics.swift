@@ -892,14 +892,22 @@ public enum SleepDeepMetrics {
         let expRHR = rhrEstimate(forSleepMin: expSleep)
         let expRMSSD = rmssdEstimate(forSleepMin: expSleep)
 
-        // Compare against going to sleep 60 minutes later
-        let laterSleep = sleepMinutes(forBedtime: bedtime.addingTimeInterval(3600.0))
+        // Compare against going to sleep 60 minutes later WITHOUT wrapping past wakeTime into a fake 12 h night
+        let laterSleep = max(60.0, expSleep - 60.0)
         let laterCycles = laterSleep / safeCycle
         let laterFrac = laterCycles - floor(laterCycles)
         let laterGoodAlign = min(laterFrac, 1.0 - laterFrac) * safeCycle <= 18.0
         let laterReadiness = Int(readinessEstimate(forSleepMin: laterSleep, alignmentGood: laterGoodAlign).rounded())
         let laterRHR = rhrEstimate(forSleepMin: laterSleep)
         let laterRMSSD = rmssdEstimate(forSleepMin: laterSleep)
+        let deltaRHR: Double? = {
+            guard let a = expRHR, let b = laterRHR else { return nil }
+            return a - b
+        }()
+        let deltaRMSSD: Double? = {
+            guard let a = expRMSSD, let b = laterRMSSD else { return nil }
+            return a - b
+        }()
 
         return EveningPredictionResult(
             expectedSleepMinutes: expSleep,
@@ -912,8 +920,8 @@ public enum SleepDeepMetrics {
             isGoodCycleAlignment: isGoodAlign,
             alignmentLabel: alignLabel,
             deltaReadinessVsOneHourLater: expReadiness - laterReadiness,
-            deltaRestingHRVsOneHourLater: (expRHR != nil && laterRHR != nil) ? (expRHR! - laterRHR!) : nil,
-            deltaRMSSDVsOneHourLater: (expRMSSD != nil && laterRMSSD != nil) ? (expRMSSD! - laterRMSSD!) : nil,
+            deltaRestingHRVsOneHourLater: deltaRHR,
+            deltaRMSSDVsOneHourLater: deltaRMSSD,
             usedPersonalHistoryCount: validHistory.count
         )
     }

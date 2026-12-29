@@ -484,8 +484,16 @@ final class SmartLightController {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
             do {
-                let (_, resp) = try await URLSession.shared.data(for: req)
-                return ((resp as? HTTPURLResponse)?.statusCode ?? -1) < 400
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                guard let status = (resp as? HTTPURLResponse)?.statusCode, (200...299).contains(status) else {
+                    return false
+                }
+                // Philips Hue Bridge v1 returns HTTP 200 even on errors with JSON body `[{"error": {...}}]`
+                if let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+                   items.contains(where: { $0["error"] != nil }) {
+                    return false
+                }
+                return true
             } catch {
                 return false
             }

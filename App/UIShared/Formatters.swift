@@ -4,71 +4,63 @@ import H10Analysis
 enum AppFormatters {
     private static let germanLocale = Locale(identifier: "de_DE")
 
-    private static let timeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = germanLocale
-        f.dateFormat = "HH:mm"
-        return f
-    }()
+    // Thread-safe value-type format styles (replace non-thread-safe shared DateFormatter instances).
+    private static let timeStyle = Date.FormatStyle(locale: germanLocale)
+        .hour(.twoDigits(amPM: .omitted))
+        .minute(.twoDigits)
 
-    private static let timeWithSecondsFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = germanLocale
-        f.dateFormat = "HH:mm:ss"
-        return f
-    }()
+    private static let timeWithSecondsStyle = Date.FormatStyle(locale: germanLocale)
+        .hour(.twoDigits(amPM: .omitted))
+        .minute(.twoDigits)
+        .second(.twoDigits)
 
-    private static let dayHeaderFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = germanLocale
-        f.dateFormat = "EEEE, d. MMMM yyyy"
-        return f
-    }()
+    private static let dayHeaderStyle = Date.FormatStyle(locale: germanLocale)
+        .weekday(.wide)
+        .day()
+        .month(.wide)
+        .year()
 
-    private static let shortDateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = germanLocale
-        f.dateFormat = "dd.MM.yyyy"
-        return f
-    }()
+    private static let shortDateStyle = Date.FormatStyle(locale: germanLocale)
+        .day(.twoDigits)
+        .month(.twoDigits)
+        .year()
 
-    private static let shortDateTimeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = germanLocale
-        f.dateFormat = "dd.MM.yyyy, HH:mm"
-        return f
-    }()
+    private static let shortDateTimeStyle = Date.FormatStyle(locale: germanLocale)
+        .day(.twoDigits)
+        .month(.twoDigits)
+        .year()
+        .hour(.twoDigits(amPM: .omitted))
+        .minute(.twoDigits)
 
-    private static let nightRowDateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = germanLocale
-        f.dateFormat = "EE, d. MMM yyyy"
-        return f
-    }()
+    private static let nightRowDateStyle = Date.FormatStyle(locale: germanLocale)
+        .weekday(.abbreviated)
+        .day()
+        .month(.abbreviated)
+        .year()
 
     static func time(_ date: Date) -> String {
-        timeFormatter.string(from: date)
+        date.formatted(timeStyle)
     }
 
     static func time(timestamp: Timestamp?) -> String {
-        guard let timestamp else { return "–" }
-        return timeFormatter.string(from: Date(timeIntervalSince1970: timestamp))
+        guard let timestamp, timestamp.isFinite else { return "–" }
+        return Date(timeIntervalSince1970: timestamp).formatted(timeStyle)
     }
 
     static func timeWithSeconds(_ date: Date) -> String {
-        timeWithSecondsFormatter.string(from: date)
+        date.formatted(timeWithSecondsStyle)
     }
 
     static func shortDate(_ date: Date) -> String {
-        shortDateFormatter.string(from: date)
+        date.formatted(shortDateStyle)
     }
 
     static func shortDateTime(_ date: Date) -> String {
-        shortDateTimeFormatter.string(from: date)
+        date.formatted(shortDateTimeStyle)
     }
 
     static func nightRowDate(_ date: Date) -> String {
-        nightRowDateFormatter.string(from: date)
+        date.formatted(nightRowDateStyle)
     }
 
     static func dayHeader(_ date: Date) -> String {
@@ -79,7 +71,7 @@ enum AppFormatters {
         if cal.isDateInYesterday(date) {
             return "Gestern"
         }
-        return dayHeaderFormatter.string(from: date)
+        return date.formatted(dayHeaderStyle)
     }
 
     static func duration(minutes: Double) -> String {

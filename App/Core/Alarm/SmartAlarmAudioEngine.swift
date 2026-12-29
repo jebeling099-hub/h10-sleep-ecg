@@ -105,6 +105,8 @@ struct SmartAlarmConfig: Codable, Equatable, Sendable {
 /// (plays reliably even when the silent switch is enabled).
 @MainActor
 final class SmartAlarmAudioEngine {
+    /// Called when audio interruption recovery fails or exhausts retries so `AppEngine` can re-arm backup notifications.
+    var onAudioFailure: (() -> Void)?
     private static let chimeFreqs: [Double] = [523.25, 659.25, 783.99, 987.77, 1174.66] // C5, E5, G5, B5, D6
 
     private var engine: AVAudioEngine?
@@ -224,7 +226,7 @@ final class SmartAlarmAudioEngine {
 
         let configChange = center.addObserver(
             forName: .AVAudioEngineConfigurationChange,
-            object: nil,
+            object: audioEngine,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -248,7 +250,10 @@ final class SmartAlarmAudioEngine {
         guard activeAlarmParams != nil else { return }
         let now = Date()
         recoveryTimestamps.removeAll { now.timeIntervalSince($0) > 10.0 }
-        guard recoveryTimestamps.count < 3 else { return }
+        guard recoveryTimestamps.count < 3 else {
+            onAudioFailure?()
+            return
+        }
         recoveryTimestamps.append(now)
 
         let attempt = recoveryTimestamps.count
@@ -260,13 +265,16 @@ final class SmartAlarmAudioEngine {
             guard !Task.isCancelled, let self = self, let params = self.activeAlarmParams else { return }
             let savedIndex = self.synthState?.sampleIndex ?? 0
             self.teardownEngine(deactivateSession: false)
-            _ = self.startSynth(
+            let restarted = self.startSynth(
                 sound: params.sound,
                 fadeInSeconds: params.fadeInSeconds,
                 maxGain: params.maxGain,
                 isPreview: false,
                 resumeSampleIndex: savedIndex
             )
+            if !restarted {
+                self.onAudioFailure?()
+            }
         }
     }
 

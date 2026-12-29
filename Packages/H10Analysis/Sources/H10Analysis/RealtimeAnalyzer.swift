@@ -24,6 +24,7 @@ public final class RealtimeAnalyzer {
     public var isActivityActive: Bool = false {
         didSet {
             arrhythmiaDetector.isActivityActive = isActivityActive
+            artifactDetector.isActivityActive = isActivityActive
         }
     }
 
@@ -78,8 +79,8 @@ public final class RealtimeAnalyzer {
 
         let fs = max(1.0, config.ecgSampleRate)
         self.emgHP = BiquadFilter.butterworthHighpass(cutoffHz: min(25.0, fs * 0.4), sampleRate: fs)
-        // Match RPeakDetector's 2.8 s search-back buffer so pre-QRS EMG (-150 ms) is still present for rescued beats
-        self.emgBuffer = RingBuffer<(index: Int64, value: Double)>(capacity: max(130, Int(ceil(2.8 * fs))))
+        // Match RPeakDetector's 4.0 s search-back buffer so pre-QRS EMG (-150 ms) is still present for rescued beats
+        self.emgBuffer = RingBuffer<(index: Int64, value: Double)>(capacity: max(130, Int(ceil(4.0 * fs))))
         self.prStartOffset = -Int(round(0.220 * fs))
         self.prEndOffset = -Int(round(0.050 * fs))
         self.preQrsStartOffset = -Int(round(0.150 * fs))

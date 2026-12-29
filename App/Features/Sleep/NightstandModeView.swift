@@ -13,15 +13,15 @@ struct NightstandModeView: View {
     @State private var currentWindowScene: UIWindowScene?
     @State private var isPressingToExit: Bool = false
     @State private var exitHoldProgress: CGFloat = 0.0
-    @State private var exitHoldTask: Task<Void, Never>?
     @State private var exitHapticTrigger: Int = 0
+    @State private var showExitHint: Bool = false
 
     let onRequestFinishNight: () -> Void
 
     var body: some View {
         let externalLampOnly = SmartLightController.shared.isEnabled && !SmartLightController.shared.config.alsoUseScreenSunrise
         let fade = (engine.smartAlarmConfig.sunriseEnabled && !externalLampOnly) ? engine.smartAlarmFadeProgress : 0.0
-        let isBright = fade > 0.55
+        let isBright = fade > 0.78
 
         ZStack {
             sunriseBackground(progress: fade)
@@ -47,37 +47,33 @@ struct NightstandModeView: View {
 
                     Spacer()
 
-                    Button {
-                        // Intentionally handled by long-press below to prevent accidental dismiss in sleep
-                    } label: {
-                        HStack(spacing: 6) {
-                            ZStack {
-                                Circle()
-                                    .stroke(isBright ? Color.black.opacity(0.20) : Color.white.opacity(0.22), lineWidth: 2.5)
-                                    .frame(width: 24, height: 24)
-                                Circle()
-                                    .trim(from: 0, to: exitHoldProgress)
-                                    .stroke(isBright ? Color.black.opacity(0.75) : Color.orange, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                                    .rotationEffect(.degrees(-90))
-                                    .frame(width: 24, height: 24)
-                                Image(systemName: "xmark")
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(isBright ? Color.black.opacity(0.75) : Color.white.opacity(0.65))
-                            }
-                            Text(isPressingToExit ? "Halten…" : "Halten")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(isBright ? Color.black.opacity(0.65) : Color.white.opacity(0.45))
+                    HStack(spacing: 6) {
+                        ZStack {
+                            Circle()
+                                .stroke(isBright ? Color.black.opacity(0.20) : Color.white.opacity(0.22), lineWidth: 2.5)
+                                .frame(width: 24, height: 24)
+                            Circle()
+                                .trim(from: 0, to: exitHoldProgress)
+                                .stroke(isBright ? Color.black.opacity(0.75) : Color.orange, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                                .frame(width: 24, height: 24)
+                            Image(systemName: "xmark")
+                                .font(.caption2.bold())
+                                .foregroundStyle(isBright ? Color.black.opacity(0.75) : Color.white.opacity(0.65))
                         }
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                        Text(isPressingToExit ? "Halten…" : (showExitHint ? "1 Sek. halten" : "Halten"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(isBright ? Color.black.opacity(0.65) : Color.white.opacity(0.45))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Nachttisch-Modus beenden (1 Sekunde gedrückt halten)")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeOut(duration: 0.2)) { showExitHint = true }
+                    }
                     .onLongPressGesture(minimumDuration: 1.0, maximumDistance: 36, pressing: { pressing in
                         isPressingToExit = pressing
-                        exitHoldTask?.cancel()
-                        exitHoldTask = nil
                         if pressing {
+                            showExitHint = false
                             withAnimation(.linear(duration: 1.0)) {
                                 exitHoldProgress = 1.0
                             }
@@ -93,6 +89,16 @@ struct NightstandModeView: View {
                         }
                         dismiss()
                     })
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Nachttisch-Modus beenden")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction(named: "Nachttisch-Modus beenden") {
+                        exitHapticTrigger += 1
+                        if engine.isSmartAlarmDemoActive {
+                            engine.stopSmartAlarmDemo()
+                        }
+                        dismiss()
+                    }
                     .sensoryFeedback(.success, trigger: exitHapticTrigger)
                 }
                 .padding(.horizontal, 24)

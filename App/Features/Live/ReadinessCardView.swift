@@ -13,26 +13,33 @@ struct ReadinessCardView: View {
     private let engine = AppEngine.shared
 
     private var cacheKey: String {
-        let latestSleep = sleepSessions.first(where: { $0.endDate != nil && $0.result != nil })
-        let sleepPart = "\(sleepSessions.count)-\(latestSleep?.id.uuidString ?? "none")-\(latestSleep?.score ?? -1)-\(latestSleep?.subjectiveRecovery ?? -1)"
-        let activityPart = "\(activities.count)-\(activities.first?.id.uuidString ?? "none")"
+        let latestSleep = sleepSessions.first(where: { $0.endDate != nil && $0.resultData != nil })
+        let sleepPart = "\(sleepSessions.count)-\(latestSleep?.id.uuidString ?? "none")-\(latestSleep?.endDate?.timeIntervalSince1970 ?? 0)-\(latestSleep?.score ?? -1)-\(latestSleep?.subjectiveRecovery ?? -1)-\(latestSleep?.totalSleepMinutes ?? 0)"
+        let cutoff24h = latestSleep?.startDate.addingTimeInterval(-86_400.0) ?? .distantPast
+        let highZoneSec = latestSleep.map { latest in
+            activities
+                .filter { $0.startDate >= cutoff24h && $0.startDate <= latest.startDate }
+                .reduce(0.0) { $0 + $1.zone4Seconds + $1.zone5Seconds }
+        } ?? 0.0
+        let activityPart = "\(activities.count)-\(activities.first?.id.uuidString ?? "none")-\(Int(highZoneSec.rounded()))"
         return "\(sleepPart)|\(activityPart)|\(engine.userAge)"
     }
 
     private func computeReadiness() -> ReadinessResult? {
-        let completed = sleepSessions.filter { $0.endDate != nil && $0.result != nil }
+        let completed = sleepSessions.filter { $0.endDate != nil && $0.resultData != nil }
         guard let latest = completed.first, let latestResult = latest.result else { return nil }
 
         let history: [HistoricalNightMetrics] = completed
             .dropFirst()
             .filter { $0.startDate < latest.startDate && $0.totalSleepMinutes >= 240.0 }
             .prefix(30)
-            .map { rec in
-                HistoricalNightMetrics(
+            .compactMap { rec in
+                let res = rec.result
+                return HistoricalNightMetrics(
                     date: rec.startDate.timeIntervalSince1970,
                     totalSleepMinutes: rec.totalSleepMinutes,
-                    restingHR: rec.result?.restingHR,
-                    avgRMSSD: rec.result?.avgRMSSD
+                    restingHR: res?.restingHR,
+                    avgRMSSD: res?.avgRMSSD
                 )
             }
 
