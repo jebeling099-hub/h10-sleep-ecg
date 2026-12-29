@@ -20,6 +20,7 @@ enum RouteSegmentBuilder {
         routePoints: [RoutePoint],
         maxHR: Double,
         restingHR: Double,
+        zoneConfiguration: HRZoneConfiguration? = nil,
         colorMode: RouteColorMode
     ) -> [ColoredRouteSegment] {
         guard routePoints.count >= 2 else { return [] }
@@ -59,7 +60,11 @@ enum RouteSegmentBuilder {
                 let validHRs = slice.compactMap(\.hr).filter { $0 > 30 }
                 if !validHRs.isEmpty {
                     let avgHR = Double(validHRs.reduce(0, +)) / Double(validHRs.count)
-                    color = HeartRateZone.zone(forHeartRate: avgHR, maxHR: maxHR, restingHR: restingHR).color
+                    if let cfg = zoneConfiguration {
+                        color = HeartRateZone.zone(forHeartRate: avgHR, configuration: cfg).color
+                    } else {
+                        color = HeartRateZone.zone(forHeartRate: avgHR, maxHR: maxHR, restingHR: restingHR).color
+                    }
                 } else {
                     color = .orange
                 }

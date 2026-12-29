@@ -239,8 +239,138 @@ final class AppEngine {
         useKarvonenZones ? effectiveRestingHR : nil
     }
 
+    // MARK: - Physiological LT1/LT2 Zone Model (Opt-in & Switchable)
+
+    var hrZoneModelMode: HRZoneModelMode {
+        didSet {
+            guard hrZoneModelMode != oldValue else { return }
+            userDefaults.set(hrZoneModelMode.rawValue, forKey: DefaultsKey.hrZoneModelMode)
+        }
+    }
+
+    private(set) var activeThresholdAnchors: ThresholdAnchors?
+
+    var manualLT1BPM: Int {
+        didSet {
+            let clamped = min(220, max(70, manualLT1BPM))
+            if manualLT1BPM != clamped {
+                manualLT1BPM = clamped
+                return
+            }
+            guard manualLT1BPM != oldValue else { return }
+            userDefaults.set(manualLT1BPM, forKey: DefaultsKey.manualLT1BPM)
+        }
+    }
+
+    var manualLT2BPM: Int {
+        didSet {
+            let clamped = min(230, max(85, manualLT2BPM))
+            if manualLT2BPM != clamped {
+                manualLT2BPM = clamped
+                return
+            }
+            guard manualLT2BPM != oldValue else { return }
+            userDefaults.set(manualLT2BPM, forKey: DefaultsKey.manualLT2BPM)
+        }
+    }
+
+    private(set) var pendingThresholdProposal: ThresholdZoneProposal?
+    private(set) var thresholdHistory: [ThresholdAnchors] = []
+
+    /// Unified HR zone configuration used across live tracking, recalculation, map coloring, and settings.
+    var activeZoneConfiguration: HRZoneConfiguration {
+        HRZoneConfiguration(
+            mode: hrZoneModelMode,
+            maxHR: estimatedMaxHR,
+            restingHR: effectiveRestingHR,
+            useKarvonenInPercentageMode: useKarvonenZones,
+            physiologicalAnchors: activeThresholdAnchors,
+            manualLT1BPM: manualLT1BPM,
+            manualLT2BPM: manualLT2BPM
+        )
+    }
+
     var zoneMethodLabel: String {
-        useKarvonenZones ? "Karvonen (HF-Reserve)" : "% der Max-HF"
+        switch hrZoneModelMode {
+        case .physiologicalLT:
+            if activeZoneConfiguration.isUsingPhysiologicalZones {
+                return "Physiologisch (LT1/LT2)"
+            }
+            return useKarvonenZones ? "Karvonen (Fallback)" : "% der Max-HF (Fallback)"
+        case .manualLT:
+            if activeZoneConfiguration.isUsingPhysiologicalZones {
+                return "Manuell (LT1/LT2)"
+            }
+            return useKarvonenZones ? "Karvonen (Fallback)" : "% der Max-HF (Fallback)"
+        case .percentageMaxHR:
+            return useKarvonenZones ? "Karvonen (HF-Reserve)" : "% der Max-HF"
+        }
+    }
+
+    /// Evaluates a completed DFA-α1 threshold test and stores an opt-in proposal when plausible.
+    /// Never overwrites active training zones silently.
+    @discardableResult
+    func submitThresholdTestForProposal(_ result: WorkoutAnalytics.DFAThresholdTestResult) -> Result<ThresholdZoneProposal, ThresholdValidationError> {
+        let eval = WorkoutAnalytics.evaluateZoneProposal(
+            from: result,
+            restingHR: effectiveRestingHR,
+            maxHR: estimatedMaxHR
+        )
+        if case .success(let proposal) = eval {
+            pendingThresholdProposal = proposal
+            persistPendingThresholdProposal()
+        }
+        return eval
+    }
+
+    /// Adopts the pending LT1/LT2 proposal into active physiological zones, appends to threshold history,
+    /// and optionally recalculates zones & TRIMP for existing activities.
+    @discardableResult
+    func acceptPendingThresholdProposal(recalculateExistingActivities: Bool = false) -> Int {
+        guard let proposal = pendingThresholdProposal else { return 0 }
+        activeThresholdAnchors = proposal.anchors
+        hrZoneModelMode = .physiologicalLT
+        thresholdHistory.removeAll {
+            abs($0.testDate.timeIntervalSince(proposal.anchors.testDate)) < 60.0
+                && $0.lt1BPM == proposal.anchors.lt1BPM
+                && $0.lt2BPM == proposal.anchors.lt2BPM
+        }
+        thresholdHistory.insert(proposal.anchors, at: 0)
+        if thresholdHistory.count > 20 {
+            thresholdHistory = Array(thresholdHistory.prefix(20))
+        }
+        pendingThresholdProposal = nil
+        persistThresholdState()
+        if recalculateExistingActivities {
+            return recalculateAllActivitiesForCurrentMaxHR()
+        }
+        return 0
+    }
+
+    /// Dismisses the pending LT1/LT2 proposal without modifying active zones.
+    func declinePendingThresholdProposal() {
+        pendingThresholdProposal = nil
+        persistPendingThresholdProposal()
+    }
+
+    private func persistThresholdState() {
+        if let anchors = activeThresholdAnchors, let data = try? JSONEncoder().encode(anchors) {
+            userDefaults.set(data, forKey: DefaultsKey.activeThresholdAnchors)
+        } else {
+            userDefaults.removeObject(forKey: DefaultsKey.activeThresholdAnchors)
+        }
+        if let histData = try? JSONEncoder().encode(thresholdHistory) {
+            userDefaults.set(histData, forKey: DefaultsKey.thresholdHistory)
+        }
+        persistPendingThresholdProposal()
+    }
+
+    private func persistPendingThresholdProposal() {
+        if let prop = pendingThresholdProposal, let data = try? JSONEncoder().encode(prop) {
+            userDefaults.set(data, forKey: DefaultsKey.pendingThresholdProposal)
+        } else {
+            userDefaults.removeObject(forKey: DefaultsKey.pendingThresholdProposal)
+        }
     }
 
     // MARK: - Einstellungen (persisted in UserDefaults)
@@ -287,6 +417,12 @@ final class AppEngine {
         static let customMaxHR = "h10.customMaxHR"
         static let useKarvonenZones = "h10.useKarvonenZones"
         static let manualRestingHR = "h10.manualRestingHR"
+        static let hrZoneModelMode = "h10.hrZoneModelMode"
+        static let activeThresholdAnchors = "h10.activeThresholdAnchors"
+        static let manualLT1BPM = "h10.manualLT1BPM"
+        static let manualLT2BPM = "h10.manualLT2BPM"
+        static let pendingThresholdProposal = "h10.pendingThresholdProposal"
+        static let thresholdHistory = "h10.thresholdHistory"
         static let ecgStreamEnabled = "h10.ecgStreamEnabled"
         static let lastRawBattery = "h10.lastRawBattery"
         static let consumedSinceRawMAh = "h10.consumedSinceRawMAh"
@@ -439,6 +575,28 @@ final class AppEngine {
         self.useKarvonenZones = UserDefaults.standard.bool(forKey: DefaultsKey.useKarvonenZones)
         let savedManualRHR = UserDefaults.standard.object(forKey: DefaultsKey.manualRestingHR) as? Int ?? 58
         self.manualRestingHR = min(100, max(35, savedManualRHR))
+        if let rawMode = UserDefaults.standard.string(forKey: DefaultsKey.hrZoneModelMode),
+           let decodedMode = HRZoneModelMode(rawValue: rawMode) {
+            self.hrZoneModelMode = decodedMode
+        } else {
+            self.hrZoneModelMode = .percentageMaxHR
+        }
+        let savedLT1 = UserDefaults.standard.object(forKey: DefaultsKey.manualLT1BPM) as? Int ?? 150
+        let savedLT2 = UserDefaults.standard.object(forKey: DefaultsKey.manualLT2BPM) as? Int ?? 175
+        self.manualLT1BPM = min(220, max(70, savedLT1))
+        self.manualLT2BPM = min(230, max(85, savedLT2))
+        if let anchorsData = UserDefaults.standard.data(forKey: DefaultsKey.activeThresholdAnchors),
+           let decodedAnchors = try? JSONDecoder().decode(ThresholdAnchors.self, from: anchorsData) {
+            self.activeThresholdAnchors = decodedAnchors
+        }
+        if let propData = UserDefaults.standard.data(forKey: DefaultsKey.pendingThresholdProposal),
+           let decodedProp = try? JSONDecoder().decode(ThresholdZoneProposal.self, from: propData) {
+            self.pendingThresholdProposal = decodedProp
+        }
+        if let histData = UserDefaults.standard.data(forKey: DefaultsKey.thresholdHistory),
+           let decodedHist = try? JSONDecoder().decode([ThresholdAnchors].self, from: histData) {
+            self.thresholdHistory = decodedHist
+        }
         self.deviceId = UserDefaults.standard.string(forKey: DefaultsKey.deviceId)
         self.deviceName = UserDefaults.standard.string(forKey: DefaultsKey.deviceName)
         self.activeExerciseId = UserDefaults.standard.string(forKey: DefaultsKey.activeExerciseId)
@@ -1650,8 +1808,7 @@ final class AppEngine {
         guard let breakdown = WorkoutAnalytics.recomputeZonesAndTRIMP(
             samples: samples,
             totalDurationSeconds: record.durationSeconds,
-            maxHR: estimatedMaxHR,
-            restingHR: zoneRestingHR
+            configuration: activeZoneConfiguration
         ) else {
             return false
         }
@@ -2035,7 +2192,7 @@ final class AppEngine {
         }
 
         if let hr = heartRate, hr > 0 {
-            let zone = HeartRateZone.zone(forHeartRate: Double(hr), maxHR: estimatedMaxHR, restingHR: zoneRestingHR)
+            let zone = HeartRateZone.zone(forHeartRate: Double(hr), configuration: activeZoneConfiguration)
             activeActivityZone = zone
 
             if !activeActivityIsAutoPaused {

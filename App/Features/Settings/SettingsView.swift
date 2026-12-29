@@ -849,21 +849,100 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Toggle("Karvonen-Zonen (mit Ruhepuls)", isOn: $engine.useKarvonenZones)
-                .tint(.orange)
+            if let proposal = engine.pendingThresholdProposal {
+                ThresholdZoneProposalCard(
+                    proposal: proposal,
+                    currentConfig: engine.activeZoneConfiguration,
+                    onAccept: {
+                        _ = engine.acceptPendingThresholdProposal(recalculateExistingActivities: false)
+                        maxHRRecalcMessage = "Physiologische Zonen (LT1 \(proposal.anchors.lt1BPM) / LT2 \(proposal.anchors.lt2BPM) bpm) aktiv."
+                    },
+                    onDecline: {
+                        engine.declinePendingThresholdProposal()
+                        maxHRRecalcMessage = "Zonen-Vorschlag abgelehnt – bestehende Zonen bleiben aktiv."
+                    }
+                )
+                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+            }
 
-            if engine.useKarvonenZones {
-                HStack {
-                    Text("Aktiver Ruhepuls")
-                    Spacer()
-                    let src = engine.measuredNocturnalRestingHR != nil ? "14-T-Nacht-Median" : "Manuell"
-                    Text("\(Int(engine.effectiveRestingHR.rounded())) bpm (\(src))")
-                        .font(.subheadline.monospacedDigit())
+            Picker("Zonen-Modell", selection: $engine.hrZoneModelMode) {
+                ForEach(HRZoneModelMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+            .sensoryFeedback(.selection, trigger: engine.hrZoneModelMode)
+
+            if engine.hrZoneModelMode == .percentageMaxHR {
+                Toggle("Karvonen-Zonen (mit Ruhepuls)", isOn: $engine.useKarvonenZones)
+                    .tint(.orange)
+
+                if engine.useKarvonenZones {
+                    HStack {
+                        Text("Aktiver Ruhepuls")
+                        Spacer()
+                        let src = engine.measuredNocturnalRestingHR != nil ? "14-T-Nacht-Median" : "Manuell"
+                        Text("\(Int(engine.effectiveRestingHR.rounded())) bpm (\(src))")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if engine.measuredNocturnalRestingHR == nil {
+                        Stepper("Manueller Ruhepuls: \(engine.manualRestingHR) bpm", value: $engine.manualRestingHR, in: 35...100)
+                    }
+                }
+            } else if engine.hrZoneModelMode == .physiologicalLT {
+                if let anchors = engine.activeThresholdAnchors {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Aktive Schwellen (LT1 / LT2)")
+                                .font(.subheadline)
+                            Spacer()
+                            Text("\(anchors.lt1BPM) / \(anchors.lt2BPM) bpm")
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.green)
+                        }
+                        Text("Quelle: \(anchors.sourceLabel) vom \(AppFormatters.shortDate(anchors.testDate))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !engine.activeZoneConfiguration.isUsingPhysiologicalZones {
+                        Text("Schwellen sind für aktuelle Max-HF/Ruhepuls nicht plausibel – es greift automatisch der %HRmax-Fallback.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                } else {
+                    Text("Noch keine LT1/LT2-Schwellen übernommen. Starte im Aktivität-Tab den DFA-α1-Schwellentest – bis dahin greift automatisch %HRmax.")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-
-                if engine.measuredNocturnalRestingHR == nil {
-                    Stepper("Manueller Ruhepuls: \(engine.manualRestingHR) bpm", value: $engine.manualRestingHR, in: 35...100)
+            } else if engine.hrZoneModelMode == .manualLT {
+                Stepper(value: $engine.manualLT1BPM, in: 70...220, step: 1) {
+                    HStack {
+                        Text("Manuelle LT1 (Aerob)")
+                        Spacer()
+                        Text("\(engine.manualLT1BPM) bpm")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.green)
+                    }
+                }
+                Stepper(value: $engine.manualLT2BPM, in: 85...230, step: 1) {
+                    HStack {
+                        Text("Manuelle LT2 (Schwelle)")
+                        Spacer()
+                        Text("\(engine.manualLT2BPM) bpm")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.orange)
+                    }
+                }
+                if !HeartRateZone.isPlausibleThresholdPair(
+                    lt1: engine.manualLT1BPM,
+                    lt2: engine.manualLT2BPM,
+                    restingHR: engine.effectiveRestingHR,
+                    maxHR: engine.estimatedMaxHR
+                ) {
+                    Text("Unplausible Eingabe (erfordert Ruhepuls < LT1 < LT2 < Max-HF und LT2 − LT1 ≥ 10 bpm) – es greift automatisch %HRmax.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
                 }
             }
 
@@ -871,14 +950,15 @@ struct SettingsView: View {
                 Text("Resultierende Herzfrequenzzonen (\(engine.zoneMethodLabel))")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                let maxHR = engine.estimatedMaxHR
-                let zoneRHR = engine.zoneRestingHR
+                let zoneCfg = engine.activeZoneConfiguration
                 ForEach(HeartRateZone.allCases) { zone in
-                    let range = zone.bpmRange(maxHR: maxHR, restingHR: zoneRHR)
+                    let range = zone.bpmRange(configuration: zoneCfg)
                     HStack {
                         Text(zone.displayName)
                             .font(.caption)
                             .foregroundStyle(zone.color)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         Spacer()
                         Text("\(range.lowerBound)–\(range.upperBound) bpm")
                             .font(.caption.monospacedDigit())
@@ -887,6 +967,22 @@ struct SettingsView: View {
                 }
             }
             .padding(.vertical, 4)
+
+            if !engine.thresholdHistory.isEmpty {
+                DisclosureGroup("Schwellen-Historie (\(engine.thresholdHistory.count))") {
+                    ForEach(engine.thresholdHistory.prefix(6)) { item in
+                        HStack {
+                            Text(AppFormatters.shortDate(item.testDate))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text("LT1 \(item.lt1BPM) · LT2 \(item.lt2BPM) bpm")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                        }
+                    }
+                }
+                .font(.caption.weight(.medium))
+            }
 
             Button {
                 let count = engine.recalculateAllActivitiesForCurrentMaxHR()
@@ -905,7 +1001,7 @@ struct SettingsView: View {
         } header: {
             Text("Profil, Max-HF & Trainingszonen")
         } footer: {
-            Text("Mit aktivierten Karvonen-Zonen werden deine 5 Zonen über die Herzfrequenzreserve (Max-HF minus nächtlicher Ruhepuls) berechnet. Ohne eigene Max-HF gilt Tanaka (\(Int(engine.tanakaMaxHR.rounded())) bpm).")
+            Text("Im Modus „Physiologisch (LT1/LT2)“ werden alle 5 Zonen aus deinen DFA-α1-Schwellen berechnet (Z1 < 88 % LT1, Z2 bis LT1, Z3 bis LT1 + 60 % Abstand, Z4 bis LT2, Z5 bis Max-HF). Du kannst jederzeit verlustfrei auf %HRmax/Karvonen zurückschalten.")
         }
     }
 

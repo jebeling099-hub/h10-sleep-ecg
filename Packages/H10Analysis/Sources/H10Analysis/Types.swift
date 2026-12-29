@@ -457,6 +457,265 @@ public enum HeartRateZone: Int, Sendable, Codable, CaseIterable, Identifiable {
         let hiInt = max(loInt, Int(high.rounded()))
         return loInt...hiInt
     }
+
+    // MARK: - Physiological LT1/LT2 5-Zone Model
+
+    /// Validates physiological plausibility of an LT1/LT2 pair against resting HR and max HR:
+    /// `HRrest < LT1 < LT2 < HRmax` and `(LT2 - LT1) >= 10 bpm`.
+    public static func isPlausibleThresholdPair(
+        lt1: Int,
+        lt2: Int,
+        restingHR: Double?,
+        maxHR: Double
+    ) -> Bool {
+        guard maxHR.isFinite, maxHR > 90.0, maxHR <= 250.0 else { return false }
+        guard lt1 >= 60, lt2 > lt1, (lt2 - lt1) >= 10 else { return false }
+        guard Double(lt2) < maxHR else { return false }
+        if let rhr = restingHR, rhr.isFinite, rhr >= 25.0 {
+            guard Double(lt1) > rhr else { return false }
+        }
+        return true
+    }
+
+    /// Computes strictly monotonic, gap-free integer BPM ranges for all 5 physiological zones:
+    /// - Z1 (Regeneration): < 88 % of LT1 (`30 ... z2Low - 1`)
+    /// - Z2 (GA1 / Grundlage): 88 % of LT1 ... LT1
+    /// - Z3 (GA2 / Tempo): (LT1 + 1) ... round(LT1 + 0.60 * (LT2 - LT1))
+    /// - Z4 (Schwelle): (z3High + 1) ... LT2
+    /// - Z5 (VO2max / Anaerob): (LT2 + 1) ... HRmax
+    public static func physiologicalRanges(
+        lt1: Int,
+        lt2: Int,
+        maxHR: Double,
+        restingHR: Double? = nil
+    ) -> [HeartRateZone: ClosedRange<Int>]? {
+        guard isPlausibleThresholdPair(lt1: lt1, lt2: lt2, restingHR: restingHR, maxHR: maxHR) else {
+            return nil
+        }
+        let maxInt = max(lt2 + 1, Int(maxHR.rounded()))
+        let z1Floor = max(30, Int((restingHR ?? 35.0).rounded()))
+
+        // 88% of LT1 is the lower bound of Zone 2; Zone 1 ends strictly 1 bpm below it.
+        let rawZ2Low = Int((0.88 * Double(lt1)).rounded())
+        let z2Low = min(lt1 - 1, max(z1Floor + 1, rawZ2Low))
+        let z1High = max(z1Floor, z2Low - 1)
+
+        // Zone 3 ends at LT1 + 0.60 * (LT2 - LT1), leaving at least 1 bpm for Zone 4 up to LT2.
+        let rawZ3High = Int((Double(lt1) + 0.60 * Double(lt2 - lt1)).rounded())
+        let z3High = min(lt2 - 1, max(lt1 + 1, rawZ3High))
+
+        let z1Range = z1Floor...z1High
+        let z2Range = (z1High + 1)...lt1
+        let z3Range = (lt1 + 1)...z3High
+        let z4Range = (z3High + 1)...lt2
+        let z5Range = (lt2 + 1)...maxInt
+
+        return [
+            .zone1: z1Range,
+            .zone2: z2Range,
+            .zone3: z3Range,
+            .zone4: z4Range,
+            .zone5: z5Range
+        ]
+    }
+
+    public static func zone(forHeartRate hr: Double, configuration: HRZoneConfiguration) -> HeartRateZone {
+        guard hr.isFinite else { return .zone1 }
+        if let anchors = configuration.validatedActiveAnchors,
+           let ranges = physiologicalRanges(
+               lt1: anchors.lt1,
+               lt2: anchors.lt2,
+               maxHR: configuration.maxHR,
+               restingHR: configuration.restingHR
+           ),
+           let z1 = ranges[.zone1],
+           let z2 = ranges[.zone2],
+           let z3 = ranges[.zone3],
+           let z4 = ranges[.zone4] {
+            let hrInt = Int(hr.rounded())
+            if hrInt <= z1.upperBound { return .zone1 }
+            if hrInt <= z2.upperBound { return .zone2 }
+            if hrInt <= z3.upperBound { return .zone3 }
+            if hrInt <= z4.upperBound { return .zone4 }
+            return .zone5
+        }
+        let karvonenRHR = configuration.useKarvonenInPercentageMode ? configuration.restingHR : nil
+        return zone(forHeartRate: hr, maxHR: configuration.maxHR, restingHR: karvonenRHR)
+    }
+
+    public func bpmRange(configuration: HRZoneConfiguration) -> ClosedRange<Int> {
+        if let anchors = configuration.validatedActiveAnchors,
+           let ranges = Self.physiologicalRanges(
+               lt1: anchors.lt1,
+               lt2: anchors.lt2,
+               maxHR: configuration.maxHR,
+               restingHR: configuration.restingHR
+           ),
+           let range = ranges[self] {
+            return range
+        }
+        let karvonenRHR = configuration.useKarvonenInPercentageMode ? configuration.restingHR : nil
+        return bpmRange(maxHR: configuration.maxHR, restingHR: karvonenRHR)
+    }
+}
+
+public enum HRZoneModelMode: String, Sendable, Codable, CaseIterable, Identifiable {
+    case percentageMaxHR
+    case physiologicalLT
+    case manualLT
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .percentageMaxHR: return "Prozentual (%HRmax)"
+        case .physiologicalLT: return "Physiologisch (LT1/LT2)"
+        case .manualLT: return "Manuell (LT1/LT2)"
+        }
+    }
+
+    public var shortName: String {
+        switch self {
+        case .percentageMaxHR: return "%HRmax"
+        case .physiologicalLT: return "LT1/LT2"
+        case .manualLT: return "Manuell"
+        }
+    }
+}
+
+public struct ThresholdAnchors: Sendable, Codable, Equatable, Identifiable {
+    public let id: UUID
+    public let lt1BPM: Int
+    public let lt2BPM: Int
+    public let testDate: Date
+    public let rSquared: Double?
+    public let avgArtifactFraction: Double?
+    public let sourceLabel: String
+
+    public init(
+        id: UUID = UUID(),
+        lt1BPM: Int,
+        lt2BPM: Int,
+        testDate: Date,
+        rSquared: Double? = nil,
+        avgArtifactFraction: Double? = nil,
+        sourceLabel: String = "DFA-α1-Schwellentest"
+    ) {
+        self.id = id
+        self.lt1BPM = lt1BPM
+        self.lt2BPM = lt2BPM
+        self.testDate = testDate
+        self.rSquared = rSquared
+        self.avgArtifactFraction = avgArtifactFraction
+        self.sourceLabel = sourceLabel
+    }
+}
+
+public struct HRZoneConfiguration: Sendable, Codable, Equatable {
+    public var mode: HRZoneModelMode
+    public var maxHR: Double
+    public var restingHR: Double?
+    public var useKarvonenInPercentageMode: Bool
+    public var physiologicalAnchors: ThresholdAnchors?
+    public var manualLT1BPM: Int
+    public var manualLT2BPM: Int
+
+    public init(
+        mode: HRZoneModelMode = .percentageMaxHR,
+        maxHR: Double,
+        restingHR: Double? = nil,
+        useKarvonenInPercentageMode: Bool = false,
+        physiologicalAnchors: ThresholdAnchors? = nil,
+        manualLT1BPM: Int = 150,
+        manualLT2BPM: Int = 175
+    ) {
+        self.mode = mode
+        self.maxHR = maxHR
+        self.restingHR = restingHR
+        self.useKarvonenInPercentageMode = useKarvonenInPercentageMode
+        self.physiologicalAnchors = physiologicalAnchors
+        self.manualLT1BPM = manualLT1BPM
+        self.manualLT2BPM = manualLT2BPM
+    }
+
+    /// Returns validated `(lt1, lt2)` when a threshold-based mode is active and passes plausibility checks;
+    /// otherwise `nil` so callers fall back cleanly to `%HRmax` / Karvonen.
+    public var validatedActiveAnchors: (lt1: Int, lt2: Int)? {
+        switch mode {
+        case .percentageMaxHR:
+            return nil
+        case .physiologicalLT:
+            guard let a = physiologicalAnchors,
+                  HeartRateZone.isPlausibleThresholdPair(
+                      lt1: a.lt1BPM, lt2: a.lt2BPM, restingHR: restingHR, maxHR: maxHR
+                  ) else {
+                return nil
+            }
+            return (a.lt1BPM, a.lt2BPM)
+        case .manualLT:
+            guard HeartRateZone.isPlausibleThresholdPair(
+                lt1: manualLT1BPM, lt2: manualLT2BPM, restingHR: restingHR, maxHR: maxHR
+            ) else {
+                return nil
+            }
+            return (manualLT1BPM, manualLT2BPM)
+        }
+    }
+
+    public var isUsingPhysiologicalZones: Bool {
+        validatedActiveAnchors != nil
+    }
+}
+
+public struct ThresholdZoneProposal: Sendable, Codable, Equatable, Identifiable {
+    public let id: UUID
+    public let anchors: ThresholdAnchors
+    public let rSquared: Double
+    public let avgArtifactFraction: Double
+    public let sampleCount: Int
+
+    public init(
+        id: UUID = UUID(),
+        anchors: ThresholdAnchors,
+        rSquared: Double,
+        avgArtifactFraction: Double,
+        sampleCount: Int
+    ) {
+        self.id = id
+        self.anchors = anchors
+        self.rSquared = rSquared
+        self.avgArtifactFraction = avgArtifactFraction
+        self.sampleCount = sampleCount
+    }
+}
+
+public enum ThresholdValidationError: String, Sendable, Equatable {
+    case missingThresholds
+    case belowRestingHR
+    case invalidOrder
+    case insufficientGap
+    case aboveMaxHR
+    case lowConfidence
+    case highArtifacts
+
+    public var localizedReason: String {
+        switch self {
+        case .missingThresholds:
+            return "LT1 oder LT2 konnte aus dem Test nicht bestimmt werden."
+        case .belowRestingHR:
+            return "LT1 liegt nicht oberhalb des Ruhepulses."
+        case .invalidOrder:
+            return "LT1 muss strikt unterhalb von LT2 liegen."
+        case .insufficientGap:
+            return "Abstand zwischen LT1 und LT2 ist kleiner als 10 bpm."
+        case .aboveMaxHR:
+            return "LT2 liegt nicht unterhalb der maximalen Herzfrequenz."
+        case .lowConfidence:
+            return "Regressionsgüte des Tests zu gering (mind. 4 Punkte und R² ≥ 0,55 nötig)."
+        case .highArtifacts:
+            return "Artefaktquote im Test zu hoch (> 5 %) – Zonen werden nicht automatisch vorgeschlagen."
+        }
+    }
 }
 
 // MARK: - Sleep Raw RR, Historical Baseline & Validation Context

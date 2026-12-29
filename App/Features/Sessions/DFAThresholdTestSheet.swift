@@ -29,6 +29,8 @@ struct DFAThresholdTestSheet: View {
     @State private var testResult: WorkoutAnalytics.DFAThresholdTestResult?
     @State private var savedLastResult: WorkoutAnalytics.DFAThresholdTestResult?
     @State private var statusNote: String?
+    @State private var proposalRejectionReason: String?
+    @State private var proposalActionMessage: String?
 
     @State private var timer: Timer?
     @State private var testStartDate: Date?
@@ -331,6 +333,43 @@ struct DFAThresholdTestSheet: View {
                 }
                 .appHeroCard(gradient: AppTheme.trendsGradient, accent: .green)
 
+                if let proposal = engine.pendingThresholdProposal {
+                    ThresholdZoneProposalCard(
+                        proposal: proposal,
+                        currentConfig: engine.activeZoneConfiguration,
+                        onAccept: {
+                            _ = engine.acceptPendingThresholdProposal(recalculateExistingActivities: false)
+                            proposalActionMessage = "Physiologische Zonen (LT1 \(proposal.anchors.lt1BPM) / LT2 \(proposal.anchors.lt2BPM) bpm) wurden übernommen."
+                        },
+                        onDecline: {
+                            engine.declinePendingThresholdProposal()
+                            proposalActionMessage = "Vorschlag abgelehnt – deine bisherigen Trainingszonen bleiben unverändert."
+                        }
+                    )
+                } else if let actionMsg = proposalActionMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text(actionMsg)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AppTheme.tileBackground, in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
+                } else if let reason = proposalRejectionReason {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(.orange)
+                        Text("Keine Zonen-Anpassung vorgeschlagen: \(reason)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: AppTheme.tileRadius, style: .continuous))
+                }
+
                 VStack(alignment: .leading, spacing: 8) {
                     Text("DFA-α1 vs. Herzfrequenz (Regression)")
                         .font(.headline)
@@ -514,6 +553,8 @@ struct DFAThresholdTestSheet: View {
 
     private func finishAndEvaluate() {
         stopTimer()
+        proposalRejectionReason = nil
+        proposalActionMessage = nil
         if let res = WorkoutAnalytics.computeThresholdTestResult(
             samples: samples,
             activityType: selectedSport
@@ -522,6 +563,10 @@ struct DFAThresholdTestSheet: View {
             savedLastResult = res
             if let data = try? JSONEncoder().encode(res) {
                 UserDefaults.standard.set(data, forKey: Self.savedResultKey)
+            }
+            let eval = engine.submitThresholdTestForProposal(res)
+            if case .failure(let err) = eval {
+                proposalRejectionReason = err.localizedReason
             }
             if voicePromptsEnabled, let lt1 = res.lt1HeartRateBPM {
                 engine.speakCoachAnnouncement("Schwellentest beendet. Deine aerobe Schwelle liegt bei \(lt1) Schlägen pro Minute.")

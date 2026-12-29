@@ -374,6 +374,55 @@ public enum WorkoutAnalytics {
         )
     }
 
+    /// Strictly validates a completed DFA-α1 threshold test before proposing a 5-zone update:
+    /// requires valid LT1 & LT2, `HRrest < LT1 < LT2 < HRmax`, `(LT2 - LT1) >= 10 bpm`,
+    /// `sampleCount >= 4`, `R² >= 0.55`, and low artifact rate (`<= 5%` average & per-sample).
+    public static func evaluateZoneProposal(
+        from result: DFAThresholdTestResult,
+        restingHR: Double?,
+        maxHR: Double
+    ) -> Result<ThresholdZoneProposal, ThresholdValidationError> {
+        guard let lt1 = result.lt1HeartRateBPM, let lt2 = result.lt2HeartRateBPM else {
+            return .failure(.missingThresholds)
+        }
+        guard result.sampleCount >= 4, result.rSquared.isFinite, result.rSquared >= 0.55 else {
+            return .failure(.lowConfidence)
+        }
+        let sampleArtifacts = result.samples.map(\.artifactFraction).filter(\.isFinite)
+        let avgArtifact = sampleArtifacts.isEmpty ? 0.0 : (sampleArtifacts.reduce(0.0, +) / Double(sampleArtifacts.count))
+        let maxArtifact = sampleArtifacts.max() ?? 0.0
+        guard avgArtifact <= 0.05 && maxArtifact <= 0.05 else {
+            return .failure(.highArtifacts)
+        }
+        if let rhr = restingHR, rhr.isFinite, rhr >= 25.0, Double(lt1) <= rhr {
+            return .failure(.belowRestingHR)
+        }
+        guard lt1 < lt2 else {
+            return .failure(.invalidOrder)
+        }
+        guard (lt2 - lt1) >= 10 else {
+            return .failure(.insufficientGap)
+        }
+        guard maxHR.isFinite, Double(lt2) < maxHR else {
+            return .failure(.aboveMaxHR)
+        }
+
+        let anchors = ThresholdAnchors(
+            lt1BPM: lt1,
+            lt2BPM: lt2,
+            testDate: result.date,
+            rSquared: result.rSquared,
+            avgArtifactFraction: avgArtifact,
+            sourceLabel: "DFA-α1-Schwellentest (\(result.activityType.displayName))"
+        )
+        return .success(ThresholdZoneProposal(
+            anchors: anchors,
+            rSquared: result.rSquared,
+            avgArtifactFraction: avgArtifact,
+            sampleCount: result.sampleCount
+        ))
+    }
+
     @inline(__always)
     private static func boxLinearDetrendSSE(
         y: [Double],
@@ -604,19 +653,18 @@ public enum WorkoutAnalytics {
     }
 
     /// Recomputes HR zone durations (Z1–Z5) and Edwards TRIMP from stored `ActivityHRSample`s
-    /// whenever the user updates their personal Maximum Heart Rate or Karvonen zone mode.
+    /// using the active `HRZoneConfiguration` (physiological LT1/LT2, manual LT1/LT2, or %HRmax/Karvonen).
     public static func recomputeZonesAndTRIMP(
         samples: [ActivityHRSample],
         totalDurationSeconds: Double,
-        maxHR: Double,
-        restingHR: Double? = nil
+        configuration: HRZoneConfiguration
     ) -> ActivityZoneBreakdown? {
-        guard !samples.isEmpty, maxHR > 80.0 else { return nil }
+        guard !samples.isEmpty, configuration.maxHR > 80.0 else { return nil }
         let sorted = samples.sorted { $0.t < $1.t }
         var z: [HeartRateZone: Double] = [:]
 
         if sorted.count == 1 {
-            let zone = HeartRateZone.zone(forHeartRate: Double(sorted[0].hr), maxHR: maxHR, restingHR: restingHR)
+            let zone = HeartRateZone.zone(forHeartRate: Double(sorted[0].hr), configuration: configuration)
             z[zone] = max(0, totalDurationSeconds)
         } else {
             var measuredSum = 0.0
@@ -628,7 +676,7 @@ public enum WorkoutAnalytics {
                     dt = min(15.0, max(0.0, sorted[i].t - sorted[i - 1].t))
                 }
                 guard dt > 0 else { continue }
-                let zone = HeartRateZone.zone(forHeartRate: Double(sorted[i].hr), maxHR: maxHR, restingHR: restingHR)
+                let zone = HeartRateZone.zone(forHeartRate: Double(sorted[i].hr), configuration: configuration)
                 z[zone, default: 0] += dt
                 measuredSum += dt
             }
@@ -656,6 +704,22 @@ public enum WorkoutAnalytics {
             zone5Seconds: z5,
             trimpScore: trimp
         )
+    }
+
+    /// Backwards-compatible wrapper for callers passing `maxHR` + optional `restingHR`.
+    public static func recomputeZonesAndTRIMP(
+        samples: [ActivityHRSample],
+        totalDurationSeconds: Double,
+        maxHR: Double,
+        restingHR: Double? = nil
+    ) -> ActivityZoneBreakdown? {
+        let cfg = HRZoneConfiguration(
+            mode: .percentageMaxHR,
+            maxHR: maxHR,
+            restingHR: restingHR,
+            useKarvonenInPercentageMode: restingHR != nil
+        )
+        return recomputeZonesAndTRIMP(samples: samples, totalDurationSeconds: totalDurationSeconds, configuration: cfg)
     }
 
     public static func computeEdwardsTRIMP(
