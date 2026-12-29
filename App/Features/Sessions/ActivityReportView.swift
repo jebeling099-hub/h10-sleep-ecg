@@ -599,6 +599,23 @@ struct ActivityReportView: View {
                         color: goodDrop ? .green : .orange
                     )
                 }
+                let hrTSS = WahooFitnessAnalyzer.computeWorkoutLoad(
+                    workout: WahooFitnessAnalyzer.WorkoutInput(
+                        date: record.startDate,
+                        durationSeconds: record.movingSeconds > 0 ? record.movingSeconds : record.durationSeconds,
+                        avgHR: record.avgHR,
+                        samples: decodedSamples
+                    ),
+                    configuration: engine.activeZoneConfiguration
+                )
+                if hrTSS > 0.5 {
+                    statTile(
+                        title: "Fitness-Last (hrTSS)",
+                        value: "\(Int(hrTSS.rounded()))",
+                        icon: "bolt.heart.fill",
+                        color: .blue
+                    )
+                }
                 if let trimp = record.trimpScore {
                     statTile(
                         title: "Belastung (TRIMP)",
@@ -1563,6 +1580,7 @@ struct ActivityReportView: View {
             routePoints: decodedRoute,
             maxHR: engine.estimatedMaxHR,
             restingHR: engine.zoneRestingHR ?? 58.0,
+            zoneConfiguration: engine.activeZoneConfiguration,
             colorMode: mapColorMode
         )
     }

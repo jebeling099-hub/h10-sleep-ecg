@@ -649,6 +649,7 @@ struct AICoachHubView: View {
             userAge: engine.userAge,
             maxHR: engine.estimatedMaxHR,
             maxHRSourceLabel: "\(engine.maxHRSourceLabel), \(engine.zoneMethodLabel)",
+            zoneConfiguration: engine.activeZoneConfiguration,
             memoryPromptBlock: memoryStore.formattedForPrompt()
         )
     }

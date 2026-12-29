@@ -2543,4 +2543,247 @@ final class H10AnalysisTests: XCTestCase {
         XCTAssertTrue(longResult.totalSleepMinutes.isFinite)
         XCTAssertGreaterThan(longResult.totalSleepMinutes, 600.0)
     }
+
+    func testPhysiologicalLT1LT2ZonesValidationAndSwitching() {
+        let anchors = ThresholdAnchors(
+            lt1BPM: 158,
+            lt2BPM: 186,
+            testDate: Date(timeIntervalSince1970: 1_774_800_000),
+            rSquared: 0.88,
+            avgArtifactFraction: 0.015
+        )
+        var cfg = HRZoneConfiguration(
+            mode: .physiologicalLT,
+            maxHR: 223.0,
+            restingHR: 52.0,
+            useKarvonenInPercentageMode: false,
+            physiologicalAnchors: anchors,
+            manualLT1BPM: 150,
+            manualLT2BPM: 175
+        )
+
+        // 1. Strict monotonicity, gap-free continuity & exact boundaries for HRmax = 223, LT1 = 158, LT2 = 186
+        let r1 = HeartRateZone.zone1.bpmRange(configuration: cfg)
+        let r2 = HeartRateZone.zone2.bpmRange(configuration: cfg)
+        let r3 = HeartRateZone.zone3.bpmRange(configuration: cfg)
+        let r4 = HeartRateZone.zone4.bpmRange(configuration: cfg)
+        let r5 = HeartRateZone.zone5.bpmRange(configuration: cfg)
+
+        XCTAssertEqual(r1, 52...138, "Z1 must end strictly below 88% of LT1 (139)")
+        XCTAssertEqual(r2, 139...158, "Z2 must span 88% of LT1 up to LT1 (158)")
+        XCTAssertEqual(r3, 159...175, "Z3 must span LT1+1 up to LT1 + 0.60*(LT2-LT1) (175)")
+        XCTAssertEqual(r4, 176...186, "Z4 must span Z3+1 up to LT2 (186)")
+        XCTAssertEqual(r5, 187...223, "Z5 must span LT2+1 up to HRmax (223)")
+
+        // Zero gaps & zero overlaps across all 5 zones
+        XCTAssertEqual(r2.lowerBound, r1.upperBound + 1)
+        XCTAssertEqual(r3.lowerBound, r2.upperBound + 1)
+        XCTAssertEqual(r4.lowerBound, r3.upperBound + 1)
+        XCTAssertEqual(r5.lowerBound, r4.upperBound + 1)
+
+        // Every integer HR from HRrest to HRmax maps consistently to its exact zone
+        for bpm in 52...223 {
+            let z = HeartRateZone.zone(forHeartRate: Double(bpm), configuration: cfg)
+            XCTAssertTrue(z.bpmRange(configuration: cfg).contains(bpm), "bpm \(bpm) must fall inside its assigned zone \(z)")
+        }
+
+        // 2. Plausibility & quality validation for DFA-a1 test proposals
+        func makeResult(lt1: Int?, lt2: Int?, r2: Double = 0.85, art: Double = 0.015, count: Int = 8) -> WorkoutAnalytics.DFAThresholdTestResult {
+            let samples = (0..<count).map { i in
+                WorkoutAnalytics.DFAThresholdSample(
+                    timestamp: 1_774_800_000 + Double(i * 30),
+                    stepIndex: i + 1,
+                    heartRate: 130.0 + Double(i * 8),
+                    dfaAlpha1: 0.95 - Double(i) * 0.07,
+                    artifactFraction: art,
+                    rSquared: 0.92
+                )
+            }
+            return WorkoutAnalytics.DFAThresholdTestResult(
+                date: Date(timeIntervalSince1970: 1_774_800_000),
+                activityType: .running,
+                lt1HeartRateBPM: lt1,
+                lt2HeartRateBPM: lt2,
+                slope: -0.01,
+                intercept: 2.33,
+                rSquared: r2,
+                sampleCount: count,
+                samples: samples
+            )
+        }
+
+        // Valid test accepted
+        if case .success(let prop) = WorkoutAnalytics.evaluateZoneProposal(from: makeResult(lt1: 158, lt2: 186), restingHR: 52.0, maxHR: 223.0) {
+            XCTAssertEqual(prop.anchors.lt1BPM, 158)
+            XCTAssertEqual(prop.anchors.lt2BPM, 186)
+        } else {
+            XCTFail("Valid LT1=158 / LT2=186 test must produce a valid proposal")
+        }
+
+        // Reject LT1 >= LT2
+        XCTAssertEqual(
+            WorkoutAnalytics.evaluateZoneProposal(from: makeResult(lt1: 175, lt2: 175), restingHR: 52.0, maxHR: 223.0),
+            .failure(.invalidOrder)
+        )
+        // Reject gap < 10 bpm
+        XCTAssertEqual(
+            WorkoutAnalytics.evaluateZoneProposal(from: makeResult(lt1: 160, lt2: 168), restingHR: 52.0, maxHR: 223.0),
+            .failure(.insufficientGap)
+        )
+        // Reject LT1 <= HRrest
+        XCTAssertEqual(
+            WorkoutAnalytics.evaluateZoneProposal(from: makeResult(lt1: 50, lt2: 160), restingHR: 52.0, maxHR: 223.0),
+            .failure(.belowRestingHR)
+        )
+        // Reject LT2 >= HRmax
+        XCTAssertEqual(
+            WorkoutAnalytics.evaluateZoneProposal(from: makeResult(lt1: 158, lt2: 223), restingHR: 52.0, maxHR: 223.0),
+            .failure(.aboveMaxHR)
+        )
+        // Reject high artifact rate (> 5%)
+        XCTAssertEqual(
+            WorkoutAnalytics.evaluateZoneProposal(from: makeResult(lt1: 158, lt2: 186, art: 0.08), restingHR: 52.0, maxHR: 223.0),
+            .failure(.highArtifacts)
+        )
+        // Reject low R² (< 0.55)
+        XCTAssertEqual(
+            WorkoutAnalytics.evaluateZoneProposal(from: makeResult(lt1: 158, lt2: 186, r2: 0.40), restingHR: 52.0, maxHR: 223.0),
+            .failure(.lowConfidence)
+        )
+
+        // 3. Clean switching back to %HRmax without losing stored physiological anchors
+        cfg.mode = .percentageMaxHR
+        XCTAssertFalse(cfg.isUsingPhysiologicalZones)
+        XCTAssertEqual(cfg.physiologicalAnchors, anchors, "Switching to %HRmax must preserve stored LT1/LT2 anchors")
+        let pctZ2 = HeartRateZone.zone2.bpmRange(configuration: cfg)
+        XCTAssertEqual(pctZ2, HeartRateZone.zone2.bpmRange(maxHR: 223.0, restingHR: nil))
+
+        // Switching back to physiological restores exact LT1/LT2 ranges immediately
+        cfg.mode = .physiologicalLT
+        XCTAssertTrue(cfg.isUsingPhysiologicalZones)
+        XCTAssertEqual(HeartRateZone.zone2.bpmRange(configuration: cfg), 139...158)
+    }
+
+    func testWahooFitnessScoreCalibrationProgressionAbstinenceAndMultiWorkout() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Europe/Berlin") ?? .current
+        let today = cal.startOfDay(for: Date(timeIntervalSince1970: 1_774_900_000))
+
+        let anchors = ThresholdAnchors(
+            lt1BPM: 158,
+            lt2BPM: 186,
+            testDate: today,
+            rSquared: 0.90,
+            avgArtifactFraction: 0.01
+        )
+        let cfg = HRZoneConfiguration(
+            mode: .physiologicalLT,
+            maxHR: 223.0,
+            restingHR: 52.0,
+            useKarvonenInPercentageMode: false,
+            physiologicalAnchors: anchors
+        )
+
+        // 1. Threshold Calibration: 60 min constant at LT2 (186 bpm, HRmax = 223) -> Load ≈ 100.0 (±1.0)
+        let baseTs: Timestamp = today.timeIntervalSince1970 + 3600.0
+        let lt2Samples: [ActivityHRSample] = (0...1200).map { i in
+            ActivityHRSample(t: baseTs + Double(i) * 3.0, hr: 186)
+        }
+        let oneHourAtLT2 = WahooFitnessAnalyzer.WorkoutInput(
+            date: today,
+            durationSeconds: 3600.0,
+            avgHR: 186.0,
+            samples: lt2Samples
+        )
+        let loadTimeSeries = WahooFitnessAnalyzer.computeWorkoutLoad(workout: oneHourAtLT2, configuration: cfg)
+        XCTAssertEqual(loadTimeSeries, 100.0, accuracy: 1.0, "60 min constant at LT2 series must yield ~100 hrTSS")
+
+        // Fallback (no samples, avgHR = LT2, 60 min) must also yield ~100.0
+        let oneHourFallback = WahooFitnessAnalyzer.WorkoutInput(
+            date: today,
+            durationSeconds: 3600.0,
+            avgHR: 186.0,
+            samples: []
+        )
+        let loadFallback = WahooFitnessAnalyzer.computeWorkoutLoad(workout: oneHourFallback, configuration: cfg)
+        XCTAssertEqual(loadFallback, 100.0, accuracy: 1.0, "60 min avgHR fallback at LT2 must yield ~100 hrTSS")
+
+        // Fallback LT2 = 85% HRmax when no physiological LT2 is active (0.85 * 223 ≈ 190 bpm)
+        let fallbackCfg = HRZoneConfiguration(mode: .percentageMaxHR, maxHR: 223.0, restingHR: nil)
+        let physFallback = WahooFitnessAnalyzer.resolvePhysiology(configuration: fallbackCfg)
+        XCTAssertFalse(physFallback.isThresholdCalibrated)
+        XCTAssertEqual(physFallback.lt2HR, 190.0, accuracy: 1.0)
+
+        // 2. Consistent Training: 14 days with daily Load = 60 (36 min at LT2 = 2160 s) -> strictly monotonic rise
+        var fourteenWorkouts: [WahooFitnessAnalyzer.WorkoutInput] = []
+        for offset in stride(from: 13, through: 0, by: -1) {
+            let d = cal.date(byAdding: .day, value: -offset, to: today)!
+            fourteenWorkouts.append(
+                WahooFitnessAnalyzer.WorkoutInput(date: d, durationSeconds: 2160.0, avgHR: 186.0, samples: [])
+            )
+        }
+        let buildSummary = WahooFitnessAnalyzer.analyze(
+            workouts: fourteenWorkouts,
+            configuration: cfg,
+            now: today,
+            calendar: cal
+        )
+        XCTAssertEqual(buildSummary.timeline.count, 14)
+        for i in 1..<buildSummary.timeline.count {
+            XCTAssertGreaterThan(
+                buildSummary.timeline[i].fitness,
+                buildSummary.timeline[i - 1].fitness,
+                "Fitnessscore must rise monotonically on every training day (day \(i))"
+            )
+        }
+        XCTAssertEqual(buildSummary.status, .building)
+        XCTAssertGreaterThan(buildSummary.delta7Days, 5.0)
+
+        // 3. Abstinence Decay: initialFitnessSeed = 50, followed by 14 rest days with Load = 0 -> ~50 * (41/42)^14 ≈ 35.66
+        let restStart = cal.date(byAdding: .day, value: -13, to: today)! // 14 calendar days inclusive through `today`
+        let decaySummary = WahooFitnessAnalyzer.analyze(
+            workouts: [],
+            configuration: cfg,
+            initialFitnessSeed: 50.0,
+            seedStartDate: restStart,
+            now: today,
+            calendar: cal
+        )
+        let expected14dDecay = 50.0 * pow(41.0 / 42.0, 14.0) // ≈ 35.6584
+        XCTAssertEqual(decaySummary.timeline.count, 14)
+        XCTAssertEqual(decaySummary.currentFitness, expected14dDecay, accuracy: 0.15,
+                       "14 rest days from CTL 50 must decay to ~35.7")
+        XCTAssertEqual(decaySummary.status, .detraining)
+        XCTAssertLessThan(decaySummary.delta7Days, -5.0)
+
+        // 4. Multiple Workouts on Same Calendar Day & Edge-Case Safety
+        let morningHalf = WahooFitnessAnalyzer.WorkoutInput(
+            date: today.addingTimeInterval(8 * 3600),
+            durationSeconds: 1800.0,
+            avgHR: 186.0
+        )
+        let eveningHalf = WahooFitnessAnalyzer.WorkoutInput(
+            date: today.addingTimeInterval(18 * 3600),
+            durationSeconds: 1800.0,
+            avgHR: 186.0
+        )
+        let doubleDaySummary = WahooFitnessAnalyzer.analyze(
+            workouts: [morningHalf, eveningHalf],
+            configuration: cfg,
+            now: today,
+            calendar: cal
+        )
+        XCTAssertEqual(doubleDaySummary.timeline.count, 1)
+        XCTAssertEqual(doubleDaySummary.timeline[0].workoutCount, 2)
+        XCTAssertEqual(doubleDaySummary.timeline[0].dailyLoad, 100.0, accuracy: 0.5,
+                       "Two 30-min LT2 sessions on the same day must sum to 100 hrTSS")
+        XCTAssertEqual(doubleDaySummary.currentFitness, 100.0 / 42.0, accuracy: 0.05)
+
+        // Degenerate zero/NaN edge cases must never yield NaN/Infinity
+        let zeroLoad = WahooFitnessAnalyzer.computeWorkoutLoad(
+            workout: WahooFitnessAnalyzer.WorkoutInput(date: today, durationSeconds: 0, avgHR: .nan),
+            configuration: fallbackCfg
+        )
+        XCTAssertEqual(zeroLoad, 0.0)
+    }
 }

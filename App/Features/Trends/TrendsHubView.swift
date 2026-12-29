@@ -35,6 +35,7 @@ struct TrendsHubView: View {
     @State private var barMetric: ActivityBarMetric = .km
 
     @State private var cachedLoadSummary: TrainingLoadSummary?
+    @State private var cachedFitnessSummary: WahooFitnessSummary?
     @State private var cachedThresholdVO2: ThresholdAndVO2Summary?
     @State private var cachedSynergy: TrainingSleepSynergySummary?
     @State private var cachedActivitySummaries: [ActivitySummaryAnalyzer.WorkoutSummaryInput] = []
@@ -42,7 +43,9 @@ struct TrendsHubView: View {
     private var analyticsCacheKey: String {
         let sleepPart = "\(sleepSessions.count)-\(sleepSessions.first?.id.uuidString ?? "none")-\(sleepSessions.first?.score ?? -1)"
         let activityPart = "\(activities.count)-\(activities.first?.id.uuidString ?? "none")-\(activities.first?.endDate?.timeIntervalSince1970 ?? 0)"
-        return "\(sleepPart)|\(activityPart)|\(engine.userAge)|\(Int(engine.estimatedMaxHR.rounded()))|\(Int(engine.effectiveRestingHR.rounded()))"
+        let zoneCfg = engine.activeZoneConfiguration
+        let lt2Part = "\(zoneCfg.mode.rawValue)-\(zoneCfg.validatedActiveAnchors?.lt2 ?? 0)-\(zoneCfg.useKarvonenInPercentageMode)"
+        return "\(sleepPart)|\(activityPart)|\(engine.userAge)|\(Int(engine.estimatedMaxHR.rounded()))|\(Int(engine.effectiveRestingHR.rounded()))|\(lt2Part)"
     }
 
     private var completedSleeps: [SleepSessionRecord] {
@@ -85,6 +88,11 @@ struct TrendsHubView: View {
                 cachedThresholdVO2 = computeThresholdAndVO2()
                 cachedSynergy = computeSynergy()
                 cachedActivitySummaries = buildActivitySummaryInputs()
+                let workoutInputs = buildFitnessWorkoutInputs()
+                let zoneCfg = engine.activeZoneConfiguration
+                cachedFitnessSummary = await Task.detached(priority: .userInitiated) {
+                    WahooFitnessAnalyzer.analyze(workouts: workoutInputs, configuration: zoneCfg)
+                }.value
             }
         }
     }
@@ -93,8 +101,10 @@ struct TrendsHubView: View {
 
     private var synergyTabContent: some View {
         let loadSummary = cachedLoadSummary ?? computeTrainingLoad()
+        let fitnessSummary = cachedFitnessSummary ?? computeWahooFitnessSync()
         let thresholdVO2 = cachedThresholdVO2 ?? computeThresholdAndVO2()
         let synergy = cachedSynergy ?? computeSynergy()
+        let fitDelta = String(format: "%+.1f (7 T)", fitnessSummary.delta7Days).replacingOccurrences(of: ".", with: ",")
 
         return VStack(spacing: 16) {
             // Hero Synergy Overview Card
@@ -111,6 +121,13 @@ struct TrendsHubView: View {
 
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 12)], spacing: 12) {
                     AppMetricTile(
+                        title: "Fitnessscore (CTL)",
+                        value: "\(Int(fitnessSummary.currentFitness.rounded()))",
+                        icon: "bolt.heart.fill",
+                        color: .blue,
+                        subtitle: "\(fitnessSummary.status.displayName) · \(fitDelta)"
+                    )
+                    AppMetricTile(
                         title: "Aerobe Schwelle (LT1)",
                         value: thresholdVO2.lt1HeartRateBPM.map { "\($0) bpm" } ?? "–",
                         icon: "gauge.with.dots.needle.33percent",
@@ -123,13 +140,6 @@ struct TrendsHubView: View {
                         icon: "lungs.fill",
                         color: .teal,
                         subtitle: vo2DeltaText(thresholdVO2.vo2Delta30Days)
-                    )
-                    AppMetricTile(
-                        title: "7 T TRIMP",
-                        value: "\(Int(loadSummary.trimp7Days.rounded()))",
-                        icon: "flame.fill",
-                        color: .orange,
-                        subtitle: "Wochen-Belastung"
                     )
                     AppMetricTile(
                         title: "Ruhepuls (14 T)",
@@ -474,7 +484,7 @@ struct TrendsHubView: View {
     // MARK: - 2. TRAINING TAB (CTL/ATL/TSB, Weekly/Monthly Bars, Personal Bests)
 
     private var trainingTabContent: some View {
-        let load = cachedLoadSummary ?? computeTrainingLoad()
+        let fitness = cachedFitnessSummary ?? computeWahooFitnessSync()
         let summaryInputs = cachedActivitySummaries
         let buckets = barPeriod == .weeks
             ? ActivitySummaryAnalyzer.weeklyBuckets(workouts: summaryInputs, weeks: 8)
@@ -482,65 +492,8 @@ struct TrendsHubView: View {
         let pbs = ActivitySummaryAnalyzer.personalBests(workouts: summaryInputs)
 
         return VStack(spacing: 16) {
-            // Fitness / Fatigue / Form (CTL / ATL / TSB) Card
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    AppSectionHeader(
-                        title: "Fitness, Ermüdung & Form",
-                        icon: "flame.fill",
-                        color: .orange,
-                        subtitle: "TRIMP-Belastungsbilanz (42 T / 7 T)"
-                    )
-                    AppBadgePill(text: load.status.displayName, color: loadStatusColor(load.status))
-                }
-
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 10)], spacing: 10) {
-                    AppMetricTile(title: "Fitness (CTL)", value: "\(Int(load.currentCTL.rounded()))", icon: "chart.line.uptrend.xyaxis", color: .blue)
-                    AppMetricTile(title: "Ermüdung (ATL)", value: "\(Int(load.currentATL.rounded()))", icon: "bolt.fill", color: .orange)
-                    AppMetricTile(title: "Form (TSB)", value: String(format: "%+.0f", load.currentTSB), icon: "sparkles", color: load.currentTSB >= 0 ? .green : .purple)
-                    AppMetricTile(title: "7 T TRIMP", value: "\(Int(load.trimp7Days.rounded()))", icon: "calendar", color: .red)
-                }
-
-                if load.timeline.contains(where: { $0.dailyTRIMP > 0 }) {
-                    Chart {
-                        ForEach(load.timeline) { pt in
-                            LineMark(
-                                x: .value("Tag", pt.date),
-                                y: .value("Wert", pt.ctl),
-                                series: .value("Metrik", "Fitness (CTL)")
-                            )
-                            .foregroundStyle(.blue)
-                            .lineStyle(StrokeStyle(lineWidth: 2.2))
-
-                            LineMark(
-                                x: .value("Tag", pt.date),
-                                y: .value("Wert", pt.atl),
-                                series: .value("Metrik", "Ermüdung (ATL)")
-                            )
-                            .foregroundStyle(.orange)
-                            .lineStyle(StrokeStyle(lineWidth: 1.8, dash: [4, 3]))
-                        }
-                    }
-                    .chartLegend(position: .bottom)
-                    .frame(height: 170)
-
-                    HStack(spacing: 14) {
-                        Label("Fitness (42 T)", systemImage: "line.diagonal")
-                            .foregroundStyle(.blue)
-                        Label("Ermüdung (7 T)", systemImage: "line.diagonal")
-                            .foregroundStyle(.orange)
-                        Spacer()
-                        Text(String(format: "ACWR: %.2f", load.currentACWR).replacingOccurrences(of: ".", with: ","))
-                            .foregroundStyle(loadStatusColor(load.status))
-                    }
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                } else {
-                    Text("Noch keine Trainingsbelastung (TRIMP) in den letzten 42 Tagen vorhanden.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .appCard(accent: .orange)
+            // Wahoo / Banister Fitnessscore (hrTSS-calibrated CTL / ATL / Form)
+            WahooFitnessScoreCard(summary: fitness)
 
             // Weekly / Monthly Bar Chart Card
             VStack(alignment: .leading, spacing: 14) {
@@ -898,6 +851,24 @@ struct TrendsHubView: View {
     }
 
     // MARK: - Analytics Builders
+
+    private func buildFitnessWorkoutInputs() -> [WahooFitnessAnalyzer.WorkoutInput] {
+        completedActivities.map { act in
+            WahooFitnessAnalyzer.WorkoutInput(
+                date: act.startDate,
+                durationSeconds: act.movingSeconds > 0 ? act.movingSeconds : act.durationSeconds,
+                avgHR: act.avgHR,
+                samples: act.hrSamples
+            )
+        }
+    }
+
+    private func computeWahooFitnessSync() -> WahooFitnessSummary {
+        WahooFitnessAnalyzer.analyze(
+            workouts: buildFitnessWorkoutInputs(),
+            configuration: engine.activeZoneConfiguration
+        )
+    }
 
     private func computeTrainingLoad() -> TrainingLoadSummary {
         let inputs = completedActivities.map {

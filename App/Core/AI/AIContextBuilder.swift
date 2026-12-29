@@ -65,6 +65,7 @@ enum AIContextBuilder {
         userAge: Int,
         maxHR: Double,
         maxHRSourceLabel: String,
+        zoneConfiguration: HRZoneConfiguration? = nil,
         memoryPromptBlock: String
     ) -> String {
         var lines: [String] = []
@@ -138,6 +139,29 @@ enum AIContextBuilder {
             lines.append(String(
                 format: "Trainingsbelastung: Fitness (CTL 42T) %.0f | Ermüdung (ATL 7T) %.0f | Form (TSB) %+.0f | ACWR %.2f (%@)%@%@",
                 loadSummary.currentCTL, loadSummary.currentATL, loadSummary.currentTSB, loadSummary.currentACWR, loadSummary.status.displayName, recPart, calPart
+            ))
+
+            let fitnessInputs = activities.filter { $0.endDate != nil }.map { act in
+                WahooFitnessAnalyzer.WorkoutInput(
+                    date: act.startDate,
+                    durationSeconds: act.movingSeconds > 0 ? act.movingSeconds : act.durationSeconds,
+                    avgHR: act.avgHR,
+                    samples: act.hrSamples
+                )
+            }
+            let effectiveZoneCfg = zoneConfiguration ?? HRZoneConfiguration(maxHR: maxHR)
+            let wahooFitness = WahooFitnessAnalyzer.analyze(
+                workouts: fitnessInputs,
+                configuration: effectiveZoneCfg
+            )
+            lines.append(String(
+                format: "Wahoo-Fitnessscore (hrTSS-kalibriert auf %@): %.1f (%@, 7T-Trend %+.1f) | Ermüdung %.1f | Form %+.1f",
+                wahooFitness.lt2SourceLabel,
+                wahooFitness.currentFitness,
+                wahooFitness.status.displayName,
+                wahooFitness.delta7Days,
+                wahooFitness.currentFatigue,
+                wahooFitness.currentForm
             ))
 
             let latestActs = recentActs.prefix(5).map { a -> String in
