@@ -226,7 +226,7 @@ final class SmartAlarmAudioEngine {
 
         let configChange = center.addObserver(
             forName: .AVAudioEngineConfigurationChange,
-            object: audioEngine,
+            object: engine,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in

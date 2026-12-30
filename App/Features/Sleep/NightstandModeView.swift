@@ -242,8 +242,6 @@ struct NightstandModeView: View {
             }
         }
         .onDisappear {
-            exitHoldTask?.cancel()
-            exitHoldTask = nil
             UIApplication.shared.isIdleTimerDisabled = false
             restoreScreenBrightnessAtomically()
             if engine.isSmartAlarmDemoActive {

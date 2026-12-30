@@ -20,7 +20,7 @@ struct SleepReportView: View {
     @State private var isDeleting = false
     @State private var cachedTitle: String = "Schlafbericht"
     @State private var cachedInsights: SleepNightInsights?
-    @State private var cachedHammock: SleepHammockResult?
+    @State private var cachedHammock: SleepHammockAnalysis?
     @State private var selectedSleepDate: Date?
     @State private var selectedCurveMetric: OvernightCurveMetric = .heartRate
     @State private var animatedScore: Int = 0

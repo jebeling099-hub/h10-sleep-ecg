@@ -877,7 +877,7 @@ final class AppEngine {
             try modelContainer.mainContext.save()
         } catch {
             storageErrorMessage = "Schlafsession konnte nicht gespeichert werden: \(error.localizedDescription)"
-            return nil
+            return
         }
         refreshMeasuredRestingHR()
 
@@ -961,7 +961,7 @@ final class AppEngine {
             try modelContainer.mainContext.save()
         } catch {
             storageErrorMessage = "Schlafsession konnte nicht gespeichert werden: \(error.localizedDescription)"
-            return nil
+            return
         }
         refreshMeasuredRestingHR()
         AppSyncManager.shared.syncIfConfigured(context: modelContainer.mainContext, silent: true)
@@ -3039,11 +3039,11 @@ final class AppEngine {
         }
         if let history, !history.isEmpty {
             var merged = thresholdHistory
-            let existingDates = Set(merged.map { $0.measuredAt })
-            for item in history where !existingDates.contains(item.measuredAt) {
+            let existingDates = Set(merged.map { $0.testDate })
+            for item in history where !existingDates.contains(item.testDate) {
                 merged.append(item)
             }
-            merged.sort { $0.measuredAt > $1.measuredAt }
+            merged.sort { $0.testDate > $1.testDate }
             thresholdHistory = merged
             if let data = try? JSONEncoder().encode(merged) {
                 userDefaults.set(data, forKey: DefaultsKey.thresholdHistory)
@@ -3083,10 +3083,8 @@ final class AppEngine {
                     record.minHR = validHRs.min()
                 }
             }
-            if record.cardiacDriftPercent == nil && record.hrSamples.count >= 10 {
-                let hrSeries = record.hrSamples.map { (t: $0.t, hr: Double($0.hr)) }
-                let spdSeries = record.routePoints.map { (t: $0.t, speed: $0.speed) }
-                record.cardiacDriftPercent = WorkoutAnalytics.computeCardiacDrift(hrSamples: hrSeries, speedSamples: spdSeries)
+            if record.cardiacDriftPercent == nil && record.routePoints.count >= 10 {
+                record.cardiacDriftPercent = WorkoutAnalytics.computeCardiacDriftPercent(points: record.routePoints)
             }
             if record.trimpScore == nil {
                 let zTotal = record.zone1Seconds + record.zone2Seconds + record.zone3Seconds + record.zone4Seconds + record.zone5Seconds
