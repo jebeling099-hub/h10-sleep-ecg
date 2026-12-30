@@ -205,11 +205,27 @@ struct DFAThresholdTestSheet: View {
                             color: .orange
                         )
                     }
-                    Button("Auswertung erneut ansehen") {
-                        testResult = prev
-                        phase = .result
+                    HStack(spacing: 12) {
+                        Button("Auswertung ansehen") {
+                            testResult = prev
+                            proposalRejectionReason = nil
+                            proposalActionMessage = nil
+                            phase = .result
+                        }
+                        .font(.caption.weight(.semibold))
+
+                        Spacer()
+
+                        Button {
+                            recalculateSavedResult(prev)
+                        } label: {
+                            Label("Neu berechnen", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.teal)
+                        .controlSize(.small)
                     }
-                    .font(.caption.weight(.semibold))
                 }
                 .appCard()
             }
@@ -393,18 +409,33 @@ struct DFAThresholdTestSheet: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("DFA-α1 vs. Herzfrequenz (Regression)")
                         .font(.headline)
+                    Text("Regression im linearen Übergangsbereich (α1 = 0,35–1,05), damit hohe Anfangsplateaus die Schwellen nicht nach oben verzerren.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     thresholdScatterChart(samples: res.samples, result: res)
                 }
                 .appCard()
 
-                Button {
-                    phase = .setup
-                } label: {
-                    Label("Neuen Test starten", systemImage: "arrow.clockwise")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+                HStack(spacing: 12) {
+                    Button {
+                        recalculateSavedResult(res)
+                    } label: {
+                        Label("Neu berechnen", systemImage: "arrow.triangle.2.circlepath")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.teal)
+
+                    Button {
+                        phase = .setup
+                    } label: {
+                        Label("Neuen Test starten", systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
             }
         } else {
             VStack(spacing: 12) {
@@ -548,17 +579,38 @@ struct DFAThresholdTestSheet: View {
     }
 
     private func sampleDFA(at now: Date) {
+        // Wait for step-change settling so the 120-s RR window reflects the current step instead of
+        // mixing the previous (easier) step with the new higher heart rate.
+        let minStepSettleSec = 60
+        if stepElapsedSec < minStepSettleSec || totalElapsedSec < 60 {
+            let remaining = max(0, minStepSettleSec - stepElapsedSec)
+            if currentStep >= 2 && remaining > 0 {
+                statusNote = "Einschwingphase nach Stufenwechsel (noch \(remaining) s) – Messpunkt wird danach erfasst."
+            }
+            return
+        }
+
         let rrHistory = engine.rrHistory
         guard let anchorT = rrHistory.last?.t else { return }
         let cutoff = anchorT - 120.0
-        let windowRRs = rrHistory.filter { $0.t >= cutoff }.map(\.ms)
-        if let res = WorkoutAnalytics.computeDFAResult(rrMs: windowRRs) {
+        let cleanWindowRRs = rrHistory
+            .filter { $0.t >= cutoff }
+            .map(\.ms)
+            .filter { $0.isFinite && $0 >= RRFiltering.minPhysiologicalRRMs && $0 <= RRFiltering.maxPhysiologicalRRMs }
+        guard !cleanWindowRRs.isEmpty else { return }
+
+        // Pair DFA-alpha1 with the exact mean HR of the same 120-s RR window (not instantaneous HR).
+        let meanRRMs = cleanWindowRRs.reduce(0.0, +) / Double(cleanWindowRRs.count)
+        guard meanRRMs.isFinite, meanRRMs > 0 else { return }
+        let windowMeanHR = 60_000.0 / meanRRMs
+
+        if let res = WorkoutAnalytics.computeDFAResult(rrMs: cleanWindowRRs) {
             latestDFAResult = res
-            if let hr = engine.heartRate, hr >= 70 {
+            if windowMeanHR >= 70.0 && windowMeanHR <= 235.0 {
                 let sample = WorkoutAnalytics.DFAThresholdSample(
                     timestamp: now.timeIntervalSince1970,
                     stepIndex: currentStep,
-                    heartRate: Double(hr),
+                    heartRate: windowMeanHR,
                     dfaAlpha1: res.alpha1,
                     artifactFraction: res.artifactFraction,
                     rSquared: res.rSquared
@@ -569,6 +621,33 @@ struct DFAThresholdTestSheet: View {
         } else if totalElapsedSec >= 90 {
             statusNote = "Aktuelles Fenster verworfen (> 5 % Artefakte oder < 100 Schläge) – Gurt prüfen & gleichmäßig weiterlaufen."
         }
+    }
+
+    private func recalculateSavedResult(_ existing: WorkoutAnalytics.DFAThresholdTestResult) {
+        proposalRejectionReason = nil
+        proposalActionMessage = nil
+        guard let recalculated = WorkoutAnalytics.computeThresholdTestResult(
+            samples: existing.samples,
+            activityType: existing.activityType,
+            date: existing.date
+        ) else {
+            proposalRejectionReason = "Nicht genug saubere Messpunkte für eine Neuberechnung."
+            testResult = existing
+            phase = .result
+            return
+        }
+        testResult = recalculated
+        savedLastResult = recalculated
+        if let data = try? JSONEncoder().encode(recalculated) {
+            UserDefaults.standard.set(data, forKey: Self.savedResultKey)
+        }
+        let eval = engine.submitThresholdTestForProposal(recalculated)
+        if case .failure(let err) = eval {
+            proposalRejectionReason = err.localizedReason
+        } else {
+            proposalActionMessage = "Mit dem linearen Übergangsbereich (α1 = 0,35–1,05) neu berechnet."
+        }
+        phase = .result
     }
 
     private func finishAndEvaluate() {

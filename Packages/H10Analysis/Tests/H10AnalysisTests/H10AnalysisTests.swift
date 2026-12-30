@@ -2667,6 +2667,35 @@ final class H10AnalysisTests: XCTestCase {
         cfg.mode = .physiologicalLT
         XCTAssertTrue(cfg.isUsingPhysiologicalZones)
         XCTAssertEqual(HeartRateZone.zone2.bpmRange(configuration: cfg), 139...158)
+
+        // 4. Transition-zone regression (alpha1 in 0.35...1.05) ignores high low-intensity plateaus (> 1.1)
+        var curvedSamples: [WorkoutAnalytics.DFAThresholdSample] = []
+        let curvedPairs: [(hr: Double, a1: Double)] = [
+            (168, 1.50), (170, 1.42), (174, 1.38), (178, 1.30),
+            (180, 0.95), (185, 0.75), (190, 0.67), (195, 0.58),
+            (200, 0.50), (205, 0.42), (210, 0.36)
+        ]
+        for (idx, p) in curvedPairs.enumerated() {
+            curvedSamples.append(WorkoutAnalytics.DFAThresholdSample(
+                timestamp: 1_774_800_000.0 + Double(idx * 15),
+                stepIndex: (idx / 2) + 1,
+                heartRate: p.hr,
+                dfaAlpha1: p.a1,
+                artifactFraction: 0.0,
+                rSquared: 0.95
+            ))
+        }
+        if let res = WorkoutAnalytics.computeThresholdTestResult(samples: curvedSamples, activityType: .running) {
+            XCTAssertEqual(res.sampleCount, curvedPairs.count)
+            XCTAssertNotNil(res.lt1HeartRateBPM)
+            XCTAssertNotNil(res.lt2HeartRateBPM)
+            if let lt1 = res.lt1HeartRateBPM, let lt2 = res.lt2HeartRateBPM {
+                XCTAssertLessThanOrEqual(abs(lt1 - 186), 2, "LT1 should track transition zone (~186), got \(lt1)")
+                XCTAssertLessThanOrEqual(abs(lt2 - 200), 2, "LT2 should track transition zone (~200), got \(lt2)")
+            }
+        } else {
+            XCTFail("Curved ramp test must produce a valid transition-zone regression result")
+        }
     }
 
     func testWahooFitnessScoreCalibrationProgressionAbstinenceAndMultiWorkout() {

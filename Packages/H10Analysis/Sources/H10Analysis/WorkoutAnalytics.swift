@@ -311,6 +311,10 @@ public enum WorkoutAnalytics {
 
     /// Fits an OLS linear regression `DFA-alpha1 = intercept + slope * HR` across clean ramp-test samples
     /// (`artifactFraction <= 0.05`) to estimate LT1 (`alpha1 = 0.75`) and LT2 (`alpha1 = 0.50`) in bpm.
+    ///
+    /// Following Rogers & Gronwald's DFA-alpha1 guidance, the regression targets the physiologically
+    /// linear transition zone (`alpha1` in `0.35...1.05`) so high low-intensity plateaus (`> 1.1`)
+    /// do not bias LT1/LT2 upward. Falls back to `0.25...1.20` and then all valid samples when needed.
     public static func computeThresholdTestResult(
         samples: [DFAThresholdSample],
         activityType: ActivityType,
@@ -323,19 +327,38 @@ public enum WorkoutAnalytics {
         }
         guard valid.count >= 4 else { return nil }
 
-        let hrs = valid.map(\.heartRate)
-        guard let minHR = hrs.min(), let maxHR = hrs.max(), (maxHR - minHR) >= 12.0 else {
+        let allHrs = valid.map(\.heartRate)
+        guard let allMinHR = allHrs.min(), let allMaxHR = allHrs.max(), (allMaxHR - allMinHR) >= 12.0 else {
             return nil
         }
 
-        let n = Double(valid.count)
-        let meanX = hrs.reduce(0.0, +) / n
-        let meanY = valid.map(\.dfaAlpha1).reduce(0.0, +) / n
+        func hasSufficientSpread(_ subset: [DFAThresholdSample], minSpan: Double) -> Bool {
+            guard subset.count >= 4 else { return false }
+            let hrs = subset.map(\.heartRate)
+            guard let lo = hrs.min(), let hi = hrs.max() else { return false }
+            return (hi - lo) >= minSpan
+        }
+
+        let primaryZone = valid.filter { $0.dfaAlpha1 >= 0.35 && $0.dfaAlpha1 <= 1.05 }
+        let widerZone = valid.filter { $0.dfaAlpha1 >= 0.25 && $0.dfaAlpha1 <= 1.20 }
+        let fitSet: [DFAThresholdSample]
+        if hasSufficientSpread(primaryZone, minSpan: 10.0) {
+            fitSet = primaryZone
+        } else if hasSufficientSpread(widerZone, minSpan: 10.0) {
+            fitSet = widerZone
+        } else {
+            fitSet = valid
+        }
+
+        let fitHrs = fitSet.map(\.heartRate)
+        let n = Double(fitSet.count)
+        let meanX = fitHrs.reduce(0.0, +) / n
+        let meanY = fitSet.map(\.dfaAlpha1).reduce(0.0, +) / n
 
         var num = 0.0
         var den = 0.0
         var ssTot = 0.0
-        for s in valid {
+        for s in fitSet {
             let dx = s.heartRate - meanX
             let dy = s.dfaAlpha1 - meanY
             num += dx * dy
@@ -349,7 +372,7 @@ public enum WorkoutAnalytics {
         let intercept = meanY - slope * meanX
 
         var ssRes = 0.0
-        for s in valid {
+        for s in fitSet {
             let err = s.dfaAlpha1 - (intercept + slope * s.heartRate)
             ssRes += err * err
         }
