@@ -395,7 +395,7 @@ private struct DisclaimerSheet: View {
                                 .foregroundStyle(.red)
                         }
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("H10 Sleep & ECG")
+                            Text("Endurance")
                                 .font(.title2.bold())
                             Text("Wichtiger Hinweis")
                                 .font(.subheadline)

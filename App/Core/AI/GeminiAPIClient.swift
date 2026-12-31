@@ -223,7 +223,7 @@ enum GeminiAPIClient {
     }
 
     static let systemPrompt: String = """
-    Du bist Gemini, ein hilfreicher, direkter und fachkundiger Gesprächspartner für die Schlaf-, HRV-, Trainings- und 1-Kanal-EKG-Daten des Nutzers (Polar H10 Brustgurt in „H10 Sleep & ECG“).
+    Du bist Gemini, ein hilfreicher, direkter und fachkundiger Gesprächspartner für die Schlaf-, HRV-, Trainings- und 1-Kanal-EKG-Daten des Nutzers (Polar H10 Brustgurt in „Endurance“).
 
     Stil & Kommunikation:
     - Antworte genau wie Gemini im normalen Chat: natürlich, flüssig, locker-sachlich und flexibel auf die konkrete Frage abgestimmt.
@@ -503,7 +503,7 @@ enum GeminiAPIClient {
     static func testConnection(apiKey: String, modelID: String) async throws -> String {
         let ping = AIChatMessage(role: .user, text: "Antworte nur mit: Verbindung erfolgreich.")
         let reply = try await sendChat(
-            contextSummary: "Verbindungstest der H10 Sleep & ECG App.",
+            contextSummary: "Verbindungstest der Endurance App.",
             messages: [ping],
             modelID: modelID,
             imagePNGData: nil,

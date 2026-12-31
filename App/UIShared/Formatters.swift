@@ -150,7 +150,7 @@ enum DisclaimerCopy {
     static let shortNotice = "Kein Medizinprodukt – alle Auswertungen dienen nur der persönlichen Information und ersetzen keine ärztliche Diagnose."
 
     static let fullText = """
-    H10 Sleep & ECG ist kein Medizinprodukt und nicht für medizinische Diagnosen, Behandlungen oder die Überwachung lebensbedrohlicher Zustände zugelassen.
+    Endurance ist kein Medizinprodukt und nicht für medizinische Diagnosen, Behandlungen oder die Überwachung lebensbedrohlicher Zustände zugelassen.
 
     Die automatische Erkennung von Herzrhythmus-Auffälligkeiten (wie VES, SVES, Pausen oder Vorhofflimmern-Verdacht) sowie die Schlafphasen-Auswertung basieren auf heuristischen Algorithmen und können falsch-positive oder falsch-negative Ergebnisse liefern.
 

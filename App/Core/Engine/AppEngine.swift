@@ -2053,7 +2053,7 @@ final class AppEngine {
             throw StravaError.uploadFailed("Keine GPS-Route gespeichert (Indoor-Aktivität).")
         }
         let gpx = WorkoutAnalytics.generateGPX(
-            name: "\(record.activityType.displayName) · H10 Sleep & ECG",
+            name: "\(record.activityType.displayName) · Endurance",
             activityType: record.activityType,
             startDate: record.startDate,
             points: pts

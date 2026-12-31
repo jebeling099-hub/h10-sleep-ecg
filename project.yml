@@ -23,14 +23,14 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: "H10 Sleep & ECG"
+        CFBundleDisplayName: "Endurance"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        NSBluetoothAlwaysUsageDescription: "H10 Sleep & ECG benötigt Bluetooth, um sich mit deinem Polar H10 Brustgurt zu verbinden und EKG-, Herzfrequenz-, HRV- und Bewegungsdaten auch im Hintergrund aufzuzeichnen."
-        NSLocationWhenInUseUsageDescription: "H10 Sleep & ECG nutzt GPS, um deine Outdoor-Lauf-, Rad- und Gehstrecken auf der Karte mit Distanz, Pace und Höhenmetern aufzuzeichnen."
-        NSLocationAlwaysAndWhenInUseUsageDescription: "H10 Sleep & ECG benötigt Standortzugriff im Hintergrund, damit deine GPS-Strecke beim Laufen oder Radfahren auch bei gesperrtem Bildschirm lückenlos aufgezeichnet wird."
-        NSMotionUsageDescription: "H10 Sleep & ECG nutzt das Barometer deines Geräts für präzise Höhenmeter und Steigungsangaben bei Outdoor-Aktivitäten."
-        NSLocalNetworkUsageDescription: "H10 Sleep & ECG nutzt das lokale WLAN, um optional eine smarte Aufwach-Lampe (z. B. Philips Hue Bridge, Shelly, WLED oder Home Assistant) beim Smart Alarm sanft hochzudimmen."
+        NSBluetoothAlwaysUsageDescription: "Endurance benötigt Bluetooth, um sich mit deinem Polar H10 Brustgurt zu verbinden und EKG-, Herzfrequenz-, HRV- und Bewegungsdaten auch im Hintergrund aufzuzeichnen."
+        NSLocationWhenInUseUsageDescription: "Endurance nutzt GPS, um deine Outdoor-Lauf-, Rad- und Gehstrecken auf der Karte mit Distanz, Pace und Höhenmetern aufzuzeichnen."
+        NSLocationAlwaysAndWhenInUseUsageDescription: "Endurance benötigt Standortzugriff im Hintergrund, damit deine GPS-Strecke beim Laufen oder Radfahren auch bei gesperrtem Bildschirm lückenlos aufgezeichnet wird."
+        NSMotionUsageDescription: "Endurance nutzt das Barometer deines Geräts für präzise Höhenmeter und Steigungsangaben bei Outdoor-Aktivitäten."
+        NSLocalNetworkUsageDescription: "Endurance nutzt das lokale WLAN, um optional eine smarte Aufwach-Lampe (z. B. Philips Hue Bridge, Shelly, WLED oder Home Assistant) beim Smart Alarm sanft hochzudimmen."
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         CFBundleURLTypes:
