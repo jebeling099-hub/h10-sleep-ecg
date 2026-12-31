@@ -84,7 +84,13 @@ enum AIContextBuilder {
             }.joined(separator: " | ")
             lines.append("Aktive Zonen (\(cfg.mode.displayName)): \(zLines) bpm")
             if let a = cfg.validatedActiveAnchors {
-                lines.append("Aktive Schwellen: LT1 \(a.lt1BPM) bpm / LT2 \(a.lt2BPM) bpm (Testdatum: \(fmtShortDate(a.testDate)), Quelle: \(a.sourceLabel))")
+                let extra: String
+                if cfg.mode == .physiologicalLT, let p = cfg.physiologicalAnchors {
+                    extra = " (Testdatum: \(fmtShortDate(p.testDate)), Quelle: \(p.sourceLabel))"
+                } else {
+                    extra = " (\(cfg.mode.shortName))"
+                }
+                lines.append("Aktive Schwellen: LT1 \(a.lt1) bpm / LT2 \(a.lt2) bpm\(extra)")
             }
         }
         if !thresholdHistory.isEmpty {
