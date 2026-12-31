@@ -265,9 +265,29 @@ struct AIAnalysisSheet: View {
                             .foregroundStyle(.secondary)
                     } else {
                         let fb = usedFallbackModel ? " (Auto-Fallback)" : ""
-                        Text("Modell: \(GeminiModelStore.displayName(for: selectedModelID))\(fb)")
+                        Menu {
+                            ForEach(GeminiModelStore.availableModels) { option in
+                                Button {
+                                    GeminiModelStore.selectedModelID = option.id
+                                    selectedModelID = option.id
+                                    usedFallbackModel = false
+                                } label: {
+                                    if GeminiModelStore.normalizeModelID(selectedModelID) == option.id {
+                                        Label(option.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(option.displayName)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("Modell: \(GeminiModelStore.displayName(for: selectedModelID))\(fb)")
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 9, weight: .semibold))
+                            }
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.indigo)
+                        }
                     }
                 }
                 Spacer()

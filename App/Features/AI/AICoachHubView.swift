@@ -54,6 +54,7 @@ struct AICoachHubView: View {
     @Query(sort: \SleepSessionRecord.startDate, order: .reverse) private var sleepSessions: [SleepSessionRecord]
     @Query(sort: \ActivitySessionRecord.startDate, order: .reverse) private var activities: [ActivitySessionRecord]
     @Query(sort: \RhythmEventRecord.start, order: .reverse) private var rhythmEvents: [RhythmEventRecord]
+    @Query(sort: \ShoeRecord.name) private var shoes: [ShoeRecord]
 
     private let engine = AppEngine.shared
     private let memoryStore = AIMemoryStore.shared
@@ -316,11 +317,36 @@ struct AICoachHubView: View {
                         AppBadgePill(text: "\(completedActivities.count) Aktivitäten", icon: "figure.run", color: .orange)
                         AppBadgePill(text: "\(completedSleeps.count) Nächte", icon: "moon.zzz.fill", color: .indigo)
                         AppBadgePill(text: "\(memoryStore.items.count) gemerkt", icon: "brain.head.profile", color: .teal)
-                        AppBadgePill(
-                            text: GeminiModelStore.displayName(for: usedModelID) + (usedFallback ? " (Fallback)" : ""),
-                            icon: "cpu",
-                            color: .secondary
-                        )
+                        Menu {
+                            ForEach(GeminiModelStore.availableModels) { option in
+                                Button {
+                                    GeminiModelStore.selectedModelID = option.id
+                                    usedModelID = option.id
+                                    usedFallback = false
+                                } label: {
+                                    if GeminiModelStore.normalizeModelID(usedModelID) == option.id {
+                                        Label(option.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(option.displayName)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "cpu")
+                                    .font(.caption2.weight(.semibold))
+                                Text(GeminiModelStore.displayName(for: usedModelID) + (usedFallback ? " (Fallback)" : ""))
+                                    .font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 8, weight: .bold))
+                            }
+                            .foregroundStyle(.indigo)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.indigo.opacity(0.14), in: Capsule())
+                        }
+                        .accessibilityLabel("KI-Modell wechseln")
                     }
                 }
 
@@ -646,13 +672,36 @@ struct AICoachHubView: View {
     // MARK: - Context Building & Persistence
 
     private func buildCurrentHolisticBlock() -> String {
-        AIContextBuilder.buildHolisticSnapshot(
+        let batt = BatteryHistoryStore.shared
+        let battParts = [
+            String(format: "Aktuelle Zelle: %d Tage, %.1f Std. (130 Hz: %.1f h | 1 Hz: %.1f h)", batt.currentCellDaysActive, batt.currentCellTotalHours, batt.currentCellECG130Hours, batt.currentCellLowPower1HzHours),
+            engine.preciseBatteryPercent.map { String(format: "Rest: %.0f%%", $0) },
+            engine.estimatedRemainingHours.map { String(format: "ca. %.0f h übrig", $0) },
+            batt.averageDaysPerCell.map { String(format: "Ø %.0f Tage/Zelle (%d Wechsel)", $0, batt.history.count) }
+        ].compactMap { $0 }.joined(separator: " | ")
+
+        let alarm = engine.smartAlarmConfig
+        let alarmSummary = alarm.isEnabled
+            ? String(format: "Aktiv (%02d:%02d Uhr, Fenster %d Min., Ton: %@, Licht: %@)", alarm.targetHour, alarm.targetMinute, alarm.windowMinutes, alarm.sound.displayName, alarm.sunriseEnabled ? "Ja" : "Nein")
+            : "Aus"
+
+        let savedDFATest: WorkoutAnalytics.DFAThresholdTestResult? = UserDefaults.standard
+            .data(forKey: "h10.latestDFAThresholdTest")
+            .flatMap { try? JSONDecoder().decode(WorkoutAnalytics.DFAThresholdTestResult.self, from: $0) }
+
+        return AIContextBuilder.buildHolisticSnapshot(
             sleepSessions: completedSleeps,
             activities: completedActivities,
+            rhythmEvents: rhythmEvents,
+            shoes: shoes,
             userAge: engine.userAge,
             maxHR: engine.estimatedMaxHR,
             maxHRSourceLabel: "\(engine.maxHRSourceLabel), \(engine.zoneMethodLabel)",
             zoneConfiguration: engine.activeZoneConfiguration,
+            thresholdHistory: engine.thresholdHistory,
+            latestDFATest: savedDFATest,
+            batterySummary: battParts,
+            smartAlarmSummary: alarmSummary,
             memoryPromptBlock: memoryStore.formattedForPrompt()
         )
     }
@@ -666,9 +715,20 @@ struct AICoachHubView: View {
             ctx = AIContextBuilder.forGeneralCoaching(
                 sleepSessions: completedSleeps,
                 activities: completedActivities,
+                rhythmEvents: rhythmEvents,
+                shoes: shoes,
                 userAge: engine.userAge,
                 maxHR: engine.estimatedMaxHR,
-                maxHRSourceLabel: engine.maxHRSourceLabel,
+                maxHRSourceLabel: "\(engine.maxHRSourceLabel), \(engine.zoneMethodLabel)",
+                zoneConfiguration: engine.activeZoneConfiguration,
+                thresholdHistory: engine.thresholdHistory,
+                latestDFATest: UserDefaults.standard
+                    .data(forKey: "h10.latestDFAThresholdTest")
+                    .flatMap { try? JSONDecoder().decode(WorkoutAnalytics.DFAThresholdTestResult.self, from: $0) },
+                batterySummary: String(format: "Aktuelle Zelle: %d Tage, %.1f Std. (130 Hz: %.1f h | 1 Hz: %.1f h)", BatteryHistoryStore.shared.currentCellDaysActive, BatteryHistoryStore.shared.currentCellTotalHours, BatteryHistoryStore.shared.currentCellECG130Hours, BatteryHistoryStore.shared.currentCellLowPower1HzHours),
+                smartAlarmSummary: engine.smartAlarmConfig.isEnabled
+                    ? String(format: "Aktiv (%02d:%02d Uhr, Fenster %d Min.)", engine.smartAlarmConfig.targetHour, engine.smartAlarmConfig.targetMinute, engine.smartAlarmConfig.windowMinutes)
+                    : "Aus",
                 memoryPromptBlock: memoryStore.formattedForPrompt()
             )
         case .multiNightTrend:

@@ -29,6 +29,15 @@ struct BatterySwapRecord: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+/// Sync/backup snapshot of the active CR2025 cell runtime and swap history.
+struct BatterySyncSnapshot: Codable, Equatable, Sendable {
+    let installedAt: Date
+    let totalHours: Double
+    let ecg130Hours: Double
+    let lowPower1HzHours: Double
+    let history: [BatterySwapRecord]
+}
+
 /// Tracks Polar H10 CR2025 battery runtime split between 130 Hz ECG and 1 Hz power-saving mode,
 /// logs battery replacements, detects sudden battery-level jumps (>= +35%), and estimates real-world cell lifetime.
 @MainActor
@@ -144,6 +153,48 @@ final class BatteryHistoryStore {
 
     func deleteRecord(id: UUID) {
         history.removeAll { $0.id == id }
+        persistHistory()
+    }
+
+    func exportSyncSnapshot() -> BatterySyncSnapshot {
+        BatterySyncSnapshot(
+            installedAt: currentCellInstalledAt,
+            totalHours: currentCellTotalHours,
+            ecg130Hours: currentCellECG130Hours,
+            lowPower1HzHours: currentCellLowPower1HzHours,
+            history: history
+        )
+    }
+
+    /// Merges an incoming battery snapshot from backup or a peer device (iPhone <-> iPad):
+    /// - History records are unioned by UUID (newest first, capped at 40).
+    /// - For the active cell: a strictly newer swap (> 60 s) replaces the local cell state;
+    ///   if both devices track the same cell, the maximum recorded runtime is kept.
+    func mergeSyncSnapshot(_ incoming: BatterySyncSnapshot) {
+        var byID: [UUID: BatterySwapRecord] = [:]
+        for item in history { byID[item.id] = item }
+        for item in incoming.history where byID[item.id] == nil {
+            byID[item.id] = item
+        }
+        history = byID.values.sorted { $0.date > $1.date }
+        if history.count > 40 {
+            history = Array(history.prefix(40))
+        }
+
+        let delta = incoming.installedAt.timeIntervalSince(currentCellInstalledAt)
+        if delta > 60.0 {
+            currentCellInstalledAt = incoming.installedAt
+            currentCellTotalHours = max(0, incoming.totalHours)
+            currentCellECG130Hours = max(0, incoming.ecg130Hours)
+            currentCellLowPower1HzHours = max(0, incoming.lowPower1HzHours)
+        } else if abs(delta) <= 60.0 {
+            currentCellTotalHours = max(currentCellTotalHours, incoming.totalHours)
+            currentCellECG130Hours = max(currentCellECG130Hours, incoming.ecg130Hours)
+            currentCellLowPower1HzHours = max(currentCellLowPower1HzHours, incoming.lowPower1HzHours)
+        }
+
+        defaults.set(currentCellInstalledAt.timeIntervalSince1970, forKey: Keys.installedAt)
+        flush()
         persistHistory()
     }
 

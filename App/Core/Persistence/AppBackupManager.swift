@@ -33,6 +33,7 @@ struct AppBackupPayload: Codable {
     let smartAlarmConfigData: Data?
     let voiceCoachConfigData: Data?
     let weeklyGoalConfigData: Data?
+    let batterySync: BatterySyncSnapshot?
     let settingsModifiedAt: Date?
 
     struct ShoeDTO: Codable {
@@ -238,6 +239,7 @@ enum AppBackupManager {
             smartAlarmConfigData: try? JSONEncoder().encode(engine.smartAlarmConfig),
             voiceCoachConfigData: try? JSONEncoder().encode(engine.voiceCoachConfig),
             weeklyGoalConfigData: UserDefaults.standard.data(forKey: "h10.weeklyGoalConfig"),
+            batterySync: BatteryHistoryStore.shared.exportSyncSnapshot(),
             settingsModifiedAt: (UserDefaults.standard.double(forKey: lastSettingsImportDateKey) > 0)
                 ? Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: lastSettingsImportDateKey))
                 : Date()
@@ -561,6 +563,10 @@ enum AppBackupManager {
             defaults.set(incomingSettingsDate.timeIntervalSince1970, forKey: lastSettingsImportDateKey)
         }
         engine.refreshAfterBackupRestore()
+
+        if let incomingBattery = payload.batterySync {
+            BatteryHistoryStore.shared.mergeSyncSnapshot(incomingBattery)
+        }
 
         let impMemories = AIMemoryStore.shared.mergeRestored(payload.aiMemory)
 

@@ -62,15 +62,51 @@ enum AIContextBuilder {
     static func buildHolisticSnapshot(
         sleepSessions: [SleepSessionRecord],
         activities: [ActivitySessionRecord],
+        rhythmEvents: [RhythmEventRecord] = [],
+        shoes: [ShoeRecord] = [],
         userAge: Int,
         maxHR: Double,
         maxHRSourceLabel: String,
         zoneConfiguration: HRZoneConfiguration? = nil,
+        thresholdHistory: [ThresholdAnchors] = [],
+        latestDFATest: WorkoutAnalytics.DFAThresholdTestResult? = nil,
+        batterySummary: String? = nil,
+        smartAlarmSummary: String? = nil,
         memoryPromptBlock: String
     ) -> String {
         var lines: [String] = []
-        lines.append("=== GESAMTKONTEXT (PROFIL, FITNESS & SCHLAF) ===")
+        lines.append("=== GESAMTKONTEXT (ALLE APP-DATEN: PROFIL, SCHLAF, TRAINING, EKG, BATTERIE, AUSRÜSTUNG) ===")
         lines.append("Alter: \(userAge) Jahre | Aktive Max-HF: \(Int(maxHR.rounded())) bpm (\(maxHRSourceLabel))")
+        if let cfg = zoneConfiguration {
+            let zLines = HeartRateZone.allCases.map { z in
+                let r = z.bpmRange(configuration: cfg)
+                return "\(z.shortName): \(r.lowerBound)–\(r.upperBound)"
+            }.joined(separator: " | ")
+            lines.append("Aktive Zonen (\(cfg.mode.displayName)): \(zLines) bpm")
+            if let a = cfg.validatedActiveAnchors {
+                lines.append("Aktive Schwellen: LT1 \(a.lt1BPM) bpm / LT2 \(a.lt2BPM) bpm (Testdatum: \(fmtShortDate(a.testDate)), Quelle: \(a.sourceLabel))")
+            }
+        }
+        if !thresholdHistory.isEmpty {
+            let histStr = thresholdHistory.prefix(5).map {
+                "\(fmtShortDate($0.testDate)): LT1 \($0.lt1BPM) / LT2 \($0.lt2BPM)"
+            }.joined(separator: " | ")
+            lines.append("Schwellen-Historie: \(histStr)")
+        }
+        if let dfaTest = latestDFATest {
+            let lt1 = dfaTest.lt1HeartRateBPM.map { "\($0) bpm" } ?? "–"
+            let lt2 = dfaTest.lt2HeartRateBPM.map { "\($0) bpm" } ?? "–"
+            lines.append(String(
+                format: "Letzter DFA-α1-Schwellentest (%@, %@): LT1 %@ | LT2 %@ | R² %.2f | %d Punkte",
+                fmtShortDate(dfaTest.date), dfaTest.activityType.displayName, lt1, lt2, dfaTest.rSquared, dfaTest.sampleCount
+            ))
+        }
+        if let smartAlarmSummary, !smartAlarmSummary.isEmpty {
+            lines.append("Smart-Wecker: \(smartAlarmSummary)")
+        }
+        if let batterySummary, !batterySummary.isEmpty {
+            lines.append("Sensor-Batterie (H10 CR2025): \(batterySummary)")
+        }
 
         let now = Date()
         let cutoff14d = now.addingTimeInterval(-14 * 86_400)
@@ -183,23 +219,75 @@ enum AIContextBuilder {
             lines.append(memoryPromptBlock)
         }
 
+        // All-time overview + rhythm events + shoes so Gemini can answer ANY question about stored app data
+        let completedAllSleeps = sleepSessions.filter { $0.endDate != nil && $0.resultData != nil }
+        if completedAllSleeps.count > 14 {
+            let avgScoreAll = Double(completedAllSleeps.compactMap(\.score).reduce(0, +)) / Double(max(1, completedAllSleeps.compactMap(\.score).count))
+            let avgSleepAll = completedAllSleeps.reduce(0.0) { $0 + $1.totalSleepMinutes } / Double(completedAllSleeps.count)
+            lines.append(String(format: "Schlaf Gesamtarchiv (%d Nächte): Ø Score %.0f | Ø Dauer %@", completedAllSleeps.count, avgScoreAll, fmtDuration(avgSleepAll)))
+        }
+        let completedAllActs = activities.filter { $0.endDate != nil }
+        if !completedAllActs.isEmpty {
+            let totalKmAll = completedAllActs.reduce(0.0) { $0 + $1.distanceMeters / 1000.0 }
+            let totalHoursAll = completedAllActs.reduce(0.0) { $0 + $1.durationSeconds / 3600.0 }
+            lines.append(String(format: "Training Gesamtarchiv: %d Einheiten | %.1f km | %.1f Std.", completedAllActs.count, totalKmAll, totalHoursAll))
+        }
+        if !rhythmEvents.isEmpty {
+            let counts = Dictionary(grouping: rhythmEvents, by: \.typeRaw).mapValues(\.count)
+            let summary = counts.sorted { $0.value > $1.value }.map { "\($0.key): \($0.value)" }.joined(separator: ", ")
+            let latestEvents = rhythmEvents.prefix(5).map { ev in
+                let hrStr = ev.heartRate.map { " \(Int($0.rounded()))bpm" } ?? ""
+                return "\(fmtShortDate(ev.start)) \(ev.typeRaw)\(hrStr)"
+            }.joined(separator: " | ")
+            lines.append("Rhythmus-/EKG-Ereignisse (Gesamt \(rhythmEvents.count)): \(summary)")
+            lines.append("Letzte Ereignisse: \(latestEvents)")
+        } else {
+            lines.append("Rhythmus-/EKG-Ereignisse: Keine auffälligen Ereignisse gespeichert.")
+        }
+        if !shoes.isEmpty {
+            let kmByShoe = Dictionary(grouping: completedAllActs.compactMap { act -> (String, Double)? in
+                guard let name = act.shoeName, !name.isEmpty else { return nil }
+                return (name, act.distanceMeters / 1000.0)
+            }, by: \.0).mapValues { $0.reduce(0.0) { $0 + $1.1 } }
+            let shoeLines = shoes.map { sh in
+                let totalKm = sh.initialKm + (kmByShoe[sh.name] ?? 0.0)
+                let defTag = sh.isDefault ? " (Standard)" : ""
+                return String(format: "%@%@: %.0f / %.0f km", sh.name, defTag, totalKm, sh.maxKm)
+            }.joined(separator: " | ")
+            lines.append("Laufschuhe: \(shoeLines)")
+        }
+
         return lines.joined(separator: "\n")
     }
 
     static func forGeneralCoaching(
         sleepSessions: [SleepSessionRecord],
         activities: [ActivitySessionRecord],
+        rhythmEvents: [RhythmEventRecord] = [],
+        shoes: [ShoeRecord] = [],
         userAge: Int,
         maxHR: Double,
         maxHRSourceLabel: String,
+        zoneConfiguration: HRZoneConfiguration? = nil,
+        thresholdHistory: [ThresholdAnchors] = [],
+        latestDFATest: WorkoutAnalytics.DFAThresholdTestResult? = nil,
+        batterySummary: String? = nil,
+        smartAlarmSummary: String? = nil,
         memoryPromptBlock: String
     ) -> AIAnalysisContext {
         let holistic = buildHolisticSnapshot(
             sleepSessions: sleepSessions,
             activities: activities,
+            rhythmEvents: rhythmEvents,
+            shoes: shoes,
             userAge: userAge,
             maxHR: maxHR,
             maxHRSourceLabel: maxHRSourceLabel,
+            zoneConfiguration: zoneConfiguration,
+            thresholdHistory: thresholdHistory,
+            latestDFATest: latestDFATest,
+            batterySummary: batterySummary,
+            smartAlarmSummary: smartAlarmSummary,
             memoryPromptBlock: memoryPromptBlock
         )
         return AIAnalysisContext(

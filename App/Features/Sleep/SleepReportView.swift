@@ -1027,7 +1027,8 @@ struct SleepReportView: View {
                 points: activeConfig.points,
                 height: 220
             )
-            .animation(.snappy(duration: 0.22), value: selectedCurveMetric)
+            .id(selectedCurveMetric)
+            .transaction { $0.animation = nil }
 
             if selectedCurveMetric == .movement,
                movementPoints.count >= 2,
