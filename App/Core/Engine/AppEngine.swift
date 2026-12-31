@@ -877,7 +877,7 @@ final class AppEngine {
             try modelContainer.mainContext.save()
         } catch {
             storageErrorMessage = "Schlafsession konnte nicht gespeichert werden: \(error.localizedDescription)"
-            return
+            return nil
         }
         refreshMeasuredRestingHR()
 
